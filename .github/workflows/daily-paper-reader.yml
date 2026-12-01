@@ -139,6 +139,7 @@ jobs:
             long-range-v1-${{ github.ref_name }}-
 
       - name: Run Retrieval and Embedding
+        id: pipeline
         # 留出保存评审缓存的时间；失败后重跑可复用仍在缓存中的已完成评分。
         timeout-minutes: 100
         env:
@@ -146,6 +147,17 @@ jobs:
           HUGGINGFACE_HUB_CACHE: ${{ github.workspace }}/hf_cache
           HF_HUB_DISABLE_SYMLINKS: "1"
         run: |
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            # GitHub 的排队和随机延迟都可能让任务错过凌晨谷时。
+            # 北京时间 09:00 起进入高峰，给本步骤的 100 分钟超时再留约 5 分钟。
+            beijing_time=$(TZ=Asia/Shanghai date +%H%M)
+            if (( 10#$beijing_time < 230 || 10#$beijing_time > 715 )); then
+              echo "::notice::Scheduled pipeline skipped at ${beijing_time:0:2}:${beijing_time:2:2} Beijing time. Allowed start window: 02:30–07:15."
+              echo "skipped=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
           echo "Running main script..."
           RUN_ENRICH="${{ github.event.inputs.run_enrich }}"
           FETCH_DAYS="${{ github.event.inputs.fetch_days }}"
@@ -175,7 +187,7 @@ jobs:
 
 
       - name: Save long-range review progress
-        if: always() && (hashFiles('.local-runs/long-range-cache/**') != '' || hashFiles('.local-runs/starter-pack-cache/**') != '')
+        if: always() && steps.pipeline.outputs.skipped != 'true' && (hashFiles('.local-runs/long-range-cache/**') != '' || hashFiles('.local-runs/starter-pack-cache/**') != '')
         uses: actions/cache/save@v5
         with:
           path: |
@@ -185,7 +197,7 @@ jobs:
           key: long-range-v1-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload long-range report
-        if: success() && steps.window.outputs.long_range == 'true'
+        if: success() && steps.pipeline.outputs.skipped != 'true' && steps.window.outputs.long_range == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: arxiv-long-range-results
@@ -199,14 +211,14 @@ jobs:
           if-no-files-found: error
 
       - name: Cleanup non-recommend archives
-        if: steps.window.outputs.long_range != 'true'
+        if: steps.pipeline.outputs.skipped != 'true' && steps.window.outputs.long_range != 'true'
         run: |
           if [ -d archive ]; then
             find archive -mindepth 2 -maxdepth 2 -type d \( -name raw -o -name filtered -o -name rank \) -exec rm -rf {} +
           fi
 
       - name: Commit results
-        if: github.repository != 'ziwenhahaha/daily-paper-reader'
+        if: steps.pipeline.outputs.skipped != 'true' && github.repository != 'ziwenhahaha/daily-paper-reader'
         env:
           REQUESTED_DAYS: ${{ steps.window.outputs.days }}
         run: |
