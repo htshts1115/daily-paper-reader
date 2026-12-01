@@ -9,7 +9,7 @@ on:
 
 permissions:
   actions: write
-  contents: write
+  contents: read
 
 concurrency:
   group: conference-paper-queue
@@ -22,12 +22,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python -m pip install 'chinese-calendar>=1.11,<2'
 
       - name: Dispatch queued conference retrievals
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 与 conference-paper-retrieval.yml 的 job 超时一致。
+          if ! python scripts/daily_off_peak.py check 120; then exit 0; fi
           python - <<'PY'
           import json
           import os
@@ -45,17 +51,6 @@ jobs:
               ]
               for key, value in inputs.items():
                   command.extend(['-f', f'{key}={value}'])
+              command.extend(['-f', f'queued_request={path.name}'])
               subprocess.run(command, check=True, env=os.environ.copy())
-              path.unlink()
           PY
-
-      - name: Remove dispatched requests
-        run: |
-          if [ ! -d .github/conference-queue ]; then exit 0; fi
-          git add -A .github/conference-queue
-          if git diff --cached --quiet; then exit 0; fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m '[queue] dispatch off-peak conference retrievals'
-          git pull --rebase origin "${GITHUB_REF_NAME:-main}"
-          git push origin HEAD:"${GITHUB_REF_NAME:-main}"
