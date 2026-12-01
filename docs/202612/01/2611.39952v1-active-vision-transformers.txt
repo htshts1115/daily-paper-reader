@@ -1,0 +1,2747 @@
+Active Vision Transformers
+Nicholas Fry1*
+Shinjeong Kim1∗
+Maciej Lewandowski2
+Marwan Taher1
+Piotr Dudek2
+Paul H. J. Kelly1
+Andrew J. Davison1
+1Imperial College London
+2University of Manchester
+37fps  
+On mobile phone 
+ 
+10
+100
+1000
+Runtime (ms)
+iPhone
+13
+Ryzen
+9950X
+CPU
+Jetson
+Nano
+8.6×
+93.8
+10.9
+7.2×
+283.7
+39.2
+9.8×
+1629.1
+166.0
+Ours
+DINOv3-B
+VGGT-Ω Encoder
+Figure 1. Real-time dense feature encoding. Left: runtime (log scale) of one aViT-B glimpse and memory update with a DINOv3 ViT-B
+encoder (stars), against DINOv3 ViT-B on the whole frame, on an iPhone 13, a 16-core desktop CPU (Ryzen 9950X) and a Jetson Nano.
+aViTs run at up to 92 fps on the phone. Right: aViT-L encoder of VGGT-Omega [73], running live at 37 fps on the phone. Each frame is
+encoded with two glimpses, and the features are sent to a PC, where KV-Tracker [70] decodes the 3D map and poses.
+Abstract
+To meet the tight latency and power constraints of edge de-
+vices, we propose Active Vision Transformers (aViTs), an
+architecture that can adapt pre-trained task-agnostic vi-
+sion foundation models, such as DINO, to be more com-
+pute efficient via foveated tokenisation. We add a persistent
+lightweight spatial memory to accumulate dense scene fea-
+tures over time and show aViTs can accurately capture the
+features from a range of different teacher models. To our
+knowledge, we outperform all other active vision founda-
+tion models on 2D image tasks such as segmentation and
+depth prediction, with comparable/fewer FLOPs and only
+22 hours of training on a single GPU. We show that an
+*Equal contribution.
+aViT can achieve results that are competitive with a full
+ViT-B/L encoder while being up to 10× computationally
+cheaper. We demonstrate our method with VGGT-Omega’s
+encoder running in real-time 37fps (iPhone 13). Project
+Page: https://www.shinjeongkim.com/avit/
+1. Introduction
+Power and latency are critical for robots and wearable de-
+vices. Embedded hardware has therefore favoured convo-
+lutional neural networks, in which each kernel reads only
+a small neighbourhood, such that computation and data
+movement stay cheap [28, 69]. Vision Transformers (ViT)
+have shown that aggregating information across the whole
+image plane with attention gives higher accuracy than con-
+volutions on most downstream tasks [34, 46].
+1
+arXiv:2611.39952v1  [cs.CV]  29 Nov 2026
+
+
+However, attention is slow and costly in energy on em-
+bedded devices, because every token is compared with ev-
+ery other. Its cost grows as O(N 2) in the number of tokens
+N, and data must travel long physical distances and persist
+over long time spans. Parallel hardware reduces the latency
+of attention but not its energy. The number of operations is
+unchanged, and running more compute units at once draws
+more power, which is the limiting resource on an edge de-
+vice [28].
+Many methods reduce this cost by changing the attention
+operation itself. Linear attention methods approximate it
+at a cost linear in N, and FlashAttention [16] computes it
+exactly with less memory traffic. However, these methods
+do not depend on the content of the image. They make each
+token cheaper to process, but they still process every token,
+even if the information extracted is not needed.
+The alternative is to reduce N, by reading from the scene
+only the information that the task requires. In biological vi-
+sion, humans and animals allocate more cognitive capacity
+to the parts of a scene that are complex or changing over
+time, and less to parts that are simple and static. This is
+most obvious in the continual re-direction of gaze, and the
+eye’s high resolution fovea, towards scene elements of cur-
+rent interest. There is a long history in computer vision
+of Active Vision approaches to apply the same idea to ma-
+chines [1, 3, 18, 43]. An active vision system controls what
+it observes, and chooses each observation to suit its task,
+in contrast to the blanket processing. Active control can
+be of the physical direction of a robotic camera, or of the
+focusing of processing resources within images captured
+passively [17]. A variety of dynamic tokenisation methods
+have brought this principle to modern ViTs. Approaches
+that aggregate information sequentially, starting from re-
+gions of interest, regions of high scene complexity, or re-
+gions of high information gain, have been explored across
+many tasks [27, 44, 64]. However, most of these methods
+are designed to produce the output for one predefined task,
+and few aim for general features that can serve many tasks.
+Their architectures are also complex, which either increases
+inference time or makes them generalise poorly across gaze
+policies. Foveation is the exception. It is conditioned only
+on a point of interest, an input that many tasks and interfaces
+already provide.
+In this paper, we introduce Active Vision Transformers
+(aViTs), a general architecture that can convert off-the-shelf
+pretrained ViTs into active vision models, which build up
+dense features of a scene from foveated glimpses chosen by
+a policy. Each glimpse captures detail at the query point and
+context from its peripheral vision. A memory aggregates
+information across glimpses, so detail accumulates if the
+task requires it. Human vision works in a similar way: we
+see sharply only where we look, and build our impression
+of a whole scene from moving our fixation [12].
+Our contributions are as follows:
+• We propose a general ViT-based architecture for active vi-
+sion foundation models with a memory module that prop-
+agates information across glimpses and across frames in
+video sequences.
+• We introduce a dynamic tokenisation scheme whose rep-
+resentation capacity can adapt to a compute budget. The
+scheme supports zooming and fixation at multiple points,
+with any number of fixations per frame. The number of
+tokens, and hence the cost of each glimpse, can therefore
+be set to meet a given latency budget.
+• We show state-of-the-art performance across a number of
+tasks including depth estimation, semantic segmentation,
+video segmentation, etc. We also benchmark our runtime
+performance on different processors and find that we im-
+prove runtime by up to 10× compared to the baseline ar-
+chitectures.
+Active ViTs enable real-time dense feature extraction on
+embedded devices. We use our architecture to adapt the
+encoder of VGGT-Omega [73], a large scale Vision Trans-
+former (ViT-L), and run it at 37 fps on an iPhone 13, com-
+pared with 3 fps for the original encoder. We demonstrate
+that DINOv3 ViT-B is 7 to 10 times faster than the original
+encoder on a phone, a 16-core desktop CPU and a Jetson
+Nano, reaching up to 92 fps on the phone (Fig. 1).
+2. Related work
+Reading less of the image.
+The cost of a vision trans-
+former grows with the number of tokens it reads, so a direct
+way to save computation is to read fewer. Recurrent at-
+tention models classify an image from a sequence of small
+glimpses [2, 42, 75]. These models are trained for classifi-
+cation and summarise their glimpses in a single vector, so
+they cannot be used for tasks requiring dense or more gen-
+eral features. For vision transformers, token pruning and
+merging remove tokens inside the network [6, 55], but only
+after the whole image has been read and embedded.
+Segment This Thing (STT) [59] reduces the input by
+sampling larger patches further from a query point and
+downsampling each to the same size.
+It segments the
+clicked object from these foveated tokens, which are fine at
+the click and coarse at the edge of the field. Foveated inputs
+have since been used to guide robot policies [13, 27, 77].
+STT, however, is trained solely for single object segmenta-
+tion. From a glimpse, it can describe segmentation masks
+for the user query, but does not generalise further. We ex-
+tend STT’s sampling pattern, and use it as the input to a
+general encoder with a memory of the scene.
+Accumulating partial observations.
+A robot navigating
+a room needs only coarse estimates of the whole scene,
+while one that grasps or tracks a fast object needs fine detail
+2
+
+
+where the object is [27]. Lowering the resolution or crop-
+ping the input fixes this trade-off in advance [71]. Foveation
+lets the fixation decide it instead. Holding the fixation on
+one object resolves that object in detail on every frame.
+Moving it across the scene builds up a view of the whole,
+which requires a memory of earlier glimpses. Active visual
+exploration methods combine glimpses of a still image to
+recover its content [47, 48, 62].
+The closest work to ours, CanViT [4], writes each
+glimpse into a canvas, a grid of dense features aligned with
+the scene dimension and trained to match DINOv3 [66] fea-
+tures. It is trained from scratch on still images. In video,
+earlier work reuses computation over time instead, by prop-
+agating the features of key frames [87] or updating only
+the tokens or pixels that change [23, 49], but these meth-
+ods still take the whole frame as input. Recurrent trans-
+former models [19] such as CUT3R [74], D´ej`a View [9] and
+Solv3R [35] carry one scene state across views. Our state
+is also carried from step to step, but it is a grid of spatially
+aligned features updated via attention.
+Efficient visual foundational models.
+Since visual foun-
+dation models (VFMs) rose to prominence for their cross-
+domain and cross-task generalisation [33, 46, 53, 66], there
+have been continued efforts to make them lighter and thus
+better suited to constrained settings such as edge applica-
+tions. These include methods that build lightweight back-
+bone through dynamic tokenisation, as discussed above [4,
+6, 55, 59], or through quantisation [37, 82]. Among them,
+our work is influenced by methods that exploit the local-
+ity of image data, either by concentrating computation on a
+subset of mutually relevant information [59, 75] or by ag-
+gregating such partial results along the spatial [4, 47, 48, 62]
+or temporal [23, 87] axis to recover the full output.
+Token merging [6] and post-training quantisation [37,
+82] need no retraining of the backbone. Co-Me [14] merges
+the tokens that a small distilled predictor marks as low in
+confidence, and reports speed-ups of up to 21.5× for VGGT
+[72] on sequences of 512 frames. However, merging starts
+only after the middle of the encoder, and the speed-up falls
+to 1.13× for a single frame. These methods therefore still
+read and embed the entire input.
+Aggregating partial observations into foundation model
+features avoids this but requires training from scratch [4].
+We observe that teacher-student distillation has been per-
+formed with a single [46, 66, 83] or multiple [54, 58, 63]
+teacher VFMs. Among these approaches, we are particu-
+larly inspired by methods that initialise the student by in-
+heriting weights from any teacher of the same architecture
+family [76, 80]. However, none of them aggregates partial
+observations, and the active vision model distilled from a
+VFM [4] does not inherit its weights.
+To our knowledge, we introduce the first active vision
+method that reduces the cost of foundation models without
+being tied to a particular ViT backbone. As a result, edge
+devices can obtain features close to those of any ViT-based
+[66] architecture at a tenth of the cost, for any spatial intel-
+ligence task they may be required to solve.
+Processing at the sensor.
+Moving data costs more energy
+than computing on it [28], so efficient vision systems keep
+data close to where it is produced [24]. The cheapest pix-
+els are those that never leave the sensor, and some sensors
+already select what they send. Event cameras report only
+the pixels whose brightness changes [25]. Pixel processor
+arrays go further and place a small processor next to ev-
+ery photodiode [11], so that a neural network can run on
+the sensor itself [8]. On this hardware, the recurrent net-
+work PixelRNN sends up to 256 times less data than the
+raw sensor output [67], and a programmable silicon retina
+sends filtered, retina-like events instead of frames [36]. In
+each case, the output is reduced by a rule fixed in advance,
+such as a change threshold or a network trained for one task.
+Foveation instead lets a policy decide which pixels leave the
+sensor, and the policy can change with the task. A pixel pro-
+cessor array could read out only the foveated pixels that an
+aViT takes as input, which is a step towards running ViT
+foundation models on very low-power devices.
+3. Method
+3.1. Overview
+Our method can convert off-the-shelf pretrained vision
+transformers (ViTs) into active vision transformers (aViTs).
+The architecture reads an image through foveated glimpses,
+and writes each glimpse into a persistent memory, where
+dense features build up over successive glimpses. Our goal
+is a ViT that fits a small compute budget on an embedded
+device. It should spend more of its capacity on regions of
+interest, and refine its dense features by moving its fixa-
+tion to other parts of the image as needed. We achieve this
+by taking a pretrained ViT model, which also serves as the
+teacher, and initialise a matching encoder from its weights.
+The encoder’s output is fed into a latent memory module,
+which is updated at every glimpse. We refer to this mem-
+ory as the canvas [4]. A glimpse is a set of tokens sampled
+around a fixation point, with fine patches around the fixation
+point and coarse further away from it.
+A forward pass of an aViT goes through three main
+stages (Fig. 2). First, the frame is foveated into about 100
+tokens (Sec. 3.2). Second, the fine-tuned backbone encodes
+the tokens, without seeing the canvas (Sec. 3.3). Third, the
+tokens update the canvas: they read from it, pass through
+two transformer layers and are written back to it (Sec. 3.4).
+At any point the dense features may be read out and used
+for the downstream task.
+3
+
+
+Starting from DINOv3’s weights, an aViT needs only
+22 hours of fine-tuning.
+At run-time, its encoder costs
+17.8 GFLOPs for one glimpse of a 720 px frame, on aver-
+age over fixations, against 499 GFLOPs for DINOv3 on the
+whole frame, 28 times as much for the encoder alone and
+about 21 times with the canvas update (Tab. 3). The loss in
+quality depends on the number of glimpses (Fig. 6, Sec. 4).
+Several fixations can also be combined in one tiling of the
+frame (Sec. 3.2). They share their coarse tokens, so the cost
+grows more slowly than the number of fixations.
+3.2. Foveation
+Each glimpse of a frame starts from one or more fixa-
+tion points chosen by an external policy (Sec. 4). For a
+single fixation f, we sample a square field of side F =
+1,280 px around it, using the pattern of Segment This Thing
+(STT) [59]. The pattern has 172 square boxes (patches) in
+five levels, with sides from 16 px at the fixation to 128 px at
+the edge of the field; details are shown in the supplementary
+material. Each box is averaged down to 16×16 pixels [34],
+so every token holds the same number of values whatever
+area it covers. The 16 px boxes at the fixation need no av-
+eraging, so the fovea is read at the native resolution of the
+frame. Boxes that fall outside the frame are dropped and
+not passed to the encoder. On a 720 px frame a glimpse
+keeps 97 tokens on average (between 43 and 121, depend-
+ing on the fixation), against the 2,025 patches that DINOv3
+processes for the whole frame. Self-attention grows with
+the square of the number of tokens, but at this size it ac-
+counts for only 2% of the encoder’s FLOPs, against 30%
+for DINOv3 on the whole frame. The cost of a glimpse is
+therefore close to linear in the number of tokens.
+Multiple fixations.
+A glimpse need not be restricted to a
+single fixation. A policy may choose both the number of
+fixations K and their positions. We combine the fixations
+in one tiling of the frame, and show that our method gener-
+alises to this setting even when not being specifically trained
+for it (Fig. 7). To build the tiling, we assign a box side to
+every pixel x of the frame. Let dk be the pixel distance from
+x to fixation fk, taken as the larger of the horizontal and ver-
+tical offsets. Fixation k alone would assign a side of 16 px
+if dk < 32 px, 32 px if dk < 64 px, etc. The pixel takes the
+smallest of these sides over all fixations. The frame is first
+covered by 128×128 px squares aligned with the frame, and
+each square is split into quarters while any of its pixels has
+been assigned a side smaller than the square’s. Every pixel
+is then covered by exactly one token, with a side of 128, 64,
+32 or 16 px. The fixations share their coarse tokens, so the
+number of tokens grows more slowly than K. In a 512 px
+scene, four fixations on one object give 155 tokens on aver-
+age, against 115 for the tiling of one fixation.
+Zooming.
+We also introduce a zoom factor z to scale the
+foveation pattern. Let box i have centre pi and side si in
+frame pixels at z = 1. At zoom z, the box has side si/z and
+centre f + (pi −f)/z. A zoom z > 1 therefore gives finer
+tokens over a smaller field, and z < 1 gives coarser tokens
+over a wider one. See Sec. 4 for further details.
+Glimpse policy.
+aViTs are agnostic to the glimpse strat-
+egy. We train on sequences of foveae sampled uniformly at
+random over the image plane (U-IID), so that it can extract
+useful information from any glimpse strategy at test time,
+an approach inspired by CanViT.
+3.3. Encoder
+The encoder is a ViT, that we initialise from the target
+teacher model weights. We fine-tune it to be compatible
+with the tokens from our foveation pattern (Sec. 3.2); its ar-
+chitecture is otherwise unchanged. The method can there-
+fore turn any pretrained ViT backbone into a foveated en-
+coder with a scene memory.
+We demonstrate this with
+several pre-trained backbones in (Sec. 4). The encoder is
+joinlty fine-tuned along with training the canvas memory
+module, in our experiements we show results with both full
+weight fine-tuning and LoRA (VGGT-Omega) [29].
+3.4. The canvas
+The canvas memory has the same shape as the teacher’s
+dense feature output. Given a frame of dimensions H × W
+pixels, the size of its corresponding feature map is a grid of
+H
+16 × W
+16 tokens of length d. Each token is the corresponding
+feature for a 16 × 16 pixel patch [34]. We train the model
+such that each canvas token encodes the features that the
+teacher would predict for its corresponding full resolution
+patch. Each glimpse updates the canvas, while its content
+is propagated from one glimpse to the next and from one
+video frame to the next. It therefore gains detail wherever
+the model has looked, and a downstream task can use it at
+any time in place of running the full foundation model en-
+coder. For a DINOv3 ViT-B/16 teacher model, the canvas
+has 45×45 cells of width 768 for a 720 px scene, and 32×32
+cells for a 512 px scene. At the start of a sequence, every
+cell takes learned initial values. The read-out is a single
+LayerNorm, which turns each cell into the predicted feature
+for its patch.
+Updating the canvas.
+After the foveated patches are en-
+coded (Sec. 3.3), they interact with canvas in the memory
+module updating the canvas tokens, which happens over
+four steps:
+1. Read: Foveated tokens are updated via a residual from
+cross-attention with the canvas tokens.
+2. Self-attention block: Foveated tokens are propagated
+through two self-attention layers.
+4
+
+
+Attn.
+W
+R
+Attn.
+W
+R
+Attn.
+W
+R
+Attn.
+W
+R
+t+1
+t
+t+2
+t+3
+Initialised Memory
+1. Foveate
+2. Encode
+3. Update
+4. Read/Decode
+Input Video
+Dense 
+Feature Map
+rescale
+rescale
+rescale
+rescale
+aViT Encoder
+aViT Encoder
+aViT Encoder
+aViT Encoder
+Figure 2. Inference of an Active Vision Transformer (aViT) on a video sequence.
+3. Write: Canvas cells are updated via a residual from
+cross attending to the glimpse tokens.
+4. Rescale: Canvas tokens are RMS normalised, to pre-
+vent the their values from growing after many writes,
+for example when the canvas is propagated across video
+frames.
+Following CanViT’s canvas recipe we use SR-RoPE for
+canvas reads and writes, and with a LayerNorm to obtain
+key, queries and values from the canvas tokens, rather than
+using learned projections.
+3.5. Position encoding
+Self-attention is permutation-equivariant, so any spatial
+structure must be supplied through a position encoding or
+learned from the content of the tokens.
+DINOv3 uses
+RoPE [68] to encode the relative token positions during self-
+attention between the patch tokens that share the same size
+and live on a fixed grid. Since our model dynamically al-
+locates patches of different sizes based on the fixations 2D
+location, we give each token the position of its box centre,
+measured from the fixation. RoPE depends only on differ-
+ences in position, so the choice of origin does not change
+attention. The model can infer a token’s size because the
+centres of larger boxes lie further apart. For our memory
+module we adopt SR-RoPE [4], which defines the positions
+to be with respect to the centre of the scene normalised from
+[−1, 1]. This allows the encoder tokens and the canvas to-
+kens to exchange relative spatial information while having
+different spatial dimensions.
+3.6. Training recipe
+Fine-tuning trains the encoder and the canvas together, so
+that the canvas reproduces what the teacher would output
+for the whole frame (Sec. 3.1). The encoder starts from the
+teacher’s weights, and the canvas and its update start from
+new weights. We describe the target and the loss first, and
+then the sequences of glimpses used in training.
+Target and loss.
+The target is the result of the teacher
+model run on the whole scene at full resolution, which gives
+one feature per 16 × 16 patch. The canvas cells follow the
+same grid, so each cell has one target feature. The target
+features are standardised per position and channel. The loss
+is the mean squared distance between the read-out and the
+target,
+L =
+1
+GN
+G
+X
+g=1
+N
+X
+i=1
+ˆyg,i −yg,i
+2,
+(1)
+where ˆyg,i is the read-out of cell i after glimpse g, yg,i its
+target, G the number of trained glimpses and N the num-
+ber of cells. Here ∥· ∥is the root mean square over the
+768 (ViT-B) channels, so predicting the mean feature ev-
+erywhere gives a loss of about 1. We supervise the canvas
+after every glimpse, not only the last, because a downstream
+task may read it at any time. It should therefore be as accu-
+rate as the glimpses so far allow, and the model receives a
+training signal at every step of the sequence rather than only
+at the end.
+Training sequences.
+Half of the training steps use still
+scenes and half use video clips at 6 frames per second. Each
+sequence begins without gradients, with up to 8 glimpses
+on a still or up to 4 frames of a clip, so that training also
+starts from partly filled canvases. Stills then have 8 trained
+glimpses at random positions; each glimpse after the first
+stays at the previous fixation with probability 0.3. Clips
+then have 6 trained frames of one glimpse each, at a new
+random position, with the canvas carried from frame to
+frame. Consecutive frames are 0, 1 or 2 frames apart with
+probabilities 0.2, 0.4 and 0.4, where 0 repeats the frame.
+5
+
+
+Frame 14
+glimpse 5
+32.6 GFLOPs
+27.2 GFLOPs
+CanViT-B
+Ours
+DINOv3 (teacher)
+CanViT-B
+Ours
+DINOv3 (teacher)
+Frame 20
+glimpse 7
+Frame 35
+glimpse 14
+Depth decoded from the features
+Object mask decoded from the features
+CanViT-B
+Ours
+Figure 3. An aViT-B and CanViT-B on a video, with the canvas carried between frames. Left: what each model reads on three frames,
+with its mean cost per frame. Right: depth and segmentation decoded from the features of CanViT-B, aViT-B and the DINOv3 teacher.
+Depth error relative to Marigold
+worse
+improved
+Figure 4. Improvement of depth estimation after moving fixation.
+We use Marigold [50] as pseudo-ground truth. The reduction in
+RMSE, particularly around the fovea, demonstrates that an aViT
+actively acquires information focused near points of interest.
+Implementation details.
+We use AdamW with β
+=
+(0.9, 0.95) and a weight decay of 0.05. The learning rate is
+5 × 10−4 for the canvas parts and 2 × 10−5 for the DINOv3
+encoder. It warms up over 500 steps and then follows a co-
+sine decay to a tenth of its peak. We clip gradients at norm
+1. The final models train for 100,000 steps with batches of
+32 sequences, each on one GH200 Superchip. For smaller
+experiments we train for 20,000 steps with batches of 8,
+each on one RTX 6000 Ada GPU.
+4. Experiments
+To ensure we evaluate the performance of our method fairly
+we also train CanViT-B [4] with its own code, unchanged,
+on the same data, fixations, schedule and loss as our model,
+starting from both DINOv3’s weights and from its released
+weights. We then evaluate on the release weights and the
+fine-tuned version and report the best performance.
+Glimpse policies.
+CanViT [4] is trained with F-IID,
+which views the whole scene first and then samples
+glimpses at random positions and scales. Its best policy for
+video segmentation is EG-C2F, which visits the tiles of a
+quadtree from coarse to fine and, at each scale, picks the
+unvisited tile where a semantic segmentation probe is least
+certain, measured by the entropy of its class predictions.
+We train aViTs with U-IID, which places one fixation
+per glimpse at a uniformly random position. At test time,
+fixations can be placed where they are most useful, and ob-
+jects are natural targets. Our object-based policies use a
+lightweight YOLO11 tracker [31] and sample each fixation
+from a normal distribution centred on an object, with a stan-
+dard deviation of half the box size. The object-based policy
+can be matched to the latency budget. Under a tight budget,
+we place one fixation on one object (Obj). Under a looser
+budget, for example in a slowly changing scene, we sam-
+ple several fixations and process them in one forward pass,
+either as a tiling (Obj-Tile) or as overlapping foveas (Obj-
+Overlap), as described in Sec. 3.2.
+Performance on video.
+Fig. 3 compares an aViT-B with
+CanViT-B on a DAVIS [51, 52] clip that was not used in
+training, with each model’s canvas carried between frames.
+On each frame, CanViT-B receives two glimpses, a view
+of the whole scene and then a crop around the query point,
+while the aViT receives a single glimpse at the same point.
+We decode depth and an object mask from the canvas of
+each model, and from the features of their shared teacher,
+DINOv3, run on the whole frame. All three use the same
+decoding heads, trained on DINOv3 features, so any differ-
+ence in the output comes from the features. The static im-
+age semantic segmentation head was trained on one frame
+6
+
+
+2 × in
+native
+2 × out
+30
+40
+50
+60
+DAVIS, &
+2 × in
+native
+2 × out
+30
+40
+50
+60
+ADE20K, mIoU
+Learned PE
+RoPE
+Zoom-trained
+Figure 5. Segmentation on 512 px images with different zoom fac-
+tors. DAVIS J &F and ADE20K mIoU (8 glimpses a frame), for
+STT’s learned position embedding and for RoPE, each trained with
+and without random zoom. Note that y axis starts at 30.
+20
+40
+60
+80
+DAVIS
+YT-VOS
+MOSE
+ADE20K
+NYUv2
+20
+40
+60
+80
+DAVIS
+YT-VOS
+MOSE
+ADE20K
+NYUv2
+After 16 glimpses
+FLOPs matched to teacher
+Ours, DINOv3
+Ours, DINOv2
+Ours, PE-Spatial
+CanViT-B
+Teacher (100%)
+Figure 6. Performance retention ratio (the ratio of student per-
+formance to teacher performance) of our method with various
+models used as teachers. For metrics where lower values are bet-
+ter, such as Depth RMSE (NYUv2 dataset), the reciprocal of this
+ratio is used.
+from each YouTube-VOS 2019 [78, 79] training video and
+1,000 SA-1B [32] images, and the depth head was trained
+to match Depth Anything V2 Small [81]. aViTs stay closer
+to the teacher on both tasks, at a lower cost per frame.
+4.1. Generalization across tasks
+Our method can convert any ViT backbone with a short
+training phase.
+To show this, we distill aViTs from
+several visual foundation models and evaluate each on
+video segmentation (DAVIS [51, 52], YouTube-VOS [78,
+79] and MOSE [21, 22];
+J &F),
+image segmenta-
+tion (ADE20K [84, 85]; mIoU) and depth estimation
+(NYUv2 [45]; RMSE). For video segmentation, each model
+uses its best policy (EG-C2F for CanViT and Obj-Tile for
+the aViT), and for the other tasks, the policy it was trained
+with (F-IID and U-IID; Sec. 4).
+Video segmentation is
+training-free, and following the evaluation protocol of DI-
+NOv3 [66], we randomly sample our own evaluation splits
+at the same ratio, as theirs are not public. In Fig. 6, we mea-
+sure how much of the teacher’s performance each model
+retains. The left of the figure shows performance with 16
+glimpses, and the right shows performance at the same com-
+putational cost as the teacher. With a single fixation, at
+roughly a tenth of the teacher’s FLOPs, aViTs retain 70%
+to 90% of the teacher’s performance, and over 90% with 16
+fixations (Tab. 9). aViT surpasses the PE-Spatial teacher on
+MOSE. We suspect this is because Obj policy injects a prior
+on the object’s location.
+Training with zoom.
+We evaluate whether RoPE helps
+the encoder generalise to zoomed glimpses (Fig. 5). STT’s
+learned slot embedding [59] is the same at every zoom,
+so the encoder must infer each token’s position and cov-
+erage from its pixels, and needs fine-tuning to handle zoom.
+Trained without zoom, the encoder with RoPE generalises
+much better to zooming in, leading by 6.0 J &F on DAVIS
+and 7.0 mIoU on ADE20K at 2×. At native resolution and
+at 2× zoom out, the two encodings are within 1.3 points of
+each other.
+4.2. Memory analysis
+aViTs keep a memory that each glimpse updates and that
+is carried from one frame to the next (Fig. 2). Within a
+frame, each glimpse adds to what the memory holds. Fig. 4
+shows this for depth: after a second glimpse, the error falls,
+most of all around the new fovea. Corresponding quantita-
+tive results are shown in the supplementary. Across frames,
+the memory must stay useful while the scene changes.
+Fig. 8 (d) compares each model with its memory carried and
+with it reset at every frame. CanViT significantly underper-
+forms when its memory is carried over than when it is reset.
+4.3. Multiple foveation
+We evaluate whether each model can use several fixations
+in one pass (Fig. 7). For each object in the NYUv2 [45]
+test set, at 512 px, we take four fixations: the centre of mass
+of its ground truth mask and three further points on the ob-
+ject. We compare three inputs: a single fovea at the ground-
+truth centre of mass, four overlapping foveas, and one tiling
+of the four fixations (Sec. 3.2). Neither model was trained
+on NYUv2 or with multiple fixations. From a single fovea,
+both STT-B and our aViT segment the object. With overlap-
+ping foveas or the tiling, STT-B does not generalise, while
+the masks of the aViT stay the same or improve. Two fac-
+tors may explain this. STT’s learned position embedding is
+tied to the 172 slots of its pattern (Sec. 3.5), so it has no
+embedding for tokens outside that pattern. Replacing the
+encoder’s RoPE with a learned embedding may also disturb
+features that the encoder learned with RoPE.
+Fig. 8 (a) compares the policies of Sec. 4, and panel
+(c) plots performance against the fraction of pixels ob-
+served [48], which measures the pixel budget of [5]. For
+the same fraction of pixels, an aViT with U-IID matches
+the best CanViT policy once enough glimpses are allowed,
+and the object-based policies outperform it. Obj-Overlap
+performs better than Obj-Tile for the same fraction of pix-
+els (c), but costs more computation, because its overlapping
+foveas produce more tokens (a).
+7
+
+
+table
+refrigerator
+window
+Ground truth,
+fixations
+tokens
+STT-B
+Ours (DINOv3)
+Single fovea
+tokens
+STT-B
+Ours (DINOv3)
+Overlapping foveas (4 fixations)
+tokens
+STT-B
+Ours (DINOv3)
+Multi-fovea tiling (4 fixations)
+Predicted mask:
+ 
+Token box side:
+16 px
+32 px
+64 px
+96 px
+128 px
+Figure 7. Comparison between aViT-B and STT-B for single object segmentation [59] on NYUv2 [45] segmentation dataset. Our method
+performs comparably for single fovea segmentation, and also generalises to multi-fovea settings. Neither model is trained on this dataset.
+20
+50
+100
+200
+400
+GFLOPs per frame
+40
+45
+50
+55
+60
+65
+70
+DAVIS 2017 &
+Our strategies
+(a)
+20
+50
+100
+200
+400
+GFLOPs per frame
+20
+30
+40
+50
+60
+70
+Ours and CanViT-B
+(b)
+0
+25
+50
+75
+100
+pixels sampled (% of the scene)
+20
+30
+40
+50
+60
+70
+Pixel budget
+(c)
+20
+50
+100
+200
+GFLOPs per frame
+0.80
+0.85
+0.90
+Cosine to DINOv3-B (geometric mean)
+Memory carry vs. reset
+(video segmentation)
+(d)
+iPhone
+13
+Ryzen
+9950X
+Jetson
+Nano
+0
+50
+100
+% of aViT's time
+11
+55
+35
+72
+24
+71
+24
+aViT's time by part
+(e)
+Ours
+CanViT-B
+Memory
+U-IID (trained)
+Obj
+Obj-Tile Finetuned (best)
+Obj-Overlap Finetuned
+Obj-Tile
+Obj-Overlap
+R-IID (trained)
+EG-C2F (best)
+carry
+reset
+DINOv3-B
+Foveation and tokenisation
+Encoder
+Canvas update
+Figure 8. Glimpse strategy, pixel budget, memory and latency. Points on each line show 1, 2, 4, 8 and 16 glimpses, from left to right. (a)
+aViT-B (DINOv3) with different foveation strategies. (b) Trained and best strategies of an aViT and CanViT [4], with CanViT-B’s memory
+reset at every frame. We include the YOLO computation in our measurements. (c) Performance against pixel budget, the fraction of the
+image observed [5, 10, 48]. (d) aViT and CanViT with memory retained or reset at every frame. (e) Timing breakdown of the aViT with
+DINOv3-B. Fig. 1 gives the total inference time on each device.
+4.4. Computation time analysis
+We measured the per-glimpse execution time of an aViT on
+a CPU and several edge devices Fig. 1. Our model, trained
+with the DINOv3-B teacher, runs 7–10 times faster. For
+fair comparison across foveation patterns, we report the av-
+erage of 5 inference runs using patterns randomly sampled
+with the U-IID strategy. Total computation time for 2 and 4
+glimpses were obtained by tokenizing the image using a tile
+pattern (Sec. 3.2) and performing a single forward pass, tak-
+ing 14.4 and 29.4 ms on the iPhone 13, respectively, which
+is computationally cheaper than performing 1 glimpse two
+or four times. This trade-off allows the system to achieve
+more accurate outputs at almost no additional cost, if its op-
+erating environment is slightly tolerant of latency.
+5. Conclusion
+We presented Active Vision Transformers, a general archi-
+tecture for ViT-based active vision. Many tasks in robotics
+and edge applications only need detailed features around
+a few points of interest, such as grasping, segmentation,
+object tracking, 3D reconstruction and pose estimation.
+aViTs allow a system to exploit any prior on where to look,
+whether it comes from a policy, a user prompt or a tracker,
+and supports multiple fixations per frame.
+By spending
+computation only on these regions, an active ViT is up
+to 10× cheaper to run than its standard counterpart. The
+method outperforms other active vision foundation models
+on a range of general tasks, and the reduction in computa-
+tion enables real-time use on CPUs and mobile devices.
+8
+
+
+6. LLM Usage Statement
+Although the direction of our ideas was developed entirely
+through discussions among the authors and collaborators,
+the process of determining the details involved discussions
+with Claude Code. We received extensive assistance from
+Claude Code throughout the entire process of writing code,
+downloading and processing experimental data, and actu-
+ally conducting experiments, and a substantial portion of
+our system was written and maintained using Claude Code.
+For the main text, it was used to polish the wording or to
+translate drafts written in other languages.
+7. Acknowledgements
+We would like to thank Tanner Schmidt, David Sella,
+Justine Giroux, Eric Dexheimer, Jae-Young Kang and
+Jaeseok
+Jeong,
+for
+constructive
+and
+insightful
+dis-
+cussions.
+This research was funded by the EPSRC
+On-Sensor
+Computer
+Vision
+grant
+(EP/Y020499/1,
+EP/Y023048/1), and used the resources of the Isambard-
+AI
+National
+AI
+Research
+Resource
+(AIRR)
+[39].
+References
+[1] John Aloimonos, Isaac Weiss, and Amit Bandyopadhyay.
+Active vision. Int. J. Comput. Vis., 1988. 2
+[2] Jimmy Ba, Volodymyr Mnih, and Koray Kavukcuoglu. Mul-
+tiple object recognition with visual attention. In Int. Conf.
+Learn. Represent., 2015. 2
+[3] Ruzena Bajcsy. Active perception and exploratory robotics.
+In Robots and Biological Systems: Towards a New Bionics?,
+1993. 2
+[4] Yoha¨ı-Eliel Berreby, Sabrina Du, Audrey Durand, and
+B. Suresh Krishna.
+Canvit: Toward active-vision founda-
+tion models. In Adv. Neural Inform. Process. Syst., 2026. 3,
+5, 6, 8, 13, 14, 18
+[5] Nicholas Blauch, George A. Alvarez, and Talia Konkle. A
+biologically-inspired foveated interface for deep vision mod-
+els. In Int. Conf. Mach. Learn., 2026. 7, 8
+[6] Daniel Bolya, Cheng-Yang Fu, Xiaoliang Dai, Peizhao
+Zhang, Christoph Feichtenhofer, and Judy Hoffman. Token
+merging: Your ViT but faster. In Int. Conf. Learn. Represent.,
+2023. 2, 3
+[7] Daniel Bolya, Po-Yao Huang, Peize Sun, Jang Hyun Cho,
+Andrea Madotto, Chen Wei, Tengyu Ma, Jiale Zhi, Jathushan
+Rajasegaran, Hanoona Bangalath, Junke Wang, Marco Mon-
+teiro, Hu Xu, Shiyu Dong, Nikhila Ravi, Shang-Wen Li, Pi-
+otr Dollar, and Christoph Feichtenhofer. Perception encoder:
+The best visual embeddings are not at the output of the net-
+work. In Adv. Neural Inform. Process. Syst., 2025. 13
+[8] Laurie Bose, Jianing Chen, Stephen J. Carey, Piotr Dudek,
+and Walterio Mayol-Cuevas. A camera that CNNs: Towards
+embedded neural networks on pixel processor arrays. In Int.
+Conf. Comput. Vis., 2019. 3
+[9] Alessandro Burzio, Tobias Fischer, Sven Elflein, Qunjie
+Zhou, Riccardo de Lutio, Jiawei Ren, Jiahui Huang, Shengyu
+Huang, Marc Pollefeys, Laura Leal-Taix´e, Zan Gojcic, and
+Haithem Turki. D´ej`a view: Looping transformers for multi-
+view 3d reconstruction.
+In Adv. Neural Inform. Process.
+Syst., 2026. 3
+[10] Emmanuel J Cand`es and Michael B Wakin. An introduction
+to compressive sampling. IEEE signal processing magazine,
+2008. 8
+[11] Stephen J. Carey, Alexey Lopich, David R. W. Barr, Bin
+Wang, and Piotr Dudek. A 100,000 fps vision sensor with
+embedded 535 GOPS/W 256×256 SIMD processor array.
+In Symposium on VLSI Circuits, 2013. 3
+[12] Marisa Carrasco, Denise L. Evert, Irene Chang, and Svet-
+lana M. Katz. The eccentricity effect: Target eccentricity
+affects performance on conjunction searches. Perception &
+Psychophysics, 1995. 2
+[13] Bingao Chen, Lihan Zha, C Karen Liu, and Guy Tevet.
+Foveavla: Foveation actions replace the wrist camera in vlas.
+arXiv preprint arXiv:2610.20064, 2026. 2
+[14] Yutian Chen, Yuheng Qiu, Ruogu Li, Ali Agha, Shayegan
+Omidshafiei, Jay Patrikar, and Sebastian Scherer. Co-me:
+Confidence-guided token merging for visual geometric trans-
+formers. In IEEE Conf. Comput. Vis. Pattern Recog., 2026.
+3
+[15] Angela Dai, Angel X. Chang, Manolis Savva, Maciej Hal-
+ber, Thomas Funkhouser, and Matthias Nießner. Scannet:
+Richly-annotated 3d reconstructions of indoor scenes.
+In
+IEEE Conf. Comput. Vis. Pattern Recog., 2017. 17, 20
+[16] Tri Dao, Daniel Y. Fu, Stefano Ermon, Atri Rudra, and
+Christopher R´e. Flashattention: fast and memory-efficient
+exact attention with io-awareness. In Adv. Neural Inform.
+Process. Syst., 2022. 2
+[17] Andrew J. Davison. Real-Time Simultaneous Localisation
+and Mapping with a Single Camera. In Int. Conf. Comput.
+Vis., 2003. 2
+[18] Andrew J. Davison and David W. Murray. Mobile Robot
+Localisation Using Active Vision.
+In Eur. Conf. Comput.
+Vis., 1998. 2
+[19] Mostafa Dehghani, Stephan Gouws, Oriol Vinyals, Jakob
+Uszkoreit, and Łukasz Kaiser. Universal transformers. In
+Int. Conf. Learn. Represent., 2019. 3
+[20] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li,
+and Li Fei-Fei. Imagenet: A large-scale hierarchical image
+database. In IEEE Conf. Comput. Vis. Pattern Recog., 2009.
+14
+[21] Henghui Ding, Chang Liu, Shuting He, Xudong Jiang,
+Philip HS Torr, and Song Bai. MOSE: A new dataset for
+video object segmentation in complex scenes. In Int. Conf.
+Comput. Vis., 2023. 7, 13
+[22] Henghui Ding, Kaining Ying, Chang Liu, Shuting He,
+Xudong Jiang, Yu-Gang Jiang, Philip HS Torr, and Song
+Bai.
+MOSEv2:
+A more challenging dataset for video
+object segmentation in complex scenes.
+arXiv preprint
+arXiv:2508.05630, 2025. 7
+[23] Matthew Dutson, Yin Li, and Mohit Gupta. Eventful trans-
+formers: Leveraging temporal redundancy in vision trans-
+formers. In Int. Conf. Comput. Vis., 2023. 3
+9
+
+
+[24] Nicholas Fry, Ignacio Alzugaray, Mark Pupilli, Paul H. J.
+Kelly, and Andrew J. Davison. Rendering 3D Gaussians on
+a Graph Processor. In Eurographics Symp. Render., 2026. 3
+[25] Guillermo Gallego, Tobi Delbr¨uck, Garrick Orchard, Chiara
+Bartolozzi, Brian Taba, Andrea Censi, Stefan Leutenegger,
+Andrew J. Davison, J¨org Conradt, Kostas Daniilidis, and
+Davide Scaramuzza. Event-based vision: A survey. IEEE
+Trans. Pattern Anal. Mach. Intell., 2020. 3
+[26] Kristen Grauman, Andrew Westbury, Lorenzo Torresani,
+Kris Kitani, Jitendra Malik, Triantafyllos Afouras, Kumar
+Ashutosh, Vijay Baiyya, Siddhant Bansal, Bikram Boote,
+et al. Ego-exo4d: Understanding skilled human activity from
+first-and third-person perspectives. In IEEE Conf. Comput.
+Vis. Pattern Recog., 2024. 14
+[27] Kush Hari, Justin Kerr, Nidhya Shivakumar, Samarth Ma-
+hapatra, Carmelo Sferrazza, Jiahui Lei, Jitendra Malik,
+C. Karen Liu, Ken Goldberg, and Angjoo Kanazawa. EyeR-
+obot 2.0: Active gaze for precise manipulation without wrist
+cameras, 2026. 2, 3
+[28] Mark Horowitz. Computing’s energy problem (and what we
+can do about it). In Proceedings of the IEEE International
+Solid-State Circuits Conference (ISSCC), 2014. 1, 2, 3
+[29] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+Lora: Low-rank adaptation of large language models. In Int.
+Conf. Learn. Represent., 2022. 4
+[30] Varun Jampani, Kevis-Kokitsi Maninis, Andreas Engel-
+hardt, Arjun Karpur, Karen Truong, Kyle Sargent, Stefan
+Popov, Andr´e Araujo, Ricardo Martin Brualla, Kaushal Pa-
+tel, Daniel Vlasic, Vittorio Ferrari, Ameesh Makadia, Ce
+Liu, Yuanzhen Li, and Howard Zhou.
+Navi: Category-
+agnostic image collections with high-quality 3d shape and
+pose annotations. Adv. Neural Inform. Process. Syst., 2023.
+14
+[31] Glenn Jocher and Jing Qiu. Ultralytics YOLO11, 2024. Ver-
+sion 11.0.0. 6
+[32] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C. Berg, Wan-Yen Lo, Piotr Doll´ar, and
+Ross Girshick. Segment anything. In Int. Conf. Comput.
+Vis., 2023. 7
+[33] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C. Berg, Wan-Yen Lo, Piotr Doll´ar, and
+Ross Girshick. Segment anything. In Int. Conf. Comput.
+Vis., 2023. 3
+[34] Alexander Kolesnikov, Alexey Dosovitskiy, Dirk Weis-
+senborn, Georg Heigold, Jakob Uszkoreit, Lucas Beyer,
+Matthias Minderer, Mostafa Dehghani, Neil Houlsby, Syl-
+vain Gelly, Thomas Unterthiner, and Xiaohua Zhai. An im-
+age is worth 16x16 words: Transformers for image recogni-
+tion at scale. In Int. Conf. Learn. Represent., 2021. 1, 4
+[35] Jeong-gi Kwak, Andrea Tagliasacchi, Sho Kagami, Yuki
+Ono, and Kwang Moo Yi. Solv3r: 3d looped transformer as
+a multi-view solver. arXiv preprint arXiv:2611.02857, 2026.
+3, 18
+[36] Maciej Lewandowski, Prince Philip, Alexandre Marcireau,
+Chetan Singh Thakur, Andr´e van Schaik, and Piotr Dudek.
+Programmable silicon retina on pixel processor array. arXiv
+preprint arXiv:2606.08370, 2026. 3
+[37] Zhikai Li, Junrui Xiao, Lianwei Yang, and Qingyi Gu.
+RepQ-ViT: Scale reparameterization for post-training quan-
+tization of vision transformers. In Int. Conf. Comput. Vis.,
+2023. 3
+[38] Lu Ling, Yichen Sheng, Zhi Tu, Wentian Zhao, Cheng Xin,
+Kun Wan, Lantao Yu, Qianyu Guo, Zixun Yu, Yawen Lu,
+et al.
+Dl3dv-10k: A large-scale scene dataset for deep
+learning-based 3d vision. In IEEE Conf. Comput. Vis. Pat-
+tern Recog., 2024. 14
+[39] Simon McIntosh-Smith, Sadaf R. Alam, and Christopher
+Woods. Isambard-AI: A leadership class supercomputer op-
+timised specifically for artificial intelligence. arXiv preprint
+arXiv:2410.11199, 2024. 9
+[40] Juhong Min, Jongmin Lee, Jean Ponce, and Minsu Cho.
+Hyperpixel flow: Semantic correspondence with multi-layer
+neural features. In Int. Conf. Comput. Vis., 2019. 14
+[41] Juhong Min, Jongmin Lee, Jean Ponce, and Minsu Cho.
+Spair-71k: A large-scale benchmark for semantic correspon-
+dence. arXiv preprint arXiv:1908.10543, 2019. 14
+[42] Volodymyr Mnih, Nicolas Heess, Alex Graves, and Koray
+Kavukcuoglu. Recurrent models of visual attention. In Adv.
+Neural Inform. Process. Syst., 2014. 2
+[43] D. W. Murray, P. F. McLauchlan, I. Reid, and P. M. Sharkey.
+Reactions to Peripheral Image Motion Using a Head/Eye
+Platform. In Int. Conf. Comput. Vis., 1993. 2
+[44] Kiyohiro Nakayama, Brian Chao, Jan Ackermann, Han-
+sheng Chen, Federico Tombari, Leonidas Guibas, Lior Yariv,
+and Gordon Wetzstein. Level-of-token diffusion, 2026. 2
+[45] Pushmeet Kohli Nathan Silberman, Derek Hoiem and Rob
+Fergus.
+Indoor segmentation and support inference from
+rgbd images. In Eur. Conf. Comput. Vis., 2012. 7, 8, 13
+[46] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, et al.
+DINOv2: Learning robust visual features without supervi-
+sion. Transactions on Machine Learning Research, 2024. 1,
+3, 13
+[47] Adam Pardyl, Grzegorz Rype´s´c, Grzegorz Kurzejamski,
+Bartosz Zieli´nski, and Tomasz Trzci´nski. Active visual ex-
+ploration based on attention-map entropy. In IJCAI, 2023.
+3
+[48] Adam Pardyl, Michał Wronka, Maciej Wołczyk, Kamil
+Adamczewski, Tomasz Trzci´nski, and Bartosz Zieli´nski.
+Adaglimpse:
+Active visual exploration with arbitrary
+glimpse position and scale. In Eur. Conf. Comput. Vis., 2024.
+3, 7, 8
+[49] Mathias Parger, Chengcheng Tang, Christopher D. Twigg,
+Cem Keskin,
+Robert Wang,
+and Markus Steinberger.
+DeltaCNN: End-to-end CNN inference of sparse frame dif-
+ferences in videos.
+In IEEE Conf. Comput. Vis. Pattern
+Recog., 2022. 3
+[50] Igor Pavlovic, Thiemo Wandel, Anton Obukhov, Luca Bar-
+tolomei, Andrey Davydov, Fabio Tosi, Matteo Poggi, Sabine
+S¨usstrunk, and Dengxin Dai. Marigold v2: Revisiting dif-
+fusion transformers for monocular depth estimation. ACM
+Trans. Graph., 2026. 6
+10
+
+
+[51] Federico Perazzi, Jordi Pont-Tuset, Brian McWilliams, Luc
+Van Gool, Markus Gross, and Alexander Sorkine-Hornung.
+A benchmark dataset and evaluation methodology for video
+object segmentation.
+In IEEE Conf. Comput. Vis. Pattern
+Recog., 2016. 6, 7, 13
+[52] Jordi Pont-Tuset, Federico Perazzi, Sergi Caelles, Pablo Ar-
+bel´aez, Alexander Sorkine-Hornung, and Luc Van Gool. The
+2017 DAVIS challenge on video object segmentation. arXiv
+preprint arXiv:1704.00675, 2017. 6, 7, 13
+[53] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever.
+Learning transferable visual
+models from natural language supervision.
+In Int. Conf.
+Mach. Learn., 2021. 3
+[54] Mike Ranzinger, Greg Heinrich, Jan Kautz, and Pavlo
+Molchanov. AM-RADIO: Agglomerative vision foundation
+model reduce all domains into one. In IEEE Conf. Comput.
+Vis. Pattern Recog., 2024. 3, 13
+[55] Yongming Rao, Wenliang Zhao, Benlin Liu, Jiwen Lu, Jie
+Zhou, and Cho-Jui Hsieh.
+DynamicViT: Efficient vision
+transformers with dynamic token sparsification. In Adv. Neu-
+ral Inform. Process. Syst., 2021. 2, 3
+[56] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, Eric Mintun, Junt-
+ing Pan, Kalyan Vasudev Alwala, Nicolas Carion, Chao-
+Yuan Wu, Ross Girshick, Piotr Dollar, and Christoph Feicht-
+enhofer. SAM 2: Segment anything in images and videos. In
+Int. Conf. Learn. Represent., 2025. 14
+[57] Tal Ridnik, Emanuel Ben-Baruch, Asaf Noy, and Lihi
+Zelnik-Manor. Imagenet-21k pretraining for the masses. In
+Neural Information Processing Systems Datasets and Bench-
+marks Track, 2021. 13
+[58] Mert B¨ulent Sarıyıldız, Philippe Weinzaepfel, Thomas Lu-
+cas, Diane Larlus, and Yannis Kalantidis. Unic: Universal
+classification models via multi-teacher distillation. In Eur.
+Conf. Comput. Vis., 2024. 3
+[59] Tanner Schmidt and Richard Newcombe. Segment this thing:
+Foveated tokenization for efficient point-prompted segmen-
+tation. In IEEE Conf. Comput. Vis. Pattern Recog., 2025. 2,
+3, 4, 7, 8, 14, 16
+[60] Thomas Schops, Johannes L Schonberger, Silvano Galliani,
+Torsten Sattler, Konrad Schindler, Marc Pollefeys, and An-
+dreas Geiger.
+A multi-view stereo benchmark with high-
+resolution images and multi-camera videos. In IEEE Conf.
+Comput. Vis. Pattern Recog., 2017. 14
+[61] Thomas Schops, Torsten Sattler, and Marc Pollefeys. Bad
+slam: Bundle adjusted direct rgb-d slam.
+In IEEE Conf.
+Comput. Vis. Pattern Recog., 2019. 14
+[62] Soroush Seifi, Abhishek Jha, and Tinne Tuytelaars. Glimpse-
+attend-and-explore: Self-attention for active visual explo-
+ration. In Int. Conf. Comput. Vis., 2021. 3
+[63] Jinghuan Shang, Karl Schmeckpeper, Brandon B. May,
+Maria Vittoria Minniti, Tarik Kelestemur, David Watkins,
+and Laura Herlant. Theia: Distilling diverse vision founda-
+tion models for robot learning. In Conf. Robot Learn., 2025.
+3
+[64] Baifeng Shi, Stephanie Fu, Long Lian, Hanrong Ye, David
+Eigen, Aaron Reite, Jan Kautz, Boyi Li, David M. Chan,
+Trevor Darrell, Pavlo Molchanov, and Hongxu Yin. Attend
+before attention: Efficient and scalable video understanding
+via autoregressive gazing. In IEEE Conf. Comput. Vis. Pat-
+tern Recog., 2026. 2
+[65] Jamie Shotton, Ben Glocker, Christopher Zach, Shahram
+Izadi, Antonio Criminisi, and Andrew Fitzgibbon. Scene co-
+ordinate regression forests for camera relocalization in rgb-d
+images. In IEEE Conf. Comput. Vis. Pattern Recog., 2013.
+14
+[66] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa,
+Francisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan
+Wang, Timoth´ee Darcet, Th´eo Moutakanni, Leonel Sentana,
+Claire Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt,
+Camille Couprie, Julien Mairal, Herv´e J´egou, Patrick La-
+batut, and Piotr Bojanowski. DINOv3. Transactions on Ma-
+chine Learning Research, 2026. 3, 7, 13, 14
+[67] Haley M. So, Laurie Bose, Piotr Dudek, and Gordon Wet-
+zstein.
+PixelRNN: In-pixel recurrent neural networks for
+end-to-end-optimized perception with neural sensors.
+In
+IEEE Conf. Comput. Vis. Pattern Recog., 2024. 3
+[68] Jianlin Su, Murtadha Ahmed, Yu Lu, Shengfeng Pan, Wen
+Bo, and Yunfeng Liu. Roformer: Enhanced transformer with
+rotary position embedding. Neurocomputing, 2024. 5
+[69] Vivienne Sze, Yu-Hsin Chen, Tien-Ju Yang, and Joel S.
+Emer. Efficient processing of deep neural networks: A tu-
+torial and survey. Proceedings of the IEEE, 2017. 1
+[70] Marwan Taher, Ignacio Alzugaray, Kirill Mazur, Xin Kong,
+and Andrew Davison.
+Kv-tracker: Real-time pose track-
+ing with transformers. In IEEE Conf. Comput. Vis. Pattern
+Recog., 2026. 1, 14
+[71] Chittesh Thavamani, Mengtian Li, Nicolas Cebron, and
+Deva Ramanan. Fovea: Foveated image magnification for
+autonomous navigation. In Int. Conf. Comput. Vis., 2021. 3
+[72] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. Vggt: Vi-
+sual geometry grounded transformer. In IEEE Conf. Comput.
+Vis. Pattern Recog., 2025. 3
+[73] Jianyuan Wang, Minghao Chen, Shangzhan Zhang, Nikita
+Karaev, Johannes Sch¨onberger, Patrick Labatut, Piotr Bo-
+janowski, David Novotny, Andrea Vedaldi, and Christian
+Rupprecht. VGGT-Ω. In IEEE Conf. Comput. Vis. Pattern
+Recog., 2026. 1, 2, 13, 14, 18
+[74] Qianqian
+Wang,
+Yifei
+Zhang,
+Aleksander
+Holynski,
+Alexei A. Efros, and Angjoo Kanazawa. Continuous 3D per-
+ception model with persistent state. In IEEE Conf. Comput.
+Vis. Pattern Recog., 2025. 3
+[75] Yulin Wang, Kangchen Lv, Rui Huang, Shiji Song, Le Yang,
+and Gao Huang. Glance and focus: a dynamic approach to
+reducing spatial redundancy in image classification. In Adv.
+Neural Inform. Process. Syst., 2020. 2, 3
+[76] Kan Wu, Houwen Peng, Zhenghong Zhou, Bin Xiao,
+Mengchen Liu, Lu Yuan, Hong Xuan, Michael Valenzuela,
+Xi Stephen Chen, Xinggang Wang, et al. TinyCLIP: CLIP
+11
+
+
+distillation via affinity mimicking and weight inheritance. In
+Int. Conf. Comput. Vis., 2023. 3
+[77] Howard Xiao, Jan Ackermann, Boyang Deng, and Gordon
+Wetzstein. Policy-based foveated imaging and perception.
+In ACM SIGGRAPH Conf. Papers, 2026. 2
+[78] Ning Xu,
+Linjie Yang,
+Yuchen Fan,
+Jianchao Yang,
+Dingcheng Yue, Yuchen Liang, Brian Price, Scott Cohen,
+and Thomas Huang.
+Youtube-vos: Sequence-to-sequence
+video object segmentation. In Eur. Conf. Comput. Vis., 2018.
+7, 13
+[79] Ning Xu, Linjie Yang, Yuchen Fan, Dingcheng Yue, Yuchen
+Liang, Jianchao Yang, and Thomas Huang. YouTube-VOS:
+A large-scale video object segmentation benchmark. arXiv
+preprint arXiv:1809.03327, 2018. 7, 13
+[80] Zhiqiu Xu, Yanjie Chen, Kirill Vishniakov, Yida Yin,
+Zhiqiang Shen, Lingjie Liu, Zhuang Liu, et al. Initializing
+models with larger ones.
+In Int. Conf. Learn. Represent.,
+2024. 3
+[81] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth any-
+thing v2. In Adv. Neural Inform. Process. Syst., 2024. 7
+[82] Zhihang Yuan, Chenhao Xue, Yiqi Chen, Qiang Wu, and
+Guangyu Sun. PTQ4ViT: Post-training quantization for vi-
+sion transformers with twin uniform quantization. In Eur.
+Conf. Comput. Vis., 2022. 3
+[83] Yitian Zhang, Xu Ma, Yue Bai, Huan Wang, and Yun Fu.
+Accessing vision foundation models via imagenet-1k. In Int.
+Conf. Learn. Represent., 2025. 3
+[84] Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela
+Barriuso, and Antonio Torralba.
+Scene parsing through
+ade20k dataset. In IEEE Conf. Comput. Vis. Pattern Recog.,
+2017. 7, 13
+[85] Bolei Zhou, Hang Zhao, Xavier Puig, Tete Xiao, Sanja Fi-
+dler, Adela Barriuso, and Antonio Torralba. Semantic under-
+standing of scenes through the ade20k dataset. Int. J. Com-
+put. Vis., 2019. 7
+[86] Jinghao Zhou, Chen Wei, Huiyu Wang, Wei Shen, Cihang
+Xie, Alan Yuille, and Tao Kong.
+iBOT: Image bert pre-
+training with online tokenizer. Int. Conf. Learn. Represent.,
+2022. 13
+[87] Xizhou Zhu, Yuwen Xiong, Jifeng Dai, Lu Yuan, and Yichen
+Wei. Deep feature flow for video recognition. In IEEE Conf.
+Comput. Vis. Pattern Recog., 2017. 3
+12
+
+
+Active Vision Transformers
+Supplementary Material
+Student Model
+Attn.
+W
+R
+rescale
+Teacher Model
+loss
+initial weights
+× glimpses × frames
+Foveated
+Uniform
+(aViT Encoder)
+Figure 9. Teacher-student distillation
+A. Implementation and evaluation details
+A.1. Training details
+We initialise the encoder with the teacher’s weights and
+fine-tune it with foveated tokens (Fig. 9). The backbone
+therefore does not have to be trained from scratch, which
+is why different pre-trained ViTs can be converted with a
+short training phase (Figs. 6 and 12). The 512 px aViT of
+Fig. 8 is trained on SA-V for 100,000 steps at batch size 32,
+with 8 trained glimpses for each still and 6 for each clip.
+This amounts to 3.2 million sequences and about 22 million
+trained glimpses. Training takes about 22 hours on a single
+GH200, estimated as the step time multiplied by the num-
+ber of steps. CanViT-B distils the same teacher, but trains its
+backbone from a random initialisation. It uses 13.2 million
+ImageNet-21k [57] images and one billion glimpses, which
+its authors report takes 166 hours on a single H100 [4]. A
+GH200 combines an H100 GPU and a Grace CPU in one
+package, with shared, cache-coherent memory, so the two
+training times are roughly comparable. CanViT-B therefore
+trains about 7.5 times as long as the aViT, on about 45 times
+as many glimpses. The 20,000-step models of Sec. D and
+Fig. 11 are trained at batch size 8 and take about 1.5 hours
+on one RTX 5090.
+Teachers.
+Besides DINOv3 ViT-B/16 [66], we convert
+DINOv2-B [46], PE-Spatial-B [7], C-RADIOv3-B [54],
+iBOT-B [86], and DINOv3-L-originated encoder of VGGT-
+Ω[73] (Tabs. 1 and 10 and Figs. 6 and 12). We use C-
+RADIOv3-B rather than RADIOv2.5-B because it is the
+most recent RADIO model at this size and follows the RA-
+DIOv2.5 recipe.
+A.2. Benchmark setting
+This section gives the settings for the tasks of the main pa-
+per: video object segmentation (DAVIS [51, 52], YouTube-
+VOS [78, 79] and MOSE [21]), semantic segmentation
+(ADE20K [84]) and depth estimation (NYUv2 [45]). Other
+tasks are described in Sec. B.2. We follow the benchmark
+settings of CanViT for semantic segmentation on ADE20K,
+and those of DINOv3 for the other tasks, with the fol-
+lowing differences.
+Each image is cropped to a centre
+square, with its shorter side as the side length, and re-
+sized to 512 × 512 px. The heads for semantic segmen-
+tation and depth estimation are trained on the canvas read at
+each glimpse of each model’s training episodes, following
+the training rules of CanViT for ADE20K and of DINOv3
+for NYUv2. For each task, we choose the best policy by
+its metric on the training set. In video object segmenta-
+tion, the square crop can delay the frame at which an object
+first appears. In that case, the object’s mask is given at the
+first frame in which it appears inside the square, and scor-
+ing starts from the next frame. This applies to 6.7% of the
+videos in DAVIS, 12.6% in YouTube-VOS and 41.5% in
+MOSE.
+A.3. Measuring FLOPs
+We report the cost of every model in GFLOPs, counted with
+PyTorch’s FlopCounterMode during a forward pass on
+CPU, with one multiply-add counted as two FLOPs and
+the attention products included.
+All models are counted
+with the same code. CanViT [4] uses the same conven-
+tion and formulas. The cost of an aViT glimpse depends
+on its position, because tokens that fall outside the image
+are dropped. On a 512 px frame, 77 of a glimpse’s 172 to-
+kens are inside the frame on average over 32 uniformly ran-
+dom positions, which costs 17.3 GFLOPs with the memory
+update included (16.8 GFLOPs averaged over every posi-
+tion). Where the positions are not uniform we report the
+mean over the glimpses of the experiment; one glimpse at
+an object’s centre of mass on NYUv2 [45] uses 79 tokens
+on average and costs 17.8 GFLOPs. Task-specific heads are
+not included unless stated.
+B. Generality
+B.1. Glimpse strategies
+Fig. 10 shows the object-based policies we use in our sys-
+tem. U-IID, F-IID and EG-C2F are described in the main
+paper. The remaining CanViT policies are as follows. R-
+IID draws windows of random size and position inside the
+image. RFS repeats the view of the whole image. C2F visits
+13
+
+
+pass 4
+pass 3
+pass 2
+pass 1
+pass 1
+pass 1
+Obj
+Obj-Tile
+Obj-Overlap
+token tiling
+sampling probability
+fixed point
+sampled glimpse
+YOLO box
+Figure 10. Fixation patterns and glimpse sampling distribution of
+object-centric sampling strategies.
+the tiles of a quadtree from coarse to fine, in random order
+within each level, and F2C reverses that sequence. In the
+video tables, F2C reverses the K glimpses of each frame,
+so with one glimpse it is the view of the whole image, as in
+C2F. An aViT glimpse has a fixation and no window, so for
+these policies we fixate at the centre of each window. RFS
+then repeats a fixation at the centre of the image.
+We run Obj with both models. The released CanViT-B
+scores lower with Obj than with EG-C2F on every still im-
+age task and on every video benchmark with the memory
+reset (Fig. 12 and Tab. 9), and lower than with C2F on Ima-
+geNet (Fig. 11). Obj-Tile and Obj-Overlap combine several
+fixations in one glimpse, which CanViT-B cannot do, so we
+run them with an aViT only. Obj places the first glimpse of
+each frame at the centre of an object’s bounding box, and
+moves to the next object at each frame. Each later glimpse
+is drawn with probability one half from a normal distribu-
+tion centred on an object’s box, with a standard deviation of
+a quarter of the box’s width and height. With the remain-
+ing half probability, it follows the U-IID distribution. Later
+glimpses of Obj-Overlap and Obj-Tile are always drawn
+from the box-centred Gaussian distribution.
+Dependence on the strategy.
+We train aViTs with U-
+IID only, yet they depend less on the test-time strategy
+than CanViT-B. After one glimpse, its scores across strate-
+gies span 41.2 to 50.8 J &F on DAVIS and 38.7 to 42.9
+mIoU on ADE20K, against 16.6 to 49.2 and 12.0 to 39.9
+for CanViT-B (Tabs. 8 and 9). CanViT-B scores well only
+when its first glimpse covers the whole scene. An aViT
+glimpse always includes a coarse periphery, so even a lo-
+cal first glimpse covers the scene.
+B.2. Other tasks
+Beyond the tasks of the main paper, we evaluate aViTs on
+correspondence finding (SPair-71k [40, 41] and NAVI [30]),
+visual SLAM and structure from motion (ETH3D [60, 61]
+and 7-Scenes [65]), and classification (ImageNet-1k [20]).
+While not the focus of the paper, these experiments test the
+generality of aViTs across tasks with minimal task-specific
+changes. Unless stated otherwise, we follow the settings of
+DINOv3, with the centre crop and resizing of Sec. A.2.
+Correspondence finding.
+Cropping to a square removes
+some keypoints. On SPair-71k, we do not score a keypoint
+that lies outside the square in either image, which leaves
+76.7% of the keypoints. On NAVI, we do not apply the crop
+around the object, so some pairs have fewer object pixels
+than the number of matches scored per pair, and 99.3% of
+the matches are scored. Results are in Tab. 10.
+Visual SLAM and SfM.
+We adapt the DINOv3-L en-
+coder of VGGT-Ω[73], a feedforward 3D reconstruction
+model, into an aViT-L using the same learning rate, step
+count and batch size as our other models (Sec. A). We then
+replace the original encoder with the aViT-L and fine-tune
+the aggregator with rank-16 LoRA. Both stages use teacher-
+student distillation (Fig. 9) on SA-V [56], DL3DV [38] and
+the egocentric videos of EgoExo4D [26]. We evaluate the
+resulting pipeline on feedforward structure-from-motion us-
+ing ETH3D [60, 61] and 7-Scenes [65] (Tab. 1). Apply-
+ing KV-Tracker [70] to this pipeline produces the visual
+SLAM result in Fig. 1. This evaluation uses uniform ran-
+dom glimpses and separate training stages for the encoder
+and aggregator. We leave task-specific glimpse policies and
+end-to-end fine-tuning to future work.
+Classification.
+We also show aViT performance on image
+classification (Fig. 11). We add a CLS output, and a small
+head that reads the encoder’s CLS token at each glimpse
+and keeps a running average over glimpses. It is trained to
+predict the teacher’s CLS token for the whole frame, with
+the same CLS loss as CanViT [4], added to the patch loss
+with equal weight. Following CanViT’s frozen protocol,
+we evaluate on 50,000 ImageNet-1k validation images [20]
+at 512 px by passing each model’s predicted CLS token
+through the linear classifier of the DINOv3 teacher [66].
+Neither model was trained on ImageNet-1k labels. At 21
+glimpses, the aViT-B with its best policy (Obj) matches
+the released CanViT-B with its best policy (C2F), at 81.2%
+and 81.1% top-1 accuracy, against 84.9% for the teacher
+on the whole image (Fig. 11). The aViT does better for
+small numbers of glimpses, with 78.0% against 76.8% after
+one glimpse. Our method also depends less on the policy:
+our three policies end within 0.5 points of each other, and
+CanViT-B’s within 3.1 points. We achieve this accuracy af-
+ter 20,000 training iterations on SA-V [56], about 1.5 hours
+on one RTX 5090 (step time multiplied by the number of
+steps). CanViT-B is trained for two million iterations on
+ImageNet-21k, which takes 166 hours on an H100 [4].
+B.3. Multiple foveae
+Constructing a tiling.
+Tab. 2 contains the foveation pat-
+tern of STT [59], which we use for a single fixation. For
+several fixations, we adapt it into one tiling of the frame
+(Sec. 3.2), and Fig. 13 shows the steps for two fixations.
+14
+
+
+Table 1. Camera pose and depth with VGGT-Ω(1B, 512) on ETH3D and 7-Scenes, its own encoder against aViT-L with the aggregator
+LoRA, from K uniformly placed glimpses a frame (Sequential: one glimpse at a time; Tile: the K foveae in one glimpse). Square
+512×512 inputs (centre crop), 10 frames per scene (ETH3D, 13 scenes) or per test sequence (7-Scenes, 18 sequences), the official VGGT-
+Ωevaluation code. Bold: the best aViT-L entry.
+ETH3D
+7-Scenes
+Encoder
+Glimpses
+K
+AUC@3◦↑
+AUC@30◦↑
+δ1.25 ↑
+AbsRel↓
+AUC@3◦↑
+AUC@30◦↑
+δ1.25 ↑
+AbsRel↓
+VGGT-Ω
+–
+–
+54.0
+92.0
+99.9
+0.008
+27.2
+83.6
+97.7
+0.026
+aViT-L
+Sequential
+1
+10.5
+65.3
+97.1
+0.044
+6.8
+68.4
+96.1
+0.046
+aViT-L
+Sequential
+2
+16.2
+72.7
+98.1
+0.036
+10.4
+74.0
+96.5
+0.042
+aViT-L
+Sequential
+4
+22.9
+77.3
+98.5
+0.030
+12.2
+75.9
+96.5
+0.040
+aViT-L
+Sequential
+8
+27.6
+80.9
+98.8
+0.027
+14.9
+77.2
+96.7
+0.038
+aViT-L
+Tile
+2
+20.6
+76.9
+98.4
+0.030
+10.8
+74.0
+96.7
+0.039
+aViT-L
+Tile
+4
+23.6
+77.4
+98.8
+0.027
+11.1
+74.2
+96.8
+0.037
+1
+2
+4
+8
+16
+21
+Glimpses
+0
+10
+20
+30
+40
+50
+60
+70
+80
+ImageNet-1k top-1 (%) →
+Ours and CanViT-B by glimpse policy
+(a)
+1
+2
+4
+8
+16
+21
+Glimpses
+76
+77
+78
+79
+80
+81
+82
+ImageNet-1k top-1 (%) →
+The same, enlarged
+(b)
+81.2
+80.8
+80.7
+81.1
+79.5
+78.0
+81.4
+76.6
+Ours, CLS loss (20k)
+CanViT-B, released (2M)
+CanViT-B, trained on SA-V (20k)
+Obj (best)
+C2F
+U-IID (trained)
+C2F (best)
+U-IID
+Obj
+released weights (2M) + 20k our recipe, C2F (best)
+DINOv3 backbone, our recipe, U-IID (best)
+random start, its own recipe, C2F (best)
+random start, our recipe, C2F (best)
+DINOv3-B, one pass
+Figure 11. Performance of an aViT-B vs CanViT-B on image classification. Ours is trained 1.5 hours on a desktop GPU.
+First, each pixel is assigned a token side from its distance
+to the nearest fixation, measured as the larger of the hori-
+zontal and vertical offsets: 16 px within 32 px, 32 px within
+64 px, 64 px within 384 px, and 128 px beyond (a). These
+are the distances of Tab. 2, except that 64 px tokens replace
+the 96 px ones, because halving a 128 px square can only
+give sides of 64, 32 and 16 px. Second, the frame is covered
+by 128 × 128 px squares, and each square is split into quar-
+ters, repeatedly, for as long as any of its pixels has been as-
+signed a smaller side (c). The result covers every pixel with
+exactly one token (b). In this example, the tiling for either
+fixation alone has 118 tokens and the tiling for both has 160,
+because the fixations share their coarse tokens. The two
+STT patterns overlapped would have 179. For a single fix-
+ation, the tiling has more tokens than the STT pattern (173
+against 104 at 720 px, Tab. 3), for two reasons: the 96 px
+ring uses smaller tokens, and the fine regions are rounded
+out to whole squares.
+Comparison with STT.
+We show the details behind the
+multiple-fovea experiment of Sec. 4.3. Fig. 14 shows the
+quantitative results for the experiment in Fig. 7. With a sin-
+gle fovea, the two models perform similarly. When tokens
+from several fixations are combined, STT-B loses up to 10
+points of IoU, while the aViT gains slightly. Neither model
+was trained on such inputs for this experiment.
+Tab. 3 evaluates the cost of additional fixations.
+The
+cost of overlapping foveas grows in proportion to their num-
+15
+
+
+20
+40
+60
+80
+DAVIS
+YT-VOS
+MOSE
+ADE20K
+NYUv2
+20
+40
+60
+80
+DAVIS
+YT-VOS
+MOSE
+ADE20K
+NYUv2
+After 16 glimpses
+FLOPs matched to teacher
+Ours, DINOv3
+Ours, DINOv2
+Ours, PE-Spatial
+CanViT-B
+Teacher (100%)
+Figure 12. Performance retention ratio of our method with vari-
+ous models used as teachers compared against CanViT, both with
+memory being reset each frame. For metrics where lower values
+are better, such as Depth RMSE (NYUv2 dataset), the reciprocal
+of this ratio is used.
+(a) Side assigned per pixel
+(b) Tiling: 160 tokens
+(c) Step by step split of square in (b)
+64 px
+squares
+within 64 px:
+split to 32 px
+within 32 px:
+split to 16 px
+Token side:
+16 px
+32 px
+64 px
+fixation
+Figure 13.
+Building a tiling for two fixations (crosses) on a
+512 px frame. (a) The token side assigned to each pixel. (b) The
+resulting tiling, with 160 tokens. (c) The outlined area of (b) after
+each split. Dashed lines mark the distance from a fixation within
+which a square is split. The steps start from 64 px squares, because
+every 128 px square of this frame is split.
+ber (see Obj-Overlap, Fig. 10): four cost 77.3 GFLOPs in
+the encoder, about four times a single fovea. A tiling cov-
+ers each region only once, so its cost grows more slowly.
+Four tiled fixations cost 43.1 GFLOPs in the encoder and
+54.1 GFLOPs with the memory update, which is 9.2 times
+cheaper than DINOv3 ViT-B on the full frame. Tab. 6 shows
+the latency for each of the multi-fixation patterns. Each one
+is the median of measurements made with 300 glimpse lo-
+cations sampled randomly (uniform) in the image plane.
+Table 2. The 172 foveated tokens from [59]. Each is a 16 × 16
+patch averaged over its box, and ℓ= log2(s/16) is its scale.
+Box side s
+Scale ℓ
+Tokens
+Distance from fixation
+16 px
+0
+16
+0–32 px
+32 px
+1
+12
+32–64 px
+64 px
+2
+32
+64–192 px
+96 px
+2.58
+48
+192–384 px
+128 px
+3
+64
+384–640 px
+single
+overlap
+tiling
+50
+55
+60
+65
+mIoU (%) →
+60.5
+57.3
+53.7
+61.1
+61.9
+62.4
+2 fixations
+single
+overlap
+tiling
+60.5
+50.4
+50.4
+61.1
+62.2
+62.6
+4 fixations
+STT-B
+FoViT
+Figure 14. Quantitative results for the experiment in Fig. 7.
+Input tokens from several fixations, zero-shot. Mean object-
+mask IoU (%) over the 5,507 objects of the NYUv2 test split at
+512 px, for a single fovea, overlapping foveas and a tiling, with 2
+fixations (left) and 4 (right). All tokens of a set are given in one
+pass. Neither model was trained on such sets. STT-B loses up to 10
+points when tokens from several fixations are combined, whereas
+our model gains slightly. The single-fixation bars are shown in
+both panels, STT and Ours achieve similar performance. Note
+that the y axis starts at 45 mIoU so differences appear larger.
+Fine-tuning for multiple fixations.
+Tab. 4 repeats the ex-
+periment of Sec. 4.3 on a 720 px image.
+Without fine-
+tuning, a multi-tiling of the image improves slightly on the
+single fovea, and the gain grows with the number of fix-
+ations.
+This makes sense as the model is simply given
+higher resolution information around the target.
+Over-
+lapping tilings give little or no gain, since the model is
+never taught to use the overlap. The model is trained with
+glimpses in sequence: four sequential glimpses therefore do
+better than tiling and overlapping.
+We then fine-tuned the model for a further 15,000 steps
+on glimpses with one to four fixations. After fine-tuning,
+both kinds of combined glimpse improve with the number
+of fixations. The tiling of four fixations then slightly ex-
+ceeds four glimpses in sequence, with about 60% of the to-
+kens and compute. Fine-tuning does not lower the IoU of
+the single fovea or of glimpses in sequence. This shows that
+our architecture adapts to different tile sizes. Future work
+could explore post-training for non-square or other adaptive
+tokenisations.
+16
+
+
+Table 3. Cost of one glimpse with several foveas, for an aViT on a 720 px frame: the encoder alone, and the encoder with the update of
+the canvas memory (one pass). Each cost is compared to the reduction relative to DINOv3 ViT-B on the same frame (499 GFLOPs).
+Tokens and GFLOPs are means over 5,507 NYUv2 objects, with all fixations on the object.
+Encoder
+With memory
+Glimpse
+Foveas
+Tokens
+GFLOPs
+Reduction
+GFLOPs
+Reduction
+Single fovea (baseline)
+1
+104
+19.0
+26×
+23.8
+21×
+Overlapping foveas
+2
+206
+37.7
+13×
+47.3
+11×
+4
+410
+77.3
+6.5×
+97.0
+5.1×
+Tiling
+1
+173
+31.7
+16×
+39.8
+13×
+2
+199
+36.5
+14×
+45.8
+11×
+4
+234
+43.1
+12×
+54.1
+9.2×
+Table 4. Mask IoU on 5,507 NYUv2 objects for our model trained at 720 px, before and after fine-tuning on glimpses with several foveas
+(720 px frame, one pass a glimpse). The first fixation is at the centre of mass of the object’s ground-truth mask and the others are random
+pixels of the mask. In the first three groups all foveas are encoded in one glimpse; the last row is four glimpses in sequence with one fovea
+each. Tokens is the mean over the objects (for the last row, the total over the four glimpses). ∆is the change from the same model’s single
+fovea, computed before rounding; its standard error is about 0.001. The fine-tuned model was trained for 15,000 further steps on such
+token sets.
+Final model
+Fine-tuned
+Glimpse
+Foveas
+Tokens
+IoU
+∆
+IoU
+∆
+Single fovea (baseline)
+1
+104
+0.648
+0.650
+Overlapping foveas
+2
+206
+0.653
++0.005
+0.664
++0.014
+4
+410
+0.648
+0.000
+0.671
++0.021
+Tiling
+1
+173
+0.656
++0.008
+0.665
++0.015
+2
+199
+0.658
++0.010
+0.670
++0.020
+4
+234
+0.661
++0.013
+0.676
++0.026
+Single glimpses in sequence
+4
+410
+0.671
++0.023
+0.672
++0.023
+C. Further analysis
+C.1. Computational analysis
+We measured the latency of an aViT-B and CanViT-B for a
+single glimpse on a 9950X CPU in fp32. CanViT-B takes
+48.8 ms, about 20% more than the equivalent aViT. This dif-
+ference is due to CanViT-B’s readout stage, which projects
+its higher-dimensional intermediate features into the DI-
+NOv3 feature space and takes roughly one third of its la-
+tency. aViTs do not need this readout stage, because its
+memory keeps track of features directly in the teacher fea-
+ture space, up to normalisation.
+Tab. 5 compares the latency of an aViT and the teacher
+model on various devices. aViTs have a particular advan-
+tage over the teacher model on processors with limited par-
+allelism, such as edge processors or CPUs (7–10× faster).
+On desktop GPUs, the gain is smaller (2.5–3.5× faster); this
+is because the attention between all tokens, the main bottle-
+neck that aViTs resolve by reducing the number of tokens,
+can already be computed sufficiently fast on more massively
+parallel processors such as desktop GPUs. Reported values
+are medians over 300 glimpse locations sampled uniformly
+at random in the image plane.
+C.2. Memory
+Temporal lag in dynamic scenes.
+The canvas is carried
+from frame to frame. Fig. 15 shows that this helps in slow-
+moving regions, but the canvas lags fast-moving objects by
+1 to 3 frames.
+Motion compensation on the canvas and
+learned gating could improve the accuracy, which we leave
+for future work.
+Benefits of memory.
+While carried memory lags on fast-
+moving objects, it helps in slowly moving scenes. On Scan-
+Netv2 [15], we select video segments of at least 60 frames
+(2 s at 30 fps) where the camera pose changes slowly. We
+apply the Obj strategy using the tightest axis-aligned bound-
+ing box around each ground-truth segmentation mask and
+measure the object depth RMSE. Fig. 16 shows that carry-
+17
+
+
+Table 5. Runtime of each stage in ms (median) for one glimpse
+and one pass.
+Foveation &
+Model
+Tokenisation Encoder Memory
+Total
+Apple A15 Bionic (Neural Engine, fp16)
+aViT-L
+0.99
+20.8
+4.9
+26.7
+Teacher ([73]’s ViT-L)
+1.04
+323.4
+–
+325.1
+aViT-B
+1.15
+5.9
+3.8
+10.9
+Teacher (DINOv3-B)
+0.94
+92.8
+–
+93.8
+AMD Ryzen 9 9950X (CPU, fp32)
+aViT-L
+2.00
+93.6
+14.4
+110.5
+Teacher ([73]’s ViT-L)
+1.92
+943.2
+–
+945.3
+aViT-B
+1.51
+28.1
+9.5
+39.2
+Teacher (DINOv3-B)
+1.66
+282.0
+–
+283.7
+NVIDIA Tegra X1 (Maxwell GPU, fp32)
+aViT-L
+7.48
+405.5
+61.6
+474.5
+Teacher ([73]’s ViT-L)
+11.12
+5044.4
+–
+5055.5
+aViT-B
+7.13
+118.7
+40.2
+166.0
+Teacher (DINOv3-B)
+8.68
+1620.4
+–
+1629.1
+NVIDIA GeForce RTX 5090 (Blackwell GPU, fp32)
+aViT-L
+0.53
+4.71
+0.66
+5.87
+Teacher ([73]’s ViT-L)
+0.09
+22.44
+–
+22.48
+aViT-B
+0.51
+2.35
+0.58
+3.41
+Teacher (DINOv3-B)
+0.07
+9.12
+–
+9.18
+ing the canvas achieves lower depth RMSE than resetting
+it at every frame, whereas resetting matches DINOv3-S.
+Under slow camera motion, propagating the canvas across
+frames retains useful features from earlier views and outper-
+forms DINOv3-S, a smaller distilled version of DINOv3-B.
+D. Ablation
+Tab. 7 ablates the main design choices of aViTs.
+Every
+model is trained for 20k steps with batch size 8 and the same
+seed. A second seed of the baseline changes J &F only up
+to 0.7 at a single number of glimpses and by almost 0 in
+the mean, so differences smaller than 0.7 can be considered
+noise.
+D.1. RoPE scale
+In the read and the write, RoPE positions are (row, col) ∈
+[−1, 1]2 over the image. In the self-attention block they are
+offsets from the fixation in the same units. We multiply
+them by 8 before the rotation (see Tab. 7).
+The shortest RoPE wavelength is then 1/16 of the im-
+age, or two canvas cells, against 1/2 of the image at scale
+1, which CanViT [4] uses. Any scale from 4 to 16 works
+equally well. A possible reason, which we did not test di-
+rectly, is that at scale 1 rotation angles of different canvas
+cells become indistinguishable. RoPE rotates each pair of
+channels of a query or key by an angle proportional to its po-
+sition along one axis, with a different wavelength for each
+pair. The attention score depends on position only through
+the difference between the query’s angle and the key’s an-
+gle. If a pair’s wavelength is much longer than the image
+is wide, its angle is almost the same at every position in
+the image, so the pair gives almost the same score for every
+cell. We also tried applying RoPE based on ℓ(see Tab. 2),
+but found the model learned relative token size without this.
+D.2. Canvas rescaling
+After every write, we rescale each canvas cell to RMS 1.
+Otherwise the cell values grow with every write, and later
+writes change them less and less. Without rescaling, the
+mean J &F falls from 44.2 to 27.4 (see Tab. 7), and more
+glimpses add little. Rescaling the whole canvas by a single
+factor per image gives the same mean as rescaling per cell,
+so on this benchmark the rescaling matters but its granular-
+ity does not.
+D.3. Canvas damage
+Following Solv3R [35], which perturbs its state with noise
+or a partial reset, we damage the canvas of each training se-
+quence with a 15% chance, before one of its glimpses. The
+damage takes one of three forms: random noise, a reset of
+some cells to their initial values, or a shift of the whole can-
+vas by up to 3 cells in each direction. Each form is similar
+to an error the canvas can meet at test time. Noise imitates
+accumulated errors, reset cells imitate regions that have not
+been seen, and a shift imitates camera motion that the can-
+vas has not followed. The model therefore learns to cor-
+rect the canvas from later glimpses rather than trust what it
+holds. Training without damage lowers the mean J &F by
+0.8, with the largest drops at 4 and 8 glimpses (1.2 and 1.9).
+D.4. Read, write and self-attention block
+We tested different versions of the architecture before ar-
+riving at the design shown in Fig. 2.
+Without layers of
+self-attention on the encoder output, performance is much
+lower: J &F goes from 44.2 to 36.7 (Tab. 7) and the score
+no longer improves beyond 4 glimpses. We also try adding
+a null slot to the write, a learned key with a zero value, so
+that a cell can learn to take nothing from a glimpse, which
+actually degraded performance.
+A write only has a linear map on the keys and values,
+which act on the glimpse tokens; the query is used directly
+(see [4]). We compare it with a standard cross-attention
+layer, in which the canvas cells attend to the glimpse tokens
+with learned query, key, value and output maps and a resid-
+ual connection, followed by an MLP. This works better for
+2 and 4 glimpses, but worse at 16, and it raises the cost of a
+glimpse from 17.3 to 26.9 GFLOPs. Without the MLP, the
+cost is close to the final method (Fig. 2), and the mean is
+only 2.7 lower. Future work could be to simplify the archi-
+tecture and use only standard cross attention.
+18
+
+
+Table 6. Total runtime in ms (median) of one frame, one pass: a standard single glimpse, and 1, 2 and 4 fixations encoded together as
+Obj-Overlap (each glimpse’s own pattern) and Obj-Tile (one tiling of the frame for all glimpses).
+Single fovea
+Obj-Overlap
+Obj-Tile
+Model / glimpses
+1
+1
+2
+4
+1
+2
+4
+Apple A15 Bionic (Neural Engine, fp16)
+aViT-L
+26.6
+26.6
+34.1
+73.8
+27.7
+32.2
+55.5
+aViT-B
+10.9
+10.9
+14.5
+29.3
+11.7
+14.0
+20.5
+AMD Ryzen 9 9950X (CPU, fp32)
+aViT-L
+113.1
+113.1
+181.3
+322.9
+141.0
+166.0
+204.3
+aViT-B
+40.6
+40.6
+63.0
+110.4
+50.4
+56.9
+70.2
+NVIDIA Tegra X1 (Maxwell GPU, fp32)
+aViT-L
+474.5
+474.5
+957.2
+1582.7
+484.5
+939.2
+1474.4
+aViT-B
+166.0
+166.0
+329.6
+558.5
+167.5
+315.8
+499.0
+NVIDIA GeForce RTX 5090 (Blackwell GPU, fp32)
+aViT-L
+6.13
+6.13
+9.58
+13.26
+8.30
+8.64
+10.66
+aViT-B
+3.39
+3.39
+4.67
+6.17
+5.19
+4.70
+5.03
+t
+t−1 t−2 t−3 t−4 t−5 t−6 t−7 t−8
+DINOv3-B features of frame
+0.00
+0.01
+0.02
+0.03
+Δcos(Rt,Tt−k), carry − reset
+What carried memory adds
+(moving cells)
+(a)
+t
+t−1 t−2 t−3 t−4 t−5 t−6 t−7 t−8
+DINOv3-B features of frame
+0.00
+0.01
+0.02
+0.03
+0.04
+0.05
+0.06
+By time since last fixated
+(1 glimpse a frame, moving cells)
+(b)
+1
+4
+Glimpses per frame
+46
+48
+50
+52
+54
+56
+DAVIS 2017 
+48.5
+55.2
+48.7
+54.4
+50.8
+55.6
+48.4
+54.5
+Tracking with memory
+on part of the canvas
+(c)
+Glimpses per frame
+Frames since last fixated
+Canvas carried on
+1
+4
+16
+0 (now)
+1
+2
+3
+4–8
+none (reset)
+moving cells
+static cells
+all (carry)
+Figure 15. Memory lag analysis. The memory settles to the features of a few frames earlier.
+E. Experiment Tables
+In Tabs. 8 to 10, the numbers above the columns are the
+number of glimpses K; on still images, the canvas is read
+after K glimpses. Obj-Tile and Obj-Overlap count fixations
+instead, up to four in one glimpse. The whole-scene values
+are those of the teacher, applied once to the whole 512 px
+scene. Superscripts mark the finetuned aViT (multi-fovea
+finetuning, 10k steps): T (Tile) is finetuned with tiled fixa-
+tions and O (Overlap) with overlapping fixations (Obj is its
+one-fixation glimpse). In each column, the best value is in
+bold and the second best is underlined.
+19
+
+
+Table 7. Ablations on DAVIS 2017 val. J &F (higher is better) with the canvas carried from frame to frame, for 1, 2, 4, 8 and 16 glimpses
+a frame at uniformly random positions (U-IID), and the mean over the five. Each model differs from the baseline only as stated. Every
+model here, the baseline included, is trained for only 20k iterations at batch size 8; the final model of the main paper is trained for
+100k iterations at batch size 32. GFLOPs are for one glimpse. Differences below 0.7 at a single number of glimpses may be due to the
+seed alone (Sec. D). Bold: best in each column. Underlined: second best.
+J &F by glimpses a frame, canvas carried ↑
+Model
+GFLOPs
+1
+2
+4
+8
+16
+Mean
+Baseline (RoPE scale 8)
+17.3
+35.8
+39.7
+43.4
+48.4
+53.6
+44.2
+RoPE scale (baseline 8)
+Scale 1
+17.3
+35.0
+38.7
+41.5
+45.0
+49.5
+41.9
+Scale 2
+17.3
+34.8
+39.0
+42.9
+48.3
+52.8
+43.6
+Scale 4
+17.3
+35.2
+39.6
+43.9
+48.8
+53.5
+44.2
+Scale 16
+17.3
+36.6
+40.0
+43.7
+48.0
+52.9
+44.2
+Scale 32
+17.3
+35.5
+39.7
+43.1
+47.4
+50.8
+43.3
+Canvas rescaling and damage
+Single rescaling factor, not per cell
+17.3
+35.7
+40.2
+43.8
+48.5
+52.7
+44.2
+No rescaling
+17.3
+25.3
+26.7
+27.2
+28.3
+29.5
+27.4
+No damage in training
+17.3
+35.9
+40.0
+42.2
+46.5
+52.5
+43.4
+Read, write and self-attention block
+No self-attention block
+15.1
+31.5
+34.3
+37.0
+39.4
+41.4
+36.7
+No self-attention block, w null slot
+15.1
+31.3
+33.3
+34.5
+34.5
+33.4
+33.4
+Write only (no read, no block)
+14.7
+31.3
+37.2
+42.5
+43.7
+44.1
+39.8
+Standard cross-attn.
+26.9
+35.0
+40.4
+46.0
+47.7
+48.9
+43.6
+Standard cross-attn, w/o MLP
+17.1
+31.3
+38.4
+44.2
+46.6
+47.2
+41.5
+0
+10
+20
+30
+40
+50
+60
+Frame (30 fps)
+0.14
+0.15
+0.16
+0.17
+0.18
+Object depth RMSE, scale-free (m)
+242 objects in 108 ScanNet windows
+carry (54 GFLOPs)
+reset (54 GFLOPs)
+DINOv3-B (215 GFLOPs)
+DINOv3-S (64 GFLOPs)
+Ours, K = 3
+Figure 16. Depth RMSE measured on object mask of ScanNetv2
+[15].
+Table 8. aViT-B and CanViT-B with every strategy, DINOv3-B
+as the teacher. Video: K glimpses a frame, the memory carried
+across frames. CanViT-B takes one fixation a glimpse, so it has no
+Obj-Tile or Obj-Overlap (–).
+DAVIS (J &F ↑), memory carry
+ADE20K (mIoU ↑)
+aViT-B
+CanViT-B
+aViT-B
+CanViT-B
+Strategy
+1
+4
+16
+1
+4
+16
+1
+4
+16
+1
+4
+16
+whole scene
+66.8
+48.6
+Obj
+47.0 52.4 59.7
+19.5 20.3 20.9
+40.3 43.6 46.1
+17.3 31.5 39.8
+U-IID
+42.3 48.7 57.8
+18.2 18.7 20.3
+38.7 43.0 45.6
+14.0 29.9 39.7
+F-IID
+41.2 51.0 58.3
+20.5 21.0 21.2
+40.7 43.7 45.8
+39.9 43.1 44.5
+R-IID
+44.9 52.2 57.9
+19.2 20.5 19.9
+40.5 44.3 46.0
+19.3 34.9 42.4
+RFS
+41.2 41.9 42.9
+20.5 20.6 20.5
+40.7 40.9 40.8
+39.9 40.9 39.7
+F2C
+41.2 46.6 56.9
+20.5 20.7 20.2
+38.3 43.0 45.9
+12.0 26.4 39.5
+C2F
+41.2 47.1 57.3
+20.5 21.0 20.9
+40.7 44.2 45.8
+39.9 44.1 45.4
+EG-C2F
+41.2 46.7 57.0
+20.5 21.1 20.9
+40.7 44.4 46.1
+39.9 44.3 45.6
+Obj-Tile
+49.9 53.7 60.9
+–
+42.6 43.4 44.9
+–
+Obj-Overlap
+47.0 48.1 54.2
+–
+40.3 39.5 42.1
+–
+aViT (finetuned)
+ObjO
+46.6 51.8 58.7
+–
+39.9 43.4 45.9
+–
+Obj-TileT
+50.8 55.4 61.6
+–
+42.9 44.8 46.0
+–
+Obj-OverlapO
+46.6 54.6 60.5
+–
+39.8 44.0 45.8
+–
+20
+
+
+Table 9. An aViT-B with DINOv3-B as the teacher and CanViT-B. Video: K glimpses a frame, the memory reset every frame. Strategies:
+video segmentation, semantic segmentation, depth estimation and correspondence: Obj-TileT for aViT-B and EG-C2F for CanViT. CanViT
+(our training): trained on SA-V by our protocol (150k steps) from the released weights or from DINOv3 ViT-B/16.
+Video seg., memory reset
+Sem. seg.
+Depth est.
+Correspondence
+DAVIS (J &F ↑)
+YT-VOS (J &F ↑)
+MOSE (J &F ↑)
+ADE20K (mIoU ↑)
+NYUv2 (RMSE ↓)
+SPair-71k (PCK ↑)
+NAVI (Recall ↑)
+Model
+1
+4
+16
+1
+4
+16
+1
+4
+16
+1
+4
+16
+1
+4
+16
+1
+4
+16
+1
+4
+16
+DINOv3-B (whole scene)
+66.8
+65.8
+40.7
+48.6
+0.400
+54.1
+57.0
+aViT-B
+52.4 57.8
+63.4
+54.8
+59.7
+62.5
+29.5 34.6
+37.9
+42.9
+44.8
+46.0
+0.437 0.430 0.429
+41.0
+45.3
+49.1
+47.8 50.5 53.5
+CanViT (released)
+49.2 55.0
+58.3
+53.6
+57.9
+61.2
+26.9 31.2
+34.4
+39.9
+44.3
+45.6
+0.499 0.482 0.492
+39.8
+45.0
+46.8
+43.9 46.8 49.4
+CanViT (our training, released init)
+47.3 54.6
+59.4
+52.6
+57.7
+62.6
+26.2 30.8
+35.5
+39.3
+44.8
+46.7
+0.484 0.456 0.479
+38.6
+43.8
+48.1
+43.9 47.0 50.5
+CanViT (our training, DINOv3 init)
+41.6 52.0
+59.1
+48.7
+56.9
+62.3
+23.9 30.6
+36.5
+40.3
+45.2
+46.9
+0.469 0.435 0.465
+34.6
+44.0
+50.7
+42.1 46.0 50.9
+Table 10. aViTs (finetuned) with each of five teachers, strategy Obj-TileT. In parentheses: the share of the teacher’s value.
+SPair-71k (PCK ↑)
+NAVI (Recall ↑)
+Teacher
+whole scene
+1
+4
+16
+whole scene
+1
+4
+16
+DINOv3-B
+54.1
+41.0 (76%) 45.3 (84%) 49.1 (91%)
+57.0
+47.8 (84%) 50.5 (88%) 53.5 (94%)
+DINOv2-B
+57.8
+46.1 (80%) 50.9 (88%) 54.8 (95%)
+56.0
+47.9 (86%) 51.2 (91%) 53.8 (96%)
+PE-Spatial-B
+49.4
+38.3 (78%) 42.2 (85%) 45.8 (93%)
+50.2
+43.0 (86%) 45.4 (90%) 48.2 (96%)
+C-RADIOv3-B
+50.3
+40.2 (80%) 44.3 (88%) 48.0 (95%)
+52.8
+44.8 (85%) 48.0 (91%) 51.3 (97%)
+iBOT-B
+43.2
+37.0 (86%) 39.4 (91%) 41.5 (96%)
+48.4
+43.0 (89%) 44.6 (92%) 46.5 (96%)
+21

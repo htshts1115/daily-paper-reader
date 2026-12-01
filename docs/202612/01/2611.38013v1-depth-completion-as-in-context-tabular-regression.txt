@@ -1,0 +1,452 @@
+Title: Depth Completion as In-Context Tabular Regression
+
+URL Source: https://arxiv.org/pdf/2611.38013v1
+
+Published Time: Tue, 01 Dec 2026 01:03:14 GMT
+
+Number of Pages: 19
+
+Markdown Content:
+# Depth Completion as In-Context Tabular Regression 
+
+Chimata Anudeep 1
+
+> 1
+
+BITS Pilani, K. K. Birla Goa Campus Code: https://github.com/einnewfeyhaw/tabdepth 
+
+## Abstract 
+
+Depth completion predicts a dense depth map from an image and a few depth measurements, and current zero-shot methods train dedicated networks for it on hundreds of thousands of images. We ask whether this training is necessary, and cast depth completion as in-context tabular regression. A tabular foundation model, trained only on synthetic tables, then predicts the depth of every pixel with no parameter updates. Our method, TabDepth, needs no completion-specific training. Using only pixel position, colour, and self-supervised image features, so that no component has seen depth, it reaches an RMSE of 0.117 m on NYUv2 from 500 measurements, close to the zero-shot completion network OMNI-DC (0.111 m) and well ahead of classical regressors given the same inputs (0.168 m). When we also give it the output of an off-the-shelf monocular depth network, TabDepth outperforms OMNI-DC on NYUv2, VOID, and all 20 synthetic-pattern settings on four unseen datasets, and it handles depth super-resolution and missing regions without any change. An analysis of when the approach works shows that accuracy depends on how well the measurements cover the scene and whether they agree with it, which explains why OMNI-DC remains more accurate on real LiDAR and structure-from-motion inputs. 
+
+## 1 Introduction 
+
+Depth completion predicts a dense depth map from an RGB image and sparse depth measurements, typically from LiDAR or structure-from-motion, and is a core component of autonomous driving, robotics, and 3D reconstruction. Methods trained on a single dataset perform well in-domain but degrade under new sensors, measurement densities, or scene types [33]. Recent zero-shot methods address this by training on large mixtures of datasets and sampling patterns, such as OMNI-DC [33] with 573K training images, or by building on large pretrained monocular depth and diffusion models [25, 27]. In all of them, the mapping from sparse measurements to dense depth is learned from depth data. We ask whether such task-specific training is necessary. Our starting point is tabular foundation models (TFMs) [3, 9], transformers pretrained exclusively on millions of synthetic tables. Given a new table in which only some rows are labelled, a TFM predicts the labels of the remaining rows by in-context learning, without any parameter updates, and on small real-world tables it outperforms tuned gradient-boosted trees [3]. We observe that depth completion can be written as exactly this problem. Each pixel becomes a row, features from frozen image encoders become its columns, and the sparse depth measurements provide the labels. A frozen TFM then predicts the depth of every remaining pixel. Although the TFM has never seen an image or a depth map, it produces accurate dense depth (Fig. 1). We call this approach TabDepth and study two variants (Sec. 3). TabDepth-D (direct) uses only pixel position, colour, and self-supervised DINOv2 features [12], so no component has been trained on depth. TabDepth-P (prior-assisted) additionally uses a frozen monocular depth network, Depth Anything V2 [29], as a starting point, and the TFM predicts a correction to it. Neither variant involves completion-specific training. On NYUv2 with 500 measurements, TabDepth-D reaches an RMSE of 0.117 m, close to OMNI-DC (0.111 m) and ahead of G2-MonoDepth [26] (0.122 m). TabDepth-P lowers the error to 0.108 m and out-performs the published OMNI-DC on NYUv2, VOID, and all 20 synthetic-pattern settings on iBims-1, ARKitScenes, ETH3D, and DIODE (Sec. 4.3). On VOID it also has lower error than the published Marigold-DC [25], which guides a depth diffusion model by test-time optimisation. The gain comes from the TFM itself: given identical inputs, tuned nearest-neighbour regression, gradient-boosted trees, and Gaussian processes have 32% to 49% higher error (Sec. 4.2).   
+
+> 1arXiv:2611.38013v1 [cs.CV] 23 Nov 2026 Image and 500 measured depths
+> 0.085 m
+> Ours, no depth-trained network
+> 0.093 m
+> Ours, with a frozen depth prior Ground truth
+> 0.086 m 0.070 m
+
+Figure 1: Depth from 500 measurements with a model trained only on synthetic tables. Each pixel is a row of a table and the 500 measured depths (dots, left) are its labels; a frozen tabular foundation model predicts the depth of every other pixel. Second column: TabDepth-D, which uses pixel position, colour, and self-supervised image features, so no component has been trained on depth. Third column: TabDepth-P, which also uses a frozen monocular depth network. Numbers give the root-mean-square error (RMSE) of each map in metres; lower is better. NYUv2 test images. 
+
+Finally, we study what limits the accuracy of TabDepth. TabDepth remains less accurate than OMNI-DC on real LiDAR (KITTI) and structure-from-motion points (ETH3D). Controls with reference depth trace this gap to a small fraction of measurements that disagree with the true depth, especially when these errors are spatially clustered (Sec. 4.7). 
+
+Contributions. 
+
+• We formulate depth completion as in-context tabular regression, and show that a TFM trained only on synthetic tables predicts accurate depth without any depth-trained component; the best tuned classical regressor on identical inputs has 44% higher error on NYUv2 at 500 points (Secs. 3 and 4.2). • We present TabDepth, a method with no completion-specific training that outperforms the published OMNI-DC on NYUv2, VOID, and all 20 synthetic-pattern settings across four datasets, and extends without modification to depth super-resolution and missing regions (Secs. 4.3 and 4.6). • We analyse how accuracy depends on the distance to the measurements, the depth network, and the choice of context, and identify disagreement between the measurements and the true depth as the main cause of the remaining failures (Secs. 4.4 and 4.7). Code and configurations are available at https://github.com/einnewfeyhaw/tabdepth .
+
+## 2 Related Work 
+
+Depth completion. Networks trained on one dataset, such as NLSPN [14], CompletionFormer [30], and BP-Net [22], are accurate on that dataset and degrade when the sensor, the density, or the scene type changes [33]. Zero-shot completion networks address the degradation by training on large mixtures of mostly synthetic datasets and sparsity patterns: G2-MonoDepth [26], DepthPrompting [13], OGNI-DC [32], and OMNI-DC [33]. Prior Depth Anything [27] trains a conditioned monocular model on top of a coarse alignment. All of these need a completion training set. A second group removes that requirement by optimising at test time: Marigold-DC [25] guides a depth diffusion model [5] with the sparse points, Lee et al . [8] align an affine-invariant depth prior to them by optimisation, and recent work adapts a frozen 3D foundation model to each input through a small number of parameters [6], or makes test-time optimisation efficient enough for video [20]. Our method keeps all network parameters fixed: the measurements fit a per-image scale and shift in the prior-assisted construction and provide the context of the tabular model. 
+
+Monocular depth as a prior. Relative depth networks such as MiDaS [18] and Depth Anything V2 [29] predict depth up to a scale and shift, and fitting these to sparse measurements is a standard completion baseline [33]. We keep the network frozen and treat the error that the fit leaves as a regression problem over pixels. 
+
+> 2
+
+Tabular foundation models. Prior-data fitted networks [9] are transformers trained on synthetic datasets drawn from a prior, so that a forward pass over a labelled context approximates the posterior predictive distribution of a query. TabPFN [2, 3] applies the idea to tables; TabICL [15, 16] and Kumo-Tabular [17] extend it to larger tables. TFMs have been applied outside tables, to time series [4], signals and image denoising [31], and image classification from raw pixels [11]. These applications classify or denoise; we apply a TFM to dense geometric prediction and compare it with trained vision models. 
+
+## 3 Depth Completion as Tabular Regression 
+
+3.1 Why a Tabular Model Can Predict Depth 
+
+We view depth completion as Bayesian inference. Let D = {(xi, y i)}Ni=1 be the measurements, where xi
+
+describes a pixel and yi is its depth. If the depths of an image are generated by an unknown function ϕ drawn from a prior p(ϕ), the optimal prediction at a query pixel x is the posterior predictive distribution (PPD) 
+
+p(y | x, D) = 
+
+Z
+
+p(y | x, ϕ ) p(ϕ | D ) dϕ. (1) For realistic priors this integral is intractable, which is one reason depth completion is usually learned from data. Prior-data fitted networks (PFNs) [9] approximate Eq. (1) directly. A transformer qθ receives a labelled dataset D and a query x, and is trained on datasets sampled from the prior, 
+
+θ⋆ = arg min  
+
+> θ
+
+Eϕ∼p(ϕ), D∪{ (x,y )}∼ p(·| ϕ)
+
+ − log qθ (y | x, D). (2) Müller et al . [9] show that this loss equals, up to a constant, the expected KL divergence between the PPD and 
+
+qθ , so a network with enough capacity that minimises it recovers the PPD of its prior. At test time, inference is a forward pass over the labelled context, and no parameter is updated. Tabular foundation models are PFNs whose prior is a broad family of functions over tables, generated by random structural causal models [3, 17]. This raises the question that motivates our work. Within one image, depth is a piecewise smooth function of where a pixel is and what it looks like: it varies slowly across a surface and jumps at object boundaries, which usually coincide with changes in appearance. If such functions are well represented under the tabular prior, a TFM should approximate the PPD of depth given the measurements without ever having seen depth. The rest of this section turns an image into a table so that this hypothesis can be tested. 
+
+3.2 An Image as a Table 
+
+We are given an RGB image I with pixel set Ω and measurements S = {(pi, d i)}Ni=1 , where pi ∈ Ω is a pixel and di > 0 its measured depth. We predict ˆD(p) for all pixels. We write the image as a table with one row per pixel. The columns z(p) ∈ RF are computed from the image by frozen encoders. A row has a label only where a measurement exists. The N measured rows form the context C = {(z(pi), y i)}Ni=1 , and every other pixel is a query. A tabular foundation model (TFM) Tθ
+
+maps a context and a query row to a distribution over the label of the query: 
+
+q y | z(p), C = Tθ
+
+ z(p); C. (3) The parameters θ come from pretraining on synthetic tables (Eq. (2)) and stay fixed, so Eq. (3) approximates the PPD of Eq. (1) for our table and is the entire prediction step (Fig. 2). The two constructions below differ in the columns z and in the definition of the label y.
+
+3.3 Direct Construction 
+
+The direct construction (TabDepth-D) uses no network trained on depth. Its 21 columns are the pixel position 
+
+(u, v ) (column and row coordinates scaled to [0 , 1] , with no positional encoding), the colour, and the first 16 principal components of the last-layer patch tokens of DINOv2 [12], computed per image and upsampled bilinearly. The label is the log depth relative to the median measurement ¯d, yi = log di − log ¯d, and the prediction is ˆD(p) = ¯d exp(ˆ y(p)) .               
+
+> 3Frozen encoders fill the columns One row per pixel
+> uvcol. feat. prior depth
+> 3.68 3.67 3.73
+> ⋮measured pixels: context
+> ???
+> ⋮all other pixels: queries
+> Tabular foundation model
+> frozen; trained on synthetic tables
+> and a predictive distribution per pixel
+> Image and Nmeasured depths
+> position uposition vcolour (3)
+> image features (16) depth prior (optional)
+> Depth for every pixel
+
+Figure 2: The method, on a real example. Frozen encoders turn the image into per-pixel columns: position, colour, self-supervised image features, and optionally the output of a monocular depth network. Each pixel is one row. The N
+
+measured pixels carry a depth label and form the context; every other pixel is a query. A frozen tabular foundation model predicts the label of each query row from the context, and nothing is trained. 
+
+3.4 Prior-Assisted Construction 
+
+A frozen monocular network [29] predicts a relative inverse depth map r(p) from the image alone. It captures the shape of the scene but not its metric scale: r relates to the true inverse depth through an unknown scale and shift. The prior-assisted construction (TabDepth-P) uses r in two ways. 
+
+Starting map. We first align r to the measurements. After standardising r over the image, ˜r = ( r − μr )/σ r ,we fit a scale and shift by least squares in inverse depth, 
+
+(a⋆, b ⋆) = arg min 
+
+> a≥0, b N
+
+X
+
+> i=1
+
+
+
+a ˜r(pi) + b − 1
+
+> di
+
+2
+
+, (4) and invert the result to obtain the aligned prior, a metric depth map B(p) = 1 / a⋆ ˜r(p) + b⋆. To avoid dividing by values near zero, we clamp the denominator from below at half the smallest measured inverse depth. 
+
+Residual label. The TFM does not predict depth directly; it predicts how much the aligned prior must be corrected at each pixel. The label of a measured pixel is the log ratio yi = log di − log B(pi), and the prediction is ˆD(p) = B(p) exp(ˆ y(p)) . Where the prior is already correct, the TFM only has to predict zero. 
+
+Columns. r also provides the columns. Each row has 16 columns derived from the monocular network: position and r (3); Sobel derivatives of ˜r and their magnitude (3); ˜r smoothed with Gaussians of σ = 4 and 12 
+
+pixels (2); and the first 8 principal components of its last-layer patch tokens (8). We select this column set once, on development scenes of NYUv2 (Sec. 4.1), and use it on every dataset. 
+
+3.5 Reading Out a Prediction Median. Sparse depth from real sensors contains outliers: LiDAR returns from background surfaces that project onto foreground objects, mismatched structure-from-motion tracks, and flying pixels at depth edges. A wrong measurement in the context widens the predictive distribution of nearby queries and pulls its mean towards the wrong value. We therefore predict the median of q(y | z, C), which is as accurate as the mean on clean measurements and far more robust when some are wrong (Sec. 4.5, Appendix). 
+
+Resolution. To reduce the number of query rows by a factor of four, we average the columns over 2 × 2 pixel blocks, predict one label per block, and upsample the predicted labels bilinearly to full resolution. 
+
+Context size. On KITTI frames with about 19K measurements, Kumo-Tabular is more accurate on random subsets of 2000 rows (1.31 m on the validation split) than on the full context (2.19 m), while TabICLv2 is designed for long contexts. We use Kumo-Tabular [17] for N ≤ 10 ,000 ; when N > 2000 we draw 
+
+min(4 , ⌈N/ 2000 ⌉) random subsets of 2000 measurements, chosen to overlap as little as possible, run the TFM once per subset, and average the predictions. For N > 10 ,000 we use TabICLv2 [16], which is built for long contexts, with all measurements in one context. The rule depends on N alone (Sec. 4.1).                                          
+
+> 4Table 1: The same table given to different regressors. RMSE (m) on NYUv2, 654 test images, for 500, 200, and 100 measured points. Each classical regressor is tuned on development scenes. The first two blocks use no depth-trained network. Columns Regressor 500 200 100 position, colour
+> k-NN .228 .306 .383 boosted trees .188 .260 .333 Gaussian process .185 .264 .336 TFM .124 .183 .251
+> position, colour, DINOv2 features (TabDepth-D)
+> k-NN .215 .295 .371 boosted trees .194 .268 .340 Gaussian process .168 .233 .302 TFM .117 .167 .223
+> depth network (TabDepth-P)
+> k-NN .152 .182 .205 boosted trees .143 .177 .205 Gaussian process .143 .177 .203 TFM .108 .142 .169
+
+3.6 What Should We Expect? 
+
+Eq. (2) says how the network is trained, but not how its error behaves as the context changes. Nagler [10] shows, for independent rows, that the variance of such a network vanishes as the context grows, and that its bias vanishes only when the prediction is sufficiently local to the query. Pixels of one image are not independent, so we use the result only to derive four hypotheses that the experiments test. 
+
+H1 Proximity. The error at a pixel increases with its distance from the nearest measurement. Distance in the image is our proxy for distance between rows. 
+
+H2 Prior. In the prior-assisted construction, a pixel far from every measurement is predicted about as well as the aligned prior predicts it; in the direct construction its error keeps growing. 
+
+H3 Locality. At a fixed context size, measurements near the query reduce the error more than measurements drawn at random. 
+
+H4 Label agreement. Measurements that disagree with the target depth cause errors that more context does not remove. 
+
+## 4 Experiments 
+
+4.1 Setup Benchmark. We use the zero-shot benchmark of OMNI-DC [33] and its released evaluation data, which fix the images, the input points, and the ground truth; baseline numbers are the published ones. The sets with standard input points are NYUv2 [21] with 5 to 500 points (654 images), VOID [28] with 150 to 1500 points (800 images each), KITTI depth completion [23] with 8 to 64 LiDAR lines (749 images), and ETH3D [19] with COLMAP points (390 images). The synthetic-pattern sets apply ten sampling patterns to iBims-1 [7], ARKitScenes [1], ETH3D, and DIODE [24]: three random densities, two noise levels, ORB and SIFT keypoints, and three LiDAR scan patterns, averaged over the four indoor and the two outdoor subsets as in [33]. 
+
+Protocol. We report RMSE in metres over pixels with valid ground truth, per image and averaged over images [33]; MAE and relative error are in the Appendix. We choose the prior-assisted columns, the median output, and the half-resolution prediction on 97 images from development scenes of NYUv2, and the context-size rule on the validation splits of KITTI and ETH3D. These 97 images are NYUv2 test images (the Appendix gives results without them); no other test image is used for any choice. To separate the tabular model from its inputs, we run nearest-neighbour regression, gradient-boosted trees, and a Gaussian process in the same pipeline, each tuned on the development scenes.                                                                                                                    
+
+> 5Table 2: NYUv2. RMSE (m), 654 test images, OMNI-DC evaluation data. Baselines are published numbers except the aligned DA-V2 row, which is the starting map of TabDepth-P in our run (published: .309 at 500 points). On the 557 test images not used for any choice, the error of TabDepth-P is lower than on all 654 at every density (.107 at 500 points; Appendix). †Published under its own protocol (500 random points, its own resolution), shown for reference. NYUv2, number of points Method 500 200 100 50 5Marigold [5], aligned .426 .428 .431 .436 .545 DA-V2 [29], aligned .306 .309 .311 .316 .375 G2-MonoDepth [26] .122 .169 .222 .286 .744 OMNI-DC [33] .111 .147 .180 .225 .536 Marigold-DC †[25] .124 ––––TabDepth-D (no depth-trained network) .117 .167 .223 .308 .956 TabDepth-P .108 .142 .169 .202 .357 Table 3: VOID, ETH3D with COLMAP points, and KITTI with real LiDAR. RMSE (m); baselines are published numbers. †Marigold-DC [25] with its 10-member ensemble, evaluated in its own paper on the same VOID input maps. TabDepth-D reaches .541 on VOID 1500. The last row drops LiDAR returns that are more than 10% deeper than another return within a 5×7window before building the table (Sec. 4.7); the window was chosen on the KITTI validation split. VOID ETH3D SfM KITTI (lines) Method 1500 500 150 in out 64 16 8Marigold, aligned .630 .607 .673 .627 1.88 3.46 –3.50 DA-V2, aligned .605 .582 .644 .592 2.66 4.56 –4.69 G2-MonoDepth .568 .574 .691 1.07 2.45 1.61 –2.77 OMNI-DC .555 .551 .650 .605 1.07 1.19 1.68 2.06
+> Marigold-DC †.551 .535 .622 –––––TabDepth-P .525 .512 .587 .664 1.81 1.50 2.36 3.14 with occlusion pre-filter –––––1.32 2.19 2.99
+
+4.2 Tabular Model versus Classical Regressors Without any depth-trained component, TabDepth-D reaches 0.117 m on NYUv2 with 500 measurements. 
+
+Tab. 1 gives the direct construction in its middle block. For reference, OMNI-DC reaches 0.111 m and G2-MonoDepth 0.122 m on the same images and points (Tab. 2). With position and colour as the only columns the error is 0.124 m: DINOv2 accounts for a small part of the result. 
+
+Given identical inputs, tuned classical regressors have 32% to 49% higher error than the TFM. The best classical regressor is behind the TFM by 49% with position and colour, by 44% with DINOv2 features added, and by 32% with the depth-network columns (Tab. 1). The gap is widest where the columns say least about depth. With the TabDepth-P columns at 500 points, Kumo-Tabular (0.108 m) is ahead of TabICLv2 (0.115 m) and TabPFN v2 (0.117 m). 
+
+4.3 Comparison with Zero-Shot Depth Completion TabDepth-P outperforms OMNI-DC on NYUv2 at every density. The margin is 3% at 500 points and 33% at 5 points (Tab. 2). The monocular network alone, aligned to the same 500 points, is at 0.306 m, so the tabular model removes about two thirds of its error. The direct construction is within 6% of OMNI-DC at 500 points and falls behind as points become fewer: 5 labelled rows leave little to fit. 
+
+The advantage holds on VOID and on synthetic patterns over four unseen datasets. TabDepth-P has lower error than OMNI-DC and the published Marigold-DC at all three VOID densities (Tab. 3) and in all 20 synthetic-pattern settings, each an indoor or outdoor average (Tab. 4); Fig. 3 shows every setting in one plot. Indoors the margin grows as points become sparser, from 10% at 0.7% density to 39% at 0.03%, and is 42% with ORB and 41% with SIFT keypoints; outdoors it is 4% with SIFT keypoints and 6% to 15% on the LiDAR scan patterns. 
+
+> 6
+
+Table 4: Synthetic sampling patterns on four datasets whose test images were not used for any choice. RMSE (m), averaged over subsets as in [33]. N5, N10: 5% and 10% noise; L64 to L8: LiDAR scan patterns. Baselines are published numbers. TabDepth-D reaches .093 indoors and 1.21 outdoors at 0.7% density.                                                                                                              
+
+> Indoor: ARKitScenes, iBims-1, ETH3D, DIODE Outdoor: ETH3D, DIODE Method 0.7% 0.1% 0.03% N5 N10 ORB SIFT L64 L16 L8 0.7% 0.1% 0.03% N5 N10 ORB SIFT L64 L16 L8 G2-MonoDepth .107 .195 .327 .134 .155 .438 .402 .882 .150 .219 1.45 2.26 3.24 1.55 1.66 2.02 1.84 1.20 1.76 2.40 OMNI-DC .084 .151 .233 .090 .097 .240 .203 .611 .107 .163 1.28 1.89 2.48 1.32 1.39 1.65 1.43 1.27 1.51 2.10
+> k-NN, our columns .114 .165 .203 .271 .382 .189 .182 .100 .131 .154 1.69 2.36 2.78 2.46 3.09 1.84 1.96 1.55 1.95 2.41 TabDepth-P .076 .108 .142 .078 .080 .139 .120 .073 .089 .110 1.19 1.78 2.23 1.22 1.23 1.37 1.37 1.08 1.42 1.82 500 200 100 50 51500 500 150 0.7% 0.1% 0.03% noise 5% noise 10% ORB SIFT L-16 L-8 0.7% 0.1% 0.03% noise 5% noise 10% ORB SIFT L-64 L-16 L-8 indoor outdoor 64 16 8
+> −40%
+> −20%
+> 0
+> +20% +40% +60%
+> RMSE relative to OMNI-DC (published) NYUv2 (points) VOID Synthetic patterns, indoor (4 datasets) Synthetic patterns, outdoor (2 datasets) Real SfM (ETH3D) Real LiDAR (KITTI)
+> Ours with a frozen depth prior: lower error higher error Ours, no depth-trained network with LiDAR pre-filter
+
+Figure 3: All benchmark settings at once. Bars give the RMSE of TabDepth-P relative to the published OMNI-DC on the same data; a bar below zero is a lower error. Circles give TabDepth-D where it was run. Black lines give KITTI with the occlusion pre-filter. The method has lower error on NYUv2, VOID, and every synthetic-pattern setting shown, and higher error on real structure-from-motion points and real LiDAR, the two settings in which a few percent of the measurements are grossly wrong (Sec. 4.7). 
+
+OMNI-DC remains more accurate on real LiDAR and structure-from-motion points. On KITTI the error is 26% to 53% higher than OMNI-DC, and on ETH3D with COLMAP points 10% to 70% higher (Tab. 3). Both use measurements from a real pipeline, while the sets above sample them from the evaluation depth; Sec. 4.7 examines why. 
+
+4.4 Analysis: Distance, Prior, and Context Error increases with distance from the nearest measurement (H1). Fig. 4 bins every NYUv2 test pixel by its distance to the nearest measurement. With 500 random points the prior-assisted error rises from 0.08 m within 1.5 pixels to 0.17 m beyond 12 pixels, and the same trend holds for 50 points and for clustered points. 
+
+Far from the measurements, the depth network keeps the error bounded (H2). Within 3 pixels of a measurement the direct construction is as accurate as the prior-assisted one or more accurate (0.063 m against 0.079 m within 1.5 pixels, 500 random points). With clustered points and beyond 96 pixels, the direct error is 1.35 m, the prior-assisted error is 0.53 m, and the aligned prior alone is at 0.59 m. This matches Tab. 2: with 5 points most pixels are far from any measurement, so TabDepth-P (0.357 m) is close to the aligned prior (0.375 m) and TabDepth-D is at 0.956 m. 
+
+Nearby measurements are worth more than random ones (H3). On the NYUv2 development images with 500 points, the 250 measurements nearest to each query region give 0.115 m, the same as all 500, and 250 drawn at random give 0.139 m; on the KITTI validation split, 2000 nearest give 1.34 m and 2000 random 1.67 m. On KITTI, all measurements in one TabICLv2 context are still more accurate (1.28 m), so we use the full context. 
+
+4.5 Robustness and Uncertainty The median prediction is robust to randomly placed outliers. When 20% of 500 points are replaced by random depths, the per-pixel error of TabDepth-P stays between 0.13 m and 0.20 m at every distance from the measurements, while k-NN on the same columns is at 0.5 to 0.6 m (Fig. 5, bottom row). On the benchmark’s noise patterns the margin over OMNI-DC is 13% at 5% noise and 18% at 10% noise indoors (Tab. 4), larger than the 10% margin on the same points without noise. 
+
+The 90% predictive interval is well calibrated on clean measurements. On NYUv2 pixels without a measurement, the interval between the 5% and 95% quantiles of TabDepth-P covers 89.5% with 500 random 
+
+71 4 16 64 Distance to nearest measurement (px) 0.0 0.2 0.4 RMSE (m)          
+
+> 500 random points 1416 64 Distance to nearest measurement (px) 0.0 0.2 0.4 0.6
+> 50 random points 1416 64 Distance to nearest measurement (px) 0.0 0.5 1.0
+> 500 clustered points
+> Ours, prior-assisted Ours, direct (no depth-trained network) k-NN, same columns as prior-assisted Aligned depth prior only
+
+Figure 4: Error against distance to the nearest measurement. NYUv2, 654 images, three point layouts. Near a measurement the direct construction is as accurate as the prior-assisted one. Far from every measurement the direct error keeps growing, while the prior-assisted error approaches that of the aligned monocular prior (dotted). 500 random Input       
+
+> 0.175 m
+> k-NN, same columns
+> 0.153 m
+> Ours, direct
+> 0.137 m
+> Ours, prior-assisted Ground truth Abs. error (prior-assisted)
+> 500 clustered
+> 0.282 m 0.327 m 0.239 m
+> 500, 20% outliers
+> 0.393 m 0.029 m 0.018 m
+
+Figure 5: Three measurement layouts. From top: 500 random points, 500 clustered points, and 500 points of which 20% are replaced by random depths. Numbers are RMSE on the image. With clustered points the direct construction degrades away from the clusters. With corrupted points k-NN reproduces the outliers and the tabular model’s median does not. 
+
+points, 88.6% with 50, and 88.4% with 100 clustered points, and its mean width in log depth grows from 0.06 to 0.13 to 0.27. With 20% outliers the interval covers 99%, so the interval is too wide under this corruption. 
+
+4.6 Other Measurement Layouts The same method handles depth super-resolution and missing regions without modification. A low-resolution depth map and a depth map with a hole are tables with a different set of labelled rows (Tab. 5). At 
+
+×8 super-resolution the direct construction has the lowest error; at ×16 and inside the missing square the prior-assisted construction does, and the direct construction degrades for the reason of Sec. 4.4. As H2 predicts, the advantage of TabDepth-P over TabDepth-D grows with the size of the hole, from 11% for a square of side 38 pixels to 43% for a side of 152 pixels (Appendix). 
+
+4.7 Failure Analysis on Real Measurements The method loses only on sets whose measurements disagree with the reference depth (H4). On every set where TabDepth-P has lower error than OMNI-DC, the input points equal the reference depth or differ from it by benchmark noise. On ETH3D with COLMAP points and on KITTI, 1.5% to 3.6% of the points that can be checked are off by more than 10%, which alone gives the measurements an RMSE of 1.0 to 3.1 m (Appendix). Layout does not separate the groups: LiDAR scan patterns appear in both. 
+
+At the same pixels, reference values reduce the error by 75% to 80% on ETH3D and by 21% on KITTI. We restrict the released points to pixels that have reference depth, and then replace their values by the reference depth, leaving every location unchanged (Tab. 6, second and third columns). On ETH3D the result (.136 indoor, .617 outdoor) is below published OMNI-DC with the released points (.605 and 1.07). Random 
+
+8Table 5: Other layouts of the measurements, same method. RMSE (m), NYUv2, 654 test images; we run the two baselines on identical inputs. Super-resolution: depth known at the centre of every 8 × 8 or 16 × 16 block. Missing square: depth known everywhere except a 76 × 76 square. Prior Depth Anything is unstable on the dense input with a hole under its public interface, and we leave the cell empty. Super-resolution Missing square Method ×8 ×16 (error inside) DA-V2, aligned .298 .297 .273 Prior Depth Anything [27] .096 .131 –OMNI-DC [33] .096 .130 .212 TabDepth-D (no depth-trained network) .083 .142 .176 TabDepth-P .086 .127 .128 Table 6: Replacing values at fixed checked pixels reduces RMSE by 75% to 80% on ETH3D and by 21% on KITTI validation. RMSE (m) of TabDepth-P. Checked pixels : only the released points that fall on a pixel with reference depth.                     
+
+> Same pixels : those same points with their values replaced by the reference depth; this column and the previous one use identical locations. Random pixels : as many points as released, at random pixels with reference depth. KITTI: 160 validation frames. The random-pixel column uses 132 and 131 of the ETH3D images and all 251 KITTI validation frames. Released Released values, Reference values, Reference values, Input points points checked pixels same pixels random pixels ETH3D, COLMAP, indoor .664 .660 .136 .099 ETH3D, COLMAP, outdoor 1.81 2.46 .617 .375 KITTI val, 64 lines 1.29 .886 .701 .589
+
+pixels with reference values (fourth column) change location, count and, on some sets, the images, so we do not compare that column with the third. On KITTI the restriction to checked pixels is itself informative: the reference depth keeps a LiDAR return only if it agrees with stereo and with neighbouring frames, and of the removed returns that lie next to a reference pixel, 17% differ from it by more than 10%, against 1.6% of the kept ones. Removing them lowers the error from 1.29 to .886 with no value changed. Because the control uses reference depth, we report these numbers as a diagnosis only: they implicate disagreement between measured values and the target (H4) as the main limitation on these sets. 
+
+Scattered errors are tolerated; clustered errors are not. Sec. 4.5 showed that the median prediction survives 20% random outliers, yet a few percent of wrong returns on KITTI are enough to lose. An intervention on NYUv2 tests whether spatial clustering can produce this sensitivity. We corrupt the same number of NYUv2 measurements by the same factor in two ways: at points chosen at random, and in clusters of about ten neighbouring points (Tab. 7). With 6% of the points corrupted at random the error rises from .115 to .122. With the same 6% in clusters it rises to .338, worse than nearest-neighbour regression on the same table and than the aligned prior alone. A wrong label surrounded by correct ones is an outlier under the predictive distribution, and the median discounts it; a cluster of wrong labels that agree with each other is, to a regressor, a surface. See-through LiDAR returns and mismatched structure-from-motion tracks can produce errors of the second kind. 
+
+A simple occlusion filter on KITTI recovers part of the gap. On KITTI the clustered errors have a known geometric cause: the LiDAR sits above the camera, so some returns from the background project onto foreground objects. A standard test that uses no reference depth drops a return that is more than 10% deeper than another return within a 5 × 7 pixel window. With the window chosen on the validation split, the test error falls by 12% at 64 lines, 7% at 16, and 5% at 8 (Tab. 3). The test finds about 60% of the disagreeing returns, and the results remain behind OMNI-DC. The test is specific to projected LiDAR; every other benchmark number uses the measurements as released. Changes that did not reduce the error on development data, among them a metric depth network as the starting map, local alignment, an additive target, and averaging two tabular models, are listed in the Appendix.                            
+
+> 9Table 7: Clustered corruption raises the error of the tabular model far more than scattered corruption. RMSE (m) on NYUv2 development images with 500 measurements, of which 6% or 20% are made 1.5 times deeper, either at random points or in spatial clusters of about ten neighbouring points. 97 development images. 6% corrupted 20% corrupted Method Clean scattered clustered scattered clustered Aligned DA-V2 .318 .322 .324 .382 .396
+> k-NN, our columns .168 .224 .286 .368 .487 TabDepth-D .127 .135 .344 .148 .610 TabDepth-P .115 .122 .338 .129 .605
+
+## 5 Limitations and Conclusions 
+
+Limitations. TabDepth trusts its measurements: on raw KITTI LiDAR and structure-from-motion points, where a few percent of the measured values disagree with the true depth, OMNI-DC remains more accurate (Tabs. 3 and 6). The method also needs measurements in the image it predicts; a first experiment with labelled rows taken from other images is in the Appendix. 
+
+Conclusion. A tabular foundation model trained only on synthetic tables, given the pixels of an image as rows and a few hundred measured depths as labels, predicts dense depth that is competitive with networks trained for depth completion, as long as the measurements cover the scene and agree with it. This result suggests that in-context regression is a viable alternative to task-specific training for dense prediction from sparse measurements. 
+
+## References 
+
+[1] Gilad Baruch, Zhuoyuan Chen, Afshin Dehghan, et al. ARKitScenes: A diverse real-world dataset for 3D indoor scene understanding using mobile RGB-D data. In NeurIPS Datasets and Benchmarks , 2021. [2] Noah Hollmann, Samuel Müller, Katharina Eggensperger, and Frank Hutter. TabPFN: A transformer that solves small tabular classification problems in a second. In ICLR , 2023. [3] Noah Hollmann, Samuel Müller, Lennart Purucker, Arjun Krishnakumar, Max Körfer, Shi Bin Hoo, Robin Tibor Schirrmeister, and Frank Hutter. Accurate predictions on small data with a tabular foundation model. Nature , 637:319–326, 2025. [4] Shi Bin Hoo, Samuel Müller, David Salinas, and Frank Hutter. From tables to time: Extending TabPFN-v2 to time series forecasting, 2025. arXiv:2501.02945. [5] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Metzger, Rodrigo Caye Daudt, and Konrad Schindler. Repurposing diffusion-based image generators for monocular depth estimation. In CVPR ,2024. [6] Bingxin Ke, Qunjie Zhou, Jiahui Huang, Xuanchi Ren, Tianchang Shen, Konrad Schindler, Laura Leal-Taixé, and Shengyu Huang. Depth completion as parameter-efficient test-time adaptation, 2026. arXiv:2602.14751. [7] Tobias Koch, Lukas Liebel, Friedrich Fraundorfer, and Marco Körner. Evaluation of CNN-based single-image depth estimation methods. In Eur. Conf. Comput. Vis. Worksh. , 2018. [8] Hyoseok Lee, Kyeong Seon Kim, Byung-Ki Kwon, and Tae-Hyun Oh. Zero-shot depth completion via test-time alignment with affine-invariant depth prior, 2025. arXiv:2502.06338. [9] Samuel Müller, Noah Hollmann, Sebastian Pineda Arango, Josif Grabocka, and Frank Hutter. Trans-formers can do Bayesian inference. In ICLR , 2022. [10] Thomas Nagler. Statistical foundations of prior-data fitted networks. In Int. Conf. Mach. Learn. , 2023. 
+
+> 10
+
+[11] Goran Nakerst, John Brennan, Wouter Beugeling, and Masudul Haque. Tabular foundation models for non-tabular tasks, 2026. arXiv:2608.22594. [12] Maxime Oquab, Timothée Darcet, Théo Moutakanni, et al. DINOv2: Learning robust visual features without supervision. Trans. Mach. Learn. Res. , 2024. [13] Jin-Hwi Park, Chanhwi Jeong, Junoh Lee, and Hae-Gon Jeon. Depth prompting for sensor-agnostic depth estimation. In CVPR , 2024. [14] Jinsun Park, Kyungdon Joo, Zhe Hu, Chi-Kuei Liu, and In So Kweon. Non-local spatial propagation network for depth completion. In ECCV , 2020. [15] Jingang Qu, David Holzmüller, Gaël Varoquaux, and Marine Le Morvan. TabICL: A tabular foundation model for in-context learning on large data. In Int. Conf. Mach. Learn. , 2025. [16] Jingang Qu, David Holzmüller, Gaël Varoquaux, and Marine Le Morvan. TabICLv2: A better, faster, scalable, and open tabular foundation model, 2026. arXiv:2602.11139. [17] Jingang Qu, Valter Hudovernik, Martin Jurkovic, Cedric Lorenz, Akihiro Nitta, Dmitry Gordeev, Federico Lopez, Ramona Bendias, Gilberto Titericz Jr, Aleksandar S. Sokolovski, Isabel Hulseman, Jure Leskovec, and Matthias Fey. NVIDIA Kumo Tabular sets a new accuracy-efficiency frontier for tabular prediction. Blog post, https://huggingface.co/blog/nvidia/kumo-tabular , 2026. [18] René Ranftl, Katrin Lasinger, David Hafner, Konrad Schindler, and Vladlen Koltun. Towards robust monocular depth estimation: Mixing datasets for zero-shot cross-dataset transfer. IEEE TPAMI , 2022. [19] Thomas Schöps, Johannes L. Schönberger, Silvano Galliani, Torsten Sattler, Konrad Schindler, Marc Pollefeys, and Andreas Geiger. A multi-view stereo benchmark with high-resolution images and multi-camera videos. In CVPR , 2017. [20] Minseok Seo, Wonjun Lee, Jaehyuk Jang, and Changick Kim. StreamTTO: Efficient online test-time optimization for video depth completion, 2026. arXiv:2603.01765. [21] Nathan Silberman, Derek Hoiem, Pushmeet Kohli, and Rob Fergus. Indoor segmentation and support inference from RGBD images. In ECCV , 2012. [22] Jie Tang, Fei-Peng Tian, Boshi An, Jian Li, and Ping Tan. Bilateral propagation network for depth completion. In CVPR , 2024. [23] Jonas Uhrig, Nick Schneider, Lukas Schneider, Uwe Franke, Thomas Brox, and Andreas Geiger. Sparsity invariant CNNs. In Int. Conf. 3D Vis. , 2017. [24] Igor Vasiljevic, Nick Kolkin, Shanyi Zhang, Ruotian Luo, Haochen Wang, Falcon Z. Dai, Andrea F. Daniele, Mohammadreza Mostajabi, Steven Basart, Matthew R. Walter, and Gregory Shakhnarovich. DIODE: A dense indoor and outdoor DEpth dataset, 2019. arXiv:1908.00463. [25] Massimiliano Viola, Kevin Qu, Nando Metzger, Bingxin Ke, Alexander Becker, Konrad Schindler, and Anton Obukhov. Marigold-DC: Zero-shot monocular depth completion with guided diffusion. In ICCV ,2025. [26] Haotian Wang, Meng Yang, and Nanning Zheng. G2-MonoDepth: A general framework of generalized depth inference from monocular RGB+X data. IEEE TPAMI , 2024. [27] Zehan Wang, Siyu Chen, Lihe Yang, Jialei Wang, Ziang Zhang, Hengshuang Zhao, and Zhou Zhao. Depth anything with any prior, 2025. arXiv:2505.10565. [28] Alex Wong, Xiaohan Fei, Stephanie Tsuei, and Stefano Soatto. Unsupervised depth completion from visual inertial odometry. IEEE Robot. Autom. Lett. , 2020. 
+
+> 11
+
+[29] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiaogang Xu, Jiashi Feng, and Hengshuang Zhao. Depth anything V2. In NeurIPS , 2024. [30] Youmin Zhang, Xianda Guo, Matteo Poggi, Zheng Zhu, Guan Huang, and Stefano Mattoccia. Comple-tionFormer: Depth completion with convolutions and vision transformers. In CVPR , 2023. [31] Jianqiao Zheng, Cameron Gordon, Yiping Ji, Hemanth Saratchandran, and Simon Lucey. From tables to signals: Revealing spectral adaptivity in TabPFN, 2025. arXiv:2511.18278. [32] Yiming Zuo and Jia Deng. OGNI-DC: Robust depth completion with optimization-guided neural iterations. In ECCV , 2024. [33] Yiming Zuo, Willow Yang, Zeyu Ma, and Jia Deng. OMNI-DC: Highly robust depth completion with multiresolution depth integration. In ICCV , 2025. 
+
+> 12
+
+## Appendix 
+
+This appendix contains the material that the main text refers to as the Appendix: the other error measures (Appendix A), the comparison of the released input points with ground truth (Appendix B), details of the diagnostics (Appendix C), the selection of the LiDAR pre-filter (Appendix D), the experiment with context rows from other images (Appendix E), changes that did not reduce the error (Appendix F), and more qualitative results (Appendix G). Tables and figures of the appendix are numbered S1, S2, and so on; numbers without a letter refer to the main text. TabDepth-P is the prior-assisted construction and TabDepth-D the direct construction, as in the main text. 
+
+## A MAE and Relative Error 
+
+The main text reports RMSE. The OMNI-DC paper [33] also publishes one second measure per set: relative error (REL) on NYUv2 and ETH3D, MAE on VOID and KITTI, and both on the synthetic patterns. Tabs. S1 and S2 compare on those measures. REL is the mean of | ˆD − D|/D over pixels with ground truth D. The ranking is the same as under RMSE. TabDepth-P has lower MAE and lower REL than OMNI-DC in all 20 synthetic-pattern settings, lower REL at every point count on NYUv2, and lower MAE at every density on VOID. It has higher error than OMNI-DC on KITTI and on ETH3D with COLMAP points, the two sets on which it also loses under RMSE.                                                                
+
+> Table S1: Real-measurement sets under the second published measure. Baseline numbers are the published ones [33]. Image counts as in Tabs. 2 and 3 of the main text. NYUv2, REL 500 200 100 50 5G2-MonoDepth .017 .027 .038 .056 .207 OMNI-DC .014 .021 .029 .041 .142 TabDepth-D .015 .025 .038 .061 .286 TabDepth-P .013 .019 .025 .031 .076
+> VOID, MAE (m) KITTI, MAE (m) Method 1500 500 150 64 lines 16 lines 8 lines G2-MonoDepth .159 .182 .247 .376 –.901 OMNI-DC .150 .164 .211 .270 .441 .597
+> TabDepth-P .137 .143 .172 .355 .777 1.16 with occlusion pre-filter –––.298 .670 1.05 ETH3D, COLMAP points, REL Indoor Outdoor OMNI-DC .090 .053
+> TabDepth-P .098 .064
+
+NYUv2 without the development images. The 97 development images on which we chose the columns of TabDepth-P, the median output and the prediction stride are part of the 654-image NYUv2 test set. Tab. S3 repeats the NYUv2 comparison on the 557 test images that were not used for any choice. The errors are slightly lower than on all 654 images, for both constructions and at every point count, because the development images are harder than average (the aligned prior alone is at .331 on them and at .302 on the rest). The selection therefore did not favour the numbers of the main text. All other datasets are untouched by any choice. 
+
+## B The Released Input Points 
+
+Tab. S4 compares the released input points with the ground truth at the same pixels; no model is involved. A point counts as off when it differs from the ground truth by more than 10%. Only points that fall on a pixel with ground truth can be checked. The sets above the rule are sampled from the ground truth, so their points are exact, except for the noise pattern, which is corrupted by construction. The sets below the rule are measured independently of the ground truth, and 1.5% to 3.6% of their checkable points are off. These are the sets on which TabDepth-P loses to OMNI-DC. The last column shows that the spatial layout does not separate 
+
+> 13
+
+Table S2: Synthetic patterns under MAE and relative error. Same settings and layout as Tab. 4 of the main text; OMNI-DC numbers are the published ones. Before rounding, TabDepth-P is lower in every column, including the indoor N5 column where both round to .004.                                                                                                        
+
+> Indoor: ARKitScenes, iBims-1, ETH3D, DIODE Outdoor: ETH3D, DIODE Method 0.7% 0.1% 0.03% N5 N10 ORB SIFT L64 L16 L8 0.7% 0.1% 0.03% N5 N10 ORB SIFT L64 L16 L8 MAE (m) OMNI-DC .015 .038 .076 .016 .019 .127 .101 .016 .024 .050 .292 .599 .970 .313 .341 .514 .403 .303 .412 .715 TabDepth-P .013 .024 .037 .014 .015 .058 .045 .012 .018 .028 .256 .447 .668 .262 .268 .374 .317 .230 .331 .503
+> REL OMNI-DC .004 .010 .020 .004 .005 .057 .046 .004 .006 .014 .022 .044 .070 .023 .024 .039 .034 .023 .031 .048 TabDepth-P .003 .006 .009 .004 .004 .023 .018 .003 .005 .008 .019 .033 .049 .019 .019 .026 .025 .017 .024 .033
+
+Table S3: NYUv2 with and without the development images. RMSE (m). The published baselines are available on all 654 images only (OMNI-DC: .111, .147, .180, .225, .536). Method Images 500 200 100 50 5TabDepth-D all 654 .117 .167 .223 .308 .956 557 unused .115 .166 .222 .307 .956 TabDepth-P all 654 .108 .142 .169 .202 .357 557 unused .107 .141 .168 .200 .348 
+
+the two groups: KITTI with 64 lines is the densest set in the table, and the ORB pattern, on which TabDepth-P wins, is as sparse as the COLMAP points. On KITTI the check above understates the problem, because the ground truth was itself built by keeping the LiDAR returns that are consistent over several frames. Of the raw returns, 38% fall on pixels without ground truth. Among those that lie next to a ground-truth pixel, 16.8% differ from it by more than 10%, and 14.1% are deeper, the signature of a return from the background seen through or beside a foreground object. For the returns that fall on a ground-truth pixel the share is 1.6%. Tab. S5 summarises what each family of methods requires and returns. 
+
+## C Details of the Diagnostics 
+
+Error against distance. Tab. S6 gives the numbers behind Fig. 4 of the main text for four of the distance bins. 
+
+Median and mean. The method reports the median of the predictive distribution. On NYUv2 (654 images, 500 random points) the mean of the same distribution is as accurate as the median when the measurements are clean (.108 and .109), and much worse when 20% of them are replaced by random depths (.291 against .130). 
+
+Size of the missing region. Tab. S7 gives the sweep over the size of the missing square that Sec. 4.6 of the main text summarises. 
+
+Image-feature columns at several scales. We tested whether image features pooled over larger windows help when measurements are few. We add to each row the first 8 principal components of the DINOv2 tokens averaged over 3 × 3 and over 7 × 7 token windows (16 columns). On the 97 development images the error of TabDepth-D falls from .328 to .312 with 50 random points and from .697 to .665 with 100 clustered points, and is unchanged with 500 random points (.127). For TabDepth-P the change is at most .002 in all three settings. The gain is confined to the sparse settings of the direct construction, so we keep the smaller column set. 
+
+## D Selecting the LiDAR Pre-Filter 
+
+The pre-filter of Sec. 4.7 of the main text drops a LiDAR return when it is more than 10% deeper than the shallowest return inside a window centred on it. It uses the projected returns only: no image, no ground truth, and no model. Tab. S8 shows the three window sizes that we compared on the KITTI validation split. We chose the 5 × 7 window on the 64-line setting, where the differences are largest, and used it for all three settings on the test split. On the validation split a 7 × 11 window is slightly better at 16 and 8 lines; we did not use a second setting. In an offline check against the ground truth of the validation split, the chosen window removes about 60% of the returns that are off by more than 10%, and 68% of the returns that it removes are of that kind.                                                          
+
+> 14 Table S4: The released input points compared with ground truth, no model involved. The sets on which the method loses (bottom) are those whose points contain a small share of gross errors. Their spatial layout is similar to sets on which the method wins. Points off RMSE of the Median distance Input points by >10% points (m) to a point (px) NYUv2, 500 0% 05.6 VOID, 1500 0% 011.0 ETH3D outdoor, ORB pattern 0% 020.2 ETH3D outdoor, L64 pattern 0% 03.6 iBims-1, 10% noise pattern 7.7% 0.51 5.7 ETH3D, COLMAP, indoor 3.6% 1.05 20.1 ETH3D, COLMAP, outdoor 2.9% 3.11 15.1 KITTI, 64 lines 1.5% 1.71 1.4 KITTI, 8 lines 1.6% 1.69 9.8
+> Table S5: What each family of methods requires and returns.
+> Completion Test-time Depth-trained Predictive Method training optimisation network distribution OMNI-DC, G2-MonoDepth, PriorDA yes no yes no Marigold-DC, test-time adaptation no yes yes no TabDepth-P (prior-assisted) no no yes (frozen) yes TabDepth-D (direct) no no no yes
+
+## E Context Rows from Other Images 
+
+In the main text every labelled row comes from the image that is being predicted. Here the query image has no measurement at all, and the labelled rows come from images of other scenes. 
+
+Setup. We use the NYUv2 test images. The bank holds one image from each of up to 64 scenes, with 300 labelled pixels drawn at random from each image; the queries are images of scenes that are not in the bank. The label is the log depth. A row cannot use a per-image alignment to measurements, so the columns must carry the scale of the scene. We compare two column sets: position, colour, and 32 principal components of the DINOv2 tokens; and the same with 16 components of the tokens averaged over a 5 × 5 token window and 16 components of the image-mean token, which describe the neighbourhood and the scene. Principal components are fitted on the bank images only. Kumo-Tabular receives 2,000 rows drawn at random from the bank; the other regressors receive all rows. 
+
+Result. Tab. S9 shows three things. First, from 4 to 64 images the error falls for every regressor and both column sets, although not at every step. Second, the neighbourhood and scene columns matter more than the choice of regressor: with 64 images they reduce the error of Kumo-Tabular from .863 to .619. Third, with 64 images Kumo-Tabular and ridge regression are tied (.619 and .620), so in this setting the tabular model adds nothing to the features, and both are close to a network trained for metric depth (.644). 
+
+A larger bank. A second run enlarges the bank to 128 scenes and up to two images per scene (244 images, 73,200 labelled rows), and lets Kumo-Tabular use more of the rows by averaging its predictions over 16 random subsets of 2,000 rows. Tab. S10 gives the result on 28 queries; the run is slow, and we stopped it at this number. The error keeps falling with the size of the bank, and with 244 images Kumo-Tabular is below ridge regression on the same bank and below the metric network. The number of queries is small, and we therefore state the conclusion of the main text on the 50-query run above. 
+
+## F Changes That Did Not Reduce the Error 
+
+We list the changes that we tried on development data and did not adopt, so that others need not repeat them. None of them reduced the error of TabDepth-P on the NYUv2 development images or the KITTI validation split.                                                       
+
+> 15 Table S6: RMSE (m) by distance to the nearest measurement, NYUv2, 654 test images. Next to a measurement TabDepth-D is at least as accurate as TabDepth-P; far from every measurement its error keeps growing, while the error of TabDepth-P stays below that of the aligned prior (H1 and H2). Distance to the nearest measurement (px) Points Method 0.5–1.5 6–12 24–48 48–96 50 random Aligned prior .385 .390 .400 .417
+> k-NN, same columns .166 .263 .313 .363
+> TabDepth-D .085 .279 .447 .615 TabDepth-P .095 .218 .292 .367 500 clustered Aligned prior .325 .380 .457 .513
+> k-NN, same columns .121 .245 .391 .453 TabDepth-D .052 .223 .612 .939 TabDepth-P .067 .175 .336 .413 Table S7: RMSE (m) inside a missing square, NYUv2; depth is known everywhere else. Images are 304 ×228 , so the squares cover 2%, 8% and 33% of the image. The middle size is the one of Tab. 5 of the main text (654 images); the other two sizes use 574 of the 654 images. Side of the missing square (px) Method 38 76 152 Aligned prior .229 –.319 TabDepth-D .083 .176 .330 TabDepth-P .074 .128 .187
+
+• A metric depth network as the starting map, aligned by scale only, in place of the relative-depth network aligned by scale and shift. • Local alignment of the prior to nearby measurements before the tabular model, and a weighted global alignment. The weighted alignment improves the starting map on KITTI with 8 lines, but almost none of the gain remains after the tabular model. • An additive target (depth minus aligned prior) in place of the log residual. • Columns built from the measurements, such as the residuals of the nearest measurements. • Fewer columns when measurements are few. 
+
+• Averaging Kumo-Tabular and TabICLv2, and using more ensemble members inside either model. • A context of nearby measurements only. On NYUv2 with 500 points the 250 nearest measurements match the full context (.115) and 250 random ones do not (.139), which supports H3; but selecting neighbours does not improve on the full context, and on KITTI 2,000 nearest measurements per region (1.34) are worse than all measurements in one TabICLv2 context (1.28). 
+
+## G More Qualitative Results 
+
+Figs. S1 and S2 show eight NYUv2 test images with 500 and with 50 measurements. The images are taken at a fixed stride through the test order and are not selected by result. With 500 measurements the two constructions are hard to tell apart by eye. With 50 the direct construction shows the failure that H2 predicts: regions far from every measurement take the depth of the nearest labelled rows with similar features, which can be wrong by a metre, while the prior-assisted construction keeps the shape of the monocular prior there. With 50 measurements the first row is a failure of every method shown. 
+
+> 16
+
+Table S8: Window of the occlusion pre-filter, validation split. RMSE (m) of TabDepth-P. The 5 × 7 window is the one used on the test split. Window (rows × columns) KITTI validation None 5 × 7 7 × 11 9 × 15 
+
+64 lines (63 frames) 1.29 1.12 1.26 1.59 16 lines (23 frames) 2.08 2.00 1.94 1.97 8 lines (64 frames) 2.86 2.73 2.69 2.72 
+
+Table S9: No measurement in the query image. RMSE (m) on 50 to 52 NYUv2 images from scenes that are not in the bank. The last row is a network trained for metric depth on indoor data, shown for reference. Images in the bank Columns Regressor 4 16 64 Pixel features ridge regression .958 .913 .816 boosted trees 1.14 .949 .802 TabICLv2 1.31 1.24 .944 Kumo-Tabular 1.48 1.23 .863 + neighbourhood and scene features ridge regression .750 1.44 .620 boosted trees 1.17 .876 .712 TabICLv2 .891 .988 .721 Kumo-Tabular .975 .901 .619 
+
+Median depth of the bank (constant) 1.00 1.00 1.00 DA-V2, scale and shift fitted on the bank .696 .739 .746 DA-V2 metric indoor network .652 .644 .644 
+
+Table S10: A larger bank, neighbourhood and scene columns, RMSE (m) on 28 NYUv2 queries from scenes that are not in the bank. The queries differ from those of Tab. S9. Images in the bank Regressor 64 128 244 ridge regression .680 .626 .587 boosted trees .672 .604 .567 Kumo-Tabular, 1 subset .667 .617 .548 Kumo-Tabular, 16 subsets .642 .585 .508 
+
+DA-V2 metric indoor network .756 .756 .756 
+
+> 17 #42
+
+Input 
+
+0.667 m 
+
+k-NN, same columns 
+
+0.348 m 
+
+Ours, direct 
+
+0.365 m 
+
+Ours, prior-assisted Ground truth Abs. error (prior-assisted) 
+
+> #126
+
+0.181 m 0.143 m 0.132 m 
+
+> #210
+
+0.042 m 0.035 m 0.033 m 
+
+> #294
+
+0.130 m 0.099 m 0.079 m 
+
+> #378
+
+0.335 m 0.177 m 0.216 m 
+
+> #462
+
+0.063 m 0.058 m 0.050 m 
+
+> #546
+
+0.105 m 0.104 m 0.099 m 
+
+> #630
+
+0.211 m 0.180 m 0.154 m Figure S1: 500 measurements, eight NYUv2 test images at a fixed stride (image index on the left). Numbers are the RMSE of each map. Depth colours share one range per row; the error map is clipped at 0.5 m. 
+
+18 #42 Input 
+
+0.951 m 
+
+k-NN, same columns 
+
+1.232 m 
+
+Ours, direct 
+
+1.051 m 
+
+Ours, prior-assisted Ground truth Abs. error (prior-assisted) 
+
+> #126
+
+0.244 m 0.379 m 0.211 m 
+
+> #210
+
+0.061 m 0.155 m 0.046 m 
+
+> #294
+
+0.239 m 0.234 m 0.166 m 
+
+> #378
+
+0.388 m 0.391 m 0.370 m 
+
+> #462
+
+0.091 m 0.128 m 0.079 m 
+
+> #546
+
+0.165 m 0.444 m 0.164 m 
+
+> #630
+
+0.259 m 0.543 m 0.236 m Figure S2: 50 measurements, same images and layout as Fig. S1. 
+
+19

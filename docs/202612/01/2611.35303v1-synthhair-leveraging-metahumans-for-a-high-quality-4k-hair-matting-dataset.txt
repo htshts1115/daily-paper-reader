@@ -1,0 +1,1897 @@
+SynthHair: Leveraging MetaHumans for a
+High-Quality 4K Hair Matting Dataset
+Markus Karmann1
+Shile Li2
+Qi Zhang3
+Peng-Tao Jiang3
+Bo Li3
+Puneet K. Dokania1
+Philip Torr1
+Onay Urfalioglu2
+1University of Oxford
+2vivo Tech Research GmbH
+3vivo BlueImage Lab, vivo Mobile Communication Co., Ltd., China
+Abstract
+Recent progress in computer vision enables dense alpha matte predictions at
+resolutions of 4K and higher. While portrait matting has benefited from large-
+scale, high-resolution datasets, progress in hair matting remains limited due to the
+difficulty of annotating sub-pixel fine hair details. In this work, we analyze critical
+limitations in image resolution and annotation quality of such existing datasets and
+introduce our own synthetic hair matting dataset, SynthHair, which consists of
+16k RGBA portrait images in 4096 × 4096 image resolution, containing labels for
+hair matting, as well as hair categorization, growth direction, and depth estimation.
+We create this dataset using MetaHuman Creator and Unreal Engine to obtain
+highly detailed and realistic renders of human faces with complex hair structures.
+We adapt a generalized version of the isoperimetric inequality quotient (IPQ) that
+we call the soft isoperimetric inequality quotient (SIPQ), as a scale-invariant
+label complexity metric that enables comparison of both segmentation and matte
+labels. Using this metric, we demonstrate that hair matting complexity increases
+significantly with resolution, reaching an SIPQ of 734.75 at 4K, in contrast with
+portrait matting datasets at similar resolutions, which reach an SIPQ of ∼10. To
+validate our data, we train separate matting models on SynthHair and existing
+real-world datasets. Our results demonstrate strong domain generalization and
+show clear improvements in high-resolution images. A/B testing further confirms
+this, as our mattes are preferred in at least 85% of comparisons on high-resolution
+images. Code and data: https://github.com/mkarmann/synth-hair
+Figure 1: Our novel SynthHair dataset provides 16k RGBA images with hair matting, category,
+growth direction, and depth labels. Close-ups show the high level of detail of images and annotations.
+40th Conference on Neural Information Processing Systems (NeurIPS 2026). Track on Evaluations and Datasets.
+arXiv:2611.35303v1  [cs.CV]  25 Nov 2026
+
+
+1
+Introduction
+Accurate hair matting remains one of the most visually demanding problems in computer vision.
+Recent advances in image and video processing enable segmentation and alpha matting of very
+fine details at resolutions such as 4K and beyond [1, 2]. While advances in high-resolution portrait
+matting and image segmentation have been driven by high-quality datasets [3–5, 1], progress in hair
+segmentation and matting remains limited by the lack of such datasets.
+The human head contains around 100k individual hairs [6], many being thinner than a single pixel
+even at ultra-high resolutions. It is, therefore, practically infeasible to create precise labels manually.
+Capture setups like green screens can not be utilized to generate ground truth data, as a contrasting
+screen cannot be placed between facial hair and the human face. Existing workflows often incorporate
+tools such as Photoshop [7] filters to aid the annotation process. These introduce artifacts in the
+presence of gray hair, complex backgrounds, or general problems in cases where the hair color
+is not uniform or clearly distinguishable. Furthermore, separating hair from skin is particularly
+challenging due to shadows and the presence of individual, non-overlapping hair strands, especially
+in short haircuts and beards. In this work, we analyze the impact of these challenges on existing hair
+segmentation and matting datasets. To do this, we adapt a generalized version of the isoperimetric
+inequality quotient, called SIPQ, to show the significant increase in complexity at higher resolutions.
+To enable further advancement in ultra-high resolution hair matting, we generate a novel synthetic
+dataset named SynthHair with the Unreal Engine 5.6 [8] and the integrated MetaHuman Creator
+1.1.0 [9]. The dataset consists of rendered images with 4096 × 4096 resolution and highly accurate
+labels (see Figure 1). Existing datasets typically provide binary segmentation masks [10–13] as
+ground truth annotation. These fail to capture very thin and translucent hair strands; we therefore
+provide continuous alpha mattes as labels instead. To the best of our knowledge, our dataset is also
+the first to provide comprehensive annotations for all major facial hair regions, including scalp hair,
+eyebrows, eyelashes, mustaches, and beards. In addition to hair matting labels, we further provide
+labels for hair category classification, 3D growth direction, and depth estimation, as these provide
+valuable cues for tasks such as 3D hair reconstruction and strand geometry recovery. Since this
+work primarily focuses on hair matting, we provide initial results using these additional labels in the
+appendix. In general, our main contributions are the following:
+• SynthHair: A novel dataset consisting of 16,000 RGBA images with hair alpha matte,
+category, growth direction, and depth labels in ultra-high 4096 × 4096 image resolution.
+• We adapt the soft isoperimetric inequality quotient (SIPQ) to compare the structural com-
+plexity of alpha mattes and binary segmentation masks.
+• Dataset Validation: We demonstrate the practical utility of SynthHair by training a baseline
+model (H2M2), showing that our synthetic labels enable strong domain generalization to
+real-world images and better hair matting in 4K image resolution.
+2
+Related Work
+Hair matting and segmentation
+Obtaining high-quality datasets for hair matting and segmentation
+is challenging due to the fine structure of hair, resulting in a time consuming and error-prone
+annotation process. HairMatteNet [14] uses crowd-sourced annotations, which are often imprecise and
+inconsistent. Figaro-1k [11] provides high-quality manually annotated masks for hair segmentation
+for a small set of 1050 images with a limited resolution of about 600 × 700 pixels. The K-Hairstyle
+dataset [10] consists of a large quantity of 500k images, but provides only polygonal hair segmentation
+masks, annotated at a resolution of 512 × 512. With an image dimension of 512 × 512, the strand
+annotation dataset HiSa [15] uses an unreleased matting tool to obtain their ground truth hair
+matting labels for a total of 1250 images. Hair segmentation is often a part of the more general
+face attribute segmentation task. The CelebAMask-HQ dataset [13] contains 30k 1024 × 1024
+annotated images with segmentation labels at a resolution of 512 × 512. Fully synthetic datasets
+such as Face Synthetics [12] advance the label quality by rendering pixel-perfect hair masks through
+photorealistic ray tracing [12, 3]. The dataset consists of 100k samples, all generated at a dimension
+of 512 × 512. Correctly identifying hair is also a significant challenge in portrait matting [1, 5, 16].
+Generative Video Matting [16] introduces the synthetic SynHairMan dataset to pre-train their model
+on portrait alpha mattes with accurate hair annotation, emphasizing the importance of precise hair
+2
+
+
+Figure 2: SynthHair Annotations. We provide multiple labels for each image. (a) Rendered RGBA
+image of the MetaHuman. (b) Alpha matte for facial hair. (c) Soft segmentation labels for the 5 hair
+categories: red: scalp hair, yellow: eyebrows, pink: eyelashes, green: mustache, and blue: beard. (d)
+3D hair growth direction. The axes are encoded as red: towards the screen, green: to the right, and
+blue: up. (e) Depth map of the entire body.
+labels. Building on this trend, modern graphics engines such as Unreal Engine [8] have emerged
+as powerful tools for generating large-scale, photorealistic datasets with perfect ground truth labels.
+Unreal Engine provides realistic real-time visuals for tasks such as autonomous driving [17, 18]
+and embodied systems [19]. It allows generating datasets with perfect ground truth labels for tasks
+estimating depth [20, 21], surface normals [20], bonding-boxes [22], and segmentation masks [20, 23].
+Leveraging these capabilities, we use Unreal Engine in combination with the MetaHuman Creator [9]
+to generate a new 4K-resolution hair matting dataset.
+Measuring Label Complexity
+For binary segmentation, [24] uses three metrics based on polygonal
+reconstruction of the segmentation boundary. The number of dominant points, which is the number
+of polygon vertices, the number of disconnected Contours, and the IPQ. The IPQ, defined as in [24],
+has a value range of [1, ∞), with 1 being a circle. The work [25] uses the reciprocal of this IPQ to
+measure the boundary complexity of part segmentation labels.
+Training on synthetic data
+Depth Anything v2 [26] uses no real labeled data in its training process.
+Instead, the pre-trained DINOv2 [27] is used as a backbone to train a teacher model on synthetic
+data. The teacher model is then used to create pseudo-labels for real images in order to train a student
+model. Recent works such as DAViD [3] show promising results without utilizing a pre-trained
+model and training only on synthetic data. For our experiments, we utilize the strong generalization
+capabilities of DINOv2 and rely on the architecture of DAViD.
+Orientation and Depth Map Labels
+In 3D hair reconstruction, methods often utilize intermediate
+representations such as orientation- or depth maps [15, 28–32] to aid the 3D hair strand estimation
+process. Methods such as HairStep [15] use a neural network to predict a 2D orientation map from a
+single image. In order to train such a model, the authors created a custom annotation tool to manually
+annotate real photographs, which takes on average 1 hour per image. In earlier works, depth maps
+are obtained by triangulation of multiple views [28, 29], while newer works obtain depth maps from
+single images by using neural networks [15, 33, 26]. We therefore also provide labels for both the 3D
+hair growth direction and depth estimation to aid training such models.
+3
+Synthetic Hair Matting Dataset (SynthHair)
+High-quality and realistic head models are essential for generating a detailed hair matting dataset in
+4K image resolution. We utilize the MetaHuman Creator 1.1.0 [9] in combination with the Unreal
+Engine 5.6 [8] to create high-quality and efficient renders of human faces. The groom assets of
+3
+
+
+HiSa
+2.0
+3.3
+8.1
+11.6
+30.7
+Figaro-1k
+1.5
+2.3
+5.3
+11.4
+19.5
+46.2
+74.1
+Face Synthetics
+1.6
+4.6
+8.4
+21.1
+39.0
+105.7
+121.2
+310.7
+DIS5K
+2.5
+4.0
+9.5
+82.7
+88.2
+355.6
+1227.7
+1659.1
+6715.9
+Ours
+5.7
+11.4
+26.0
+42.0
+86.7
+248.8
+482.4
+898.3
+3330.8
+7071.7
+11845.7
+1
+10
+100
+1000
+10000
+Figure 3: Annotations sorted by SIPQ. We show a few randomly selected labels of hair segmentation
+and matting datasets ordered by their estimated SIPQ. Labels with low values on the left side consist
+of simple shapes, while annotations with high SIPQ on the right side show a high density of fine
+details. We also show examples of DIS5K [24], as it has highly detailed and fine annotations.
+MetaHuman models simulate individual hair strands, which results in highly detailed and realistic
+hair. The final SynthHair dataset includes 43 MetaHuman models, each with a unique combination
+of groom assets, including 38 hairstyles, 18 eyebrows, 6 eyelashes, 16 mustaches, and 16 types of
+beards. To further maximize the diversity of hair, we randomly switch groom and skin materials,
+randomize the camera pose, randomize the lighting, and animate the facial expressions by fitting the
+facial animation rig to random images of the AffectNet [34] dataset. For each image, we generate
+four types of annotations in 4K image resolution.
+• Hair matte: Continuous alpha matte for separating facial hair from the background.
+• Hair category: Per-pixel soft-segmentation to categorize hair into the 5 classes of scalp
+hair, eyebrows, eyelashes, mustache, and beard.
+• Hair growth direction: Per-pixel 3D normalized vectors that indicate the hair strands
+growth direction in the camera’s coordinate system.
+• Depth: Full body absolute depth map with a unit scale of 1 cm, consistent with Unreal
+Engine’s coordinate system.
+A visualization of these labels is shown in Figure 2. We split the SynthHair dataset into 14.5k training
+samples and 1.5k test samples, ensuring that each MetaHuman appears in only one of the sets.
+4
+Measuring Label Complexity with SIPQ
+In order to compare the annotation complexity of existing datasets with our own SynthHair labels,
+we require a metric that generalizes to both binary segmentation masks, as well as alpha mattes. Prior
+work in dichotomous image segmentation [24] utilizes the isoperimetric inequality quotient (IPQ) for
+measuring the object complexity:
+IPQ = L2
+4πA
+(1)
+where L denotes the perimeter length of the segmented object and A its area. However, this
+formulation is limited to binary segmentation masks, as it relies on explicitly estimating object
+4
+
+
+OURS
+Face Synthetics
+CelebAMask-HQ
+K-Hairstyle
+Figaro-1k
+HiSa
+Figure 4: Qualitative comparison of dataset annotations. We compare the quality of our hair
+matting labels with existing datasets. The last row shows predictions from our matting model trained
+on the SynthHair dataset.
+contours. We therefore formulate the Soft Isoperimetric Quotient (SIPQ) as:
+SIPQ(I) =
+P
+x,y ||∇I(x, y)||
+2
+4π P
+x,y ||I(x, y)||
+(2)
+Here, I is the soft segmentation map, ||∇I(x, y)|| is the gradient magnitude, and P
+x,y ||I(x, y)||
+describes the soft area. This formulation is equal to the loss introduced in [35], but our purpose is
+not to utilize this as a compactness constraint. Instead, we adapt it as a generalized measure of label
+complexity. For a given binary segmentation mask S with background pixels 0 and foreground pixels
+1, the SIPQ(S) approximates IPQ(S) under the assumption that
+L(S) ≈
+X
+x,y
+||∇S(x, y)||
+(3)
+Intuitively, the SIPQ measures the amount of fine details proportional to the object’s area. We show
+visual examples ordered by their SIPQ in Figure 3 and an empirical comparison of IPQ and SIPQ in
+Figure 14 in the appendix. We obtain the following properties of the proposed SIPQ measure:
+• Uniform images: Given an image I with uniform values, we obtain SIPQ(I) = 0, which
+correctly reflects the absence of structural complexity. This is different from the original
+formulation of IPQ, which has a minimum value of 1 for a circle. We choose to assign
+SIPQ(I) = 0 for the edge case of I having only 0 values, as this results in a division by
+zero.
+• Geometric invariance: SIPQ is invariant to reflection, translation, and intensity scale. In its
+continuous formulation, it is also invariant under rotation and isotropic resizing.
+5
+Data Analysis
+Qualitative comparison
+We compare our SynthHair dataset with previous work and show that
+the provided level of detail of existing datasets is not sufficient to identify individual hair strands
+accurately. Figure 4 shows images of various datasets and their ground truth annotations. As can
+be seen in the left-most column, our dataset provides a significantly more detailed annotation with
+individual hairs being clearly distinguishable. In the second column, we can observe one major
+5
+
+
+Table 1: Quantitative dataset comparison. Comparison of our SynthHair dataset with other existing
+datasets for hair segmentation and hair matting. We additionally provide statistics of highly detailed
+dichotomous image segmentation (DIS) datasets as well as for the closely related task of portrait
+matting. For the K-Hairstyle [10] dataset, we compute the estimates on a subset of ∼50k samples of
+the validation set. Synthetic datasets are marked with a ⋆.
+Dataset
+Label Type
+Images
+Annotation Dimension
+SIPQ ↑
+W ± σW
+H ± σH
+ThinObject-5K [4]⋆
+DIS
+5748
+1325 ± 959
+1186 ± 910
+32.77
+DIS5K [24]
+DIS
+5470
+3111 ± 1360 2513 ± 1053
+130.68
+P3M-10k [36]
+Portrait Matting
+9921
+1348 ± 290
+1321 ± 264
+2.38
+HHM2K [1]
+Portrait Matting
+2000
+3570 ± 1311 4041 ± 1526
+7.18
+PPM-100 [5]
+Portrait Matting
+100
+2997 ± 1229 2875 ± 1209
+9.73
+K-Hairstyle [10]
+Hair Seg.
+500000
+512 ± 0
+512 ± 0
+3.26
+Figaro-1k [11]
+Hair Seg.
+1050
+635 ± 214
+718 ± 191
+5.33
+CelebAMask-HQ [13]
+Hair Seg.
+30000
+512 ± 0
+512 ± 0
+5.79
+Face Synthetics [12]⋆
+Hair Seg.
+100000
+512 ± 0
+512 ± 0
+20.75
+HiSa [15]
+Hair Matting
+1250
+512 ± 0
+512 ± 0
+7.08
+SynthHair 512x512 (Ours)⋆
+Hair Matting
+16000
+512 ± 0
+512 ± 0
+22.47
+SynthHair 1024x1024 (Ours)⋆Hair Matting
+16000
+1024 ± 0
+1024 ± 0
+88.48
+SynthHair 2048x2048 (Ours)⋆Hair Matting
+16000
+2048 ± 0
+2048 ± 0
+325.41
+SynthHair (Ours)⋆
+Hair Matting
+16000
+4096 ± 0
+4096 ± 0
+734.75
+Table 2: Supported hair categories across datasets. We compare the available hair annotations by
+category. Our dataset is the only one which provides labels for all five types of facial hair.
+Dataset
+Images
+Hair Categories
+Scalp Brows Lashes Stache Beard
+CelebAMask-HQ [13]
+30000
+✓
+✓
+×
+×
+×
+Face Synthetics [12]⋆
+100000
+✓
+✓
+×
+✓
+✓
+K-Hairstyle [10]
+500000
+✓
+×
+×
+×
+×
+Figaro-1k [11]
+1050
+✓
+×
+×
+×
+×
+HiSa [15]
+1250
+✓
+×
+×
+×
+×
+SynthHair (Ours)⋆
+16000
+✓
+✓
+✓
+✓
+✓
+issue of providing only binary segmentation labels. The beard’s hair strands are too small to be
+accurately represented by the binary segmentation mask, and therefore, we obtain a very scattered
+and noisy ground truth. In columns 3 to 6, we notice that the ground truth annotation is missing a lot
+of fine details, which are essential for training a precise hair matting model. For comparison, the last
+row shows predictions from our H2M2 model, trained on our SynthHair dataset, which exhibits a
+substantially higher level of detail than the provided ground-truth labels.
+Empirical comparison
+We compare our dataset with previous work in Table 1 and utilize the
+derived SIPQ to empirically compare our annotations with those provided by other datasets. Our
+dataset provides the highest resolution annotations among all datasets and achieves a significantly
+higher average SIPQ of 734.75, indicating the presence of fine details and structures in our alpha
+mattes. Most importantly, a high image resolution does not necessarily imply a higher density of
+details. In the task of portrait matting, all three datasets have a lower SIPQ than 10. For instance, PPM-
+100 [5] has an average SIPQ of only 9.73, despite the high resolution of approximately 3,000 × 3,000
+pixels. This highlights a significant challenge of manually annotating hair mattes in high-resolution
+images. For portrait images, increasing the image resolution mainly results in changes to the body’s
+silhouette, while hair matting in higher resolutions exposes more details in regions with thin hair.
+To further analyze this effect, we also list three downsampled versions of our SynthHair dataset.1
+As expected, SIPQ decreases with lower resolution, reflecting the loss of high-frequency detail.
+When compared with Face Synthetics [12] at a matched resolution of 512 × 512, our dataset exhibits
+comparable SIPQ values, while the full 4K version has approximately 30x finer detail. In Table 2,
+1Images were downsampled using area-based interpolation to prevent the introduction of aliasing artifacts and high-
+frequency noise.
+6
+
+
+we provide a comparison of different hair categories covered by each dataset. To the best of our
+knowledge, our dataset is the first to provide detailed eyelash annotations for full upper body portrait
+images, due to the fine structures of lashes that are typically only visible at high resolutions.
+Table 3: Impact of training resolution. We show the impact of training H2M2 on different image
+resolutions of our SynthHair dataset.
+H2M2
+SynthHair
+Training
+512 × 512
+1024 × 1024
+2048 × 2048
+4096 × 4096
+Resolution
+GRAD ↓MSE ↓
+GRAD ↓MSE ↓
+GRAD ↓MSE ↓
+GRAD ↓MSE ↓
+512 × 512
+0.0260
+0.0017
+0.0248
+0.0019
+0.0243
+0.0024
+0.0190
+0.0029
+1024 × 1024
+0.0274
+0.0018
+0.0213
+0.0015
+0.0197
+0.0017
+0.0157
+0.0021
+2048 × 2048
+0.0331
+0.0022
+0.0223
+0.0016
+0.0175
+0.0014
+0.0130
+0.0016
+4096 × 4096
+0.0398
+0.0028
+0.0274
+0.0020
+0.0199
+0.0015
+0.0106
+0.0013
+6
+Experiments
+In order to analyze the domain gap and gain of our precise 4K matte annotations, we train the
+same baseline human hair matting model (H2M2) inspired by the recent architecture DAViD [3]
+on SynthHair, CelebAMask-HQ, Figaro-1k, and HiSa. DAViD is a dense prediction transformer
+(DPT) [40] that resizes input images to a fixed resolution for the transformer backbone while
+maintaining the original resolution for the dense prediction head. This design allows models trained
+on lower-resolution data to scale more effectively to high-resolution images, enabling a fairer
+comparison of models trained on low-resolution real-world datasets vs. our high-resolution synthetic
+data. For our SynthHair dataset, we train two models, H2M2-Matte predicts the alpha matte of all
+facial hair, while H2M2-Attributes estimates hair category, orientation, and depth. Whenever we
+require predictions of only a specific hair category, we use the H2M2-Attributes’ per-pixel category
+prediction to mask undesired regions from the H2M2-Matte prediction. A more detailed explanation
+of the models’ architectures and training schedules is provided in the appendix.
+Impact of training resolution
+In Table 3, we analyze the impact of the training resolution on
+inference at higher hair matting resolutions. While our model, as per design, exhibits strong general-
+ization across different scales, we observe a clear improvement when training at higher resolutions.
+These results indicate that high-quality hair matting at 4K image resolution requires a high-resolution
+corresponding training set.
+Domain generalization
+Quantitatively evaluating our 4K hair-matting model on real data remains
+challenging, as no annotated 4K dataset currently exists, and manually labeling such high-resolution
+images is practically infeasible. As a result, we rely on lower-resolution datasets for our evaluation
+in Table 4. While these datasets do not fully reflect the performance of our 4K model, they provide
+a rough estimate of the domain gap. We additionally list results of related work for reference.
+On Figaro-1k and K-Hairstyle, we achieve accuracies above 95% and mIoU scores above 90%,
+indicating good generalization from synthetic to real data. Importantly, when comparing cross-dataset
+Table 4: Domain generalization. We compare our predicted mattes with real-data annotations. For
+H2M2 trained on matting labels, we set the foreground thresholds to SynthHair: 0.4, and HiSa:0.6.
+Model
+Training Dataset
+Figaro-1k
+K-Hairstyles
+CelebAMask-HQ
+ACC↑mIoU↑F1↑
+ACC↑mIoU↑F1↑
+ACC↑mIoU↑F1↑
+[37]
+Figaro-1k
+97.2
+91.3
+95.2
+-
+-
+-
+-
+-
+-
+[38]
+Figaro-1k
+98.0
+95.4
+98.3
+-
+-
+-
+-
+-
+-
+PAN [39] K-Hairstyle
+-
+-
+-
+98.6
+91.9
+95.7
+-
+-
+-
+[38]
+CelebAMask-HQ
+-
+-
+-
+-
+-
+-
+95.3
+92.6
+97.8
+H2M2
+Figaro-1k
+98.2
+94.9
+97.3
+98.3
+91.4
+95.0
+96.5
+86.4
+91.3
+H2M2
+HiSa
+95.7
+87.9
+92.4
+98.4
+91.9
+95.3
+96.5
+86.3
+91.2
+H2M2
+CelebAMask-HQ
+95.8
+88.2
+92.7
+98.3
+91.6
+95.1
+97.6
+90.7
+93.2
+H2M2
+SynthHair (Ours)
+96.8
+90.4
+94.5
+98.2
+91.1
+94.8
+95.8
+83.3
+89.4
+7
+
+
+Image
+Trained on CelebAMask-HQ
+Trained on Figaro-1k
+Trained on HiSa
+Trained on Ours
+Figure 5: High-resolution results. We compare scalp hair predictions of H2M2 when trained on
+different datasets. The model trained on our dataset separates fine hair details from the background
+significantly better. Images are synthetically generated with Diffusion-4K [41].
+performances, we note that training on SynthHair achieves higher mIoU on Figaro-1k than training
+on the HiSa or CelebAMask-HQ dataset. On CelebAMask-HQ, we observe a larger domain gap with
+a mIoU of around 83%.
+Results on high resolution images
+Figure 5 compares our H2M2 model trained on the 4K-
+resolution SynthHair dataset with models trained on low-resolution real datasets. To avoid exposing
+personal data, we utilize synthetically generated images with Diffusion-4K [41]. We only consider
+matting the scalp hair, as these labels are provided across all four datasets. While all models produce
+similar coarse predictions, we observe a clear loss of fine details in models trained on low-resolution
+real data. The model trained on SynthHair cleanly separates individual strands, whereas models
+trained on the other datasets fail to do so. This observation is further reflected by a substantial
+increase in SIPQ values. In the last row, models trained on CelebAMask-HQ [13] and HiSa [15] also
+incorrectly classify the beard as part of the scalp hair matte. This is likely because these datasets
+primarily consist of frontal facial views. As we do not have ground-truth 4K hair matting labels for
+real data, we perform an A/B test on 30 randomly selected images of the HHM2K [1] dataset with
+15 users. The test results are shown in Figure 6. Users favored alpha mattes generated by models
+trained on SynthHair in over 80% of cases compared to those trained on existing real-world datasets.
+This preference was most pronounced against CelebAMask-HQ (98%), which is likely because of its
+coarse binary segmentation masks.
+98%
+Ours vs. CelebAMask-HQ
+87%
+13%
+Ours vs. HiSa
+85%
+15%
+Ours vs. Figaro-1k
+Figure 6: A/B Test Results. Comparing H2M2-Matte trained on our SynthHair against the model
+trained on other datasets. All models only predict the scalp hair matte to enable a fair comparison.
+8
+
+
+Figure 7: Failure Cases. Examples of failure cases of training H2M2 on SynthHair, tested on
+synthetic images generated by Diffusion-4K [41].
+7
+Discussion and Limitations
+SIPQ
+While the SIPQ is a useful tool for measuring the complexity of ground truth annotations, it
+does not distinguish between different types of structures. Due to the use of image gradients, the SIPQ
+is sensitive to high-frequency noise. This can be partly observed in Figure 4, where the noisy regions
+of the Face Synthetics’ ground truth result in a high SIPQ. The issue is mainly present in synthetic
+segmentation datasets in areas that are close to the binary segmentation threshold. In our SynthHair
+dataset, we mitigate this issue by providing alpha mattes and utilizing multi-sampled anti-aliasing
+during label generation. Table 1 we also observe that area-based downsampling of SynthHair from
+4K to 2K image resolution results in a SIPQ of 325.41, further demonstrating that the large SIPQ
+does not originate from high frequency label noise.
+SynthHair
+The dataset does not incorporate randomized clothing or accessories, which limits
+the diversity of non-hair appearances during training. We partially address this by compositing
+background images from the clothing and accessories dataset [42]. Despite our efforts, as shown in
+Figure 7, we still observe that this limitation occasionally leads to accessories or fur being wrongly
+predicted as hair. We also noticed that hairstyles like braids or plaits might also lead to prediction
+errors, as illustrated in the rightmost example, as they might not be as well-represented in the dataset.
+8
+Conclusion
+In this work, we introduced SynthHair, a novel synthetic hair matting dataset consisting of 16,000
+RGBA images at an ultra-high 4K resolution, created using the Unreal Engine and MetaHuman
+Creator. By adapting the soft isoperimetric inequality quotient (SIPQ) as a metric for label complexity,
+we demonstrated the significant increase in structural detail present at higher resolutions of the hair
+matting task. Finally, our experiments show that models trained on our new synthetic dataset
+generalize well to real-world images, often exceeding the quality of models trained on existing
+datasets and enabling highly detailed 4K hair matting.
+9
+
+
+Acknowledgments and Disclosure of Funding
+Funding Transparency Statement
+Markus Karmann is supported by a PhD sponsorship from vivo.
+Acknowledgements
+Applied MetaHuman powered synthetic data from Epic Games. Contact Epic Games for licensing
+options.
+References
+[1] Yanan Sun, Chi-Keung Tang, and Yu-Wing Tai. Ultrahigh resolution image/video matting with
+spatio-temporal sparsity. In Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 14112–14121, June 2023.
+[2] Shanchuan Lin, Linjie Yang, Imran Saleemi, and Soumyadip Sengupta. Robust high-resolution
+video matting with temporal guidance, 2021.
+[3] Fatemeh Saleh, Sadegh Aliakbarian, Charlie Hewitt, Lohit Petikam, Xiao-Xian, Antonio
+Criminisi, Thomas J. Cashman, and Tadas Baltruv saitis. DAViD: Data-efficient and accurate
+vision models from synthetic data, 2025. URL https://arxiv.org/abs/2507.15365.
+[4] Jun Hao Liew, Scott Cohen, Brian Price, Long Mai, and Jiashi Feng. Deep interactive thin
+object selection. In Winter Conference on Applications of Computer Vision (WACV), 2021.
+[5] Zhanghan Ke, Jiayu Sun, Kaican Li, Qiong Yan, and Rynson W.H. Lau. Modnet: Real-time
+trimap-free portrait matting via objective decomposition. In AAAI, 2022.
+[6] Yongtang Bao and Yue Qi. A survey of image-based techniques for hair modeling. IEEE Access,
+6:18670–18684, 2018. URL https://api.semanticscholar.org/CorpusID:5039465.
+[7] Adobe Inc.
+Adobe photoshop, 2023.
+URL https://www.adobe.com/products/
+photoshop.html.
+[8] Inc. Epic Games. Unreal engine 5.6.0, 2025. URL https://www.unrealengine.com/.
+[9] Inc. Epic Games. Metahuman creator 1.1.0, 2025. URL https://dev.epicgames.com/
+documentation/en-us/metahuman/metahuman-creator.
+[10] Taewoo Kim, Chaeyeon Chung, Sunghyun Park, Gyojung Gu, Keonmin Nam, Wonzo Choe,
+Jaesung Lee, and Jaegul Choo. K-hairstyle: A large-scale korean hairstyle dataset for virtual hair
+editing and hairstyle classification. In 2021 IEEE International Conference on Image Processing
+(ICIP), pages 1299–1303. IEEE, September 2021. doi: 10.1109/icip42928.2021.9506557. URL
+http://dx.doi.org/10.1109/ICIP42928.2021.9506557.
+[11] Umar Riaz Muhammad, Michele Svanera, Riccardo Leonardi, and Sergio Benini. Hair detection,
+segmentation, and hairstyle classification in the wild. Image and Vision Computing, 2018.
+[12] Erroll Wood, Tadas Baltrušaitis, Charlie Hewitt, Sebastian Dziadzio, Thomas J. Cashman, and
+Jamie Shotton. Fake it till you make it: Face analysis in the wild using synthetic data alone.
+In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV), pages
+3681–3691, October 2021.
+[13] Cheng-Han Lee, Ziwei Liu, Lingyun Wu, and Ping Luo. Maskgan: Towards diverse and
+interactive facial image manipulation. In IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), 2020.
+[14] Alex Levinshtein, Cheng Chang, Edmund Phung, Irina Kezele, Wenzhangzhi Guo, and Parham
+Aarabi. Real-Time Deep Hair Matting on Mobile Devices . In 2018 15th Conference on Com-
+puter and Robot Vision (CRV), pages 1–7, Los Alamitos, CA, USA, May 2018. IEEE Computer
+Society. doi: 10.1109/CRV.2018.00011. URL https://doi.ieeecomputersociety.org/
+10.1109/CRV.2018.00011.
+10
+
+
+[15] Yujian Zheng, Zirong Jin, Moran Li, Haibin Huang, Chongyang Ma, Shuguang Cui, and
+Xiaoguang Han. Hairstep: Transfer synthetic to real using strand and depth maps for single-
+view 3d hair modeling. In Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 12726–12735, 2023.
+[16] Yongtao Ge, Kangyang Xie, Guangkai Xu, Li Ke, Mingyu Liu, Longtao Huang, Hui Xue, Hao
+Chen, and Chunhua Shen. Generative video matting. In Proceedings of the Special Interest
+Group on Computer Graphics and Interactive Techniques Conference Conference Papers,
+SIGGRAPH Conference Papers ’25, pages 1–10. ACM, July 2025. doi: 10.1145/3721238.
+3730642. URL http://dx.doi.org/10.1145/3721238.3730642.
+[17] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio Lopez, and Vladlen Koltun.
+CARLA: An open urban driving simulator. In Proceedings of the 1st Annual Conference on
+Robot Learning, pages 1–16, 2017.
+[18] Shital Shah, Debadeepta Dey, Chris Lovett, and Ashish Kapoor. Airsim: High-fidelity visual
+and physical simulation for autonomous vehicles. In Marco Hutter and Roland Siegwart, editors,
+Field and Service Robotics, pages 621–635, Cham, 2018. Springer International Publishing.
+ISBN 978-3-319-67361-5.
+[19] Fangwei Zhong, Kui Wu, Churan Wang, Hao Chen, Hai Ci, Zhoujun Li, and Yizhou
+Wang. Unrealzoo: Enriching photo-realistic virtual worlds for embodied ai. arXiv preprint
+arXiv:2412.20977, 2024.
+[20] Weichao Qiu, Fangwei Zhong, Yi Zhang, Siyuan Qiao, Zihao Xiao, Tae Soo Kim, Yizhou Wang,
+and Alan Yuille. Unrealcv: Virtual worlds for computer vision. ACM Multimedia Open Source
+Software Competition, 2017.
+[21] Fabio Tosi, Yiyi Liao, Carolin Schmitt, and Andreas Geiger. Smd-nets: Stereo mixture density
+networks. In Conference on Computer Vision and Pattern Recognition (CVPR), 2021.
+[22] Mehmet Kerem Turkcan, Ian Li, Chengbo Zang, Javad Ghaderi, Gil Zussman, and Zoran Kostic.
+Boundless: Generating photorealistic synthetic data for object detection in urban streetscapes,
+2024. URL https://arxiv.org/abs/2409.03022.
+[23] Jonathan Tremblay, Thang To, and Stan Birchfield. Falling things: A synthetic dataset for 3d
+object detection and pose estimation. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR) Workshops, June 2018.
+[24] Xuebin Qin, Hang Dai, Xiaobin Hu, Deng-Ping Fan, Ling Shao, and Luc Van Gool. Highly
+accurate dichotomous image segmentation. In ECCV, 2022.
+[25] Josh Myers-Dean, Jarek Reynolds, Brian Price, Yifei Fan, and Danna Gurari. Spin: Hierarchical
+segmentation with subpart granularity in natural images. In European Conference on Computer
+Vision, 2024.
+[26] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiaogang Xu, Jiashi Feng, and
+Hengshuang Zhao.
+Depth anything v2.
+In A. Globerson, L. Mackey, D. Bel-
+grave, A. Fan, U. Paquet, J. Tomczak, and C. Zhang, editors, Advances in Neural
+Information Processing Systems, volume 37, pages 21875–21911. Curran Associates,
+Inc., 2024. URL https://proceedings.neurips.cc/paper_files/paper/2024/file/
+26cfdcd8fe6fd75cc53e92963a656c58-Paper-Conference.pdf.
+[27] Maxime Oquab, Timoth’ee Darcet, Theo Moutakanni, Huy V. Vo, Marc Szafraniec, Vasil
+Khalidov, Pierre Fernandez, Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Russell
+Howes, Po-Yao Huang, Hu Xu, Vasu Sharma, Shang-Wen Li, Wojciech Galuba, Mike Rabbat,
+Mido Assran, Nicolas Ballas, Gabriel Synnaeve, Ishan Misra, Herve Jegou, Julien Mairal,
+Patrick Labatut, Armand Joulin, and Piotr Bojanowski. Dinov2: Learning robust visual features
+without supervision, 2023.
+[28] Giljoo Nam, Chenglei Wu, Min H. Kim, and Yaser Sheikh. Strand-accurate multi-view hair cap-
+ture. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), June 2019.
+11
+
+
+[29] Sylvain Paris, Hector Brice no, and Fran‘cois Sillion. Capture of hair geometry from multiple
+images. ACM Transactions on Graphics, 23, 06 2004. doi: 10.1145/1015706.1015784.
+[30] Sylvain Paris, William Chang, Oleg I. Kozhushnyan, Wojciech Jarosz, Wojciech Matusik,
+Matthias Zwicker, and Frédo Durand.
+Hair photobooth: geometric and photometric ac-
+quisition of real hairstyles.
+ACM SIGGRAPH 2008 papers, 2008.
+URL https://api.
+semanticscholar.org/CorpusID:7722464.
+[31] Liwen Hu, Chongyang Ma, Linjie Luo, and Hao Li. Robust hair capture using simulated
+examples. ACM Transactions on Graphics, 33:1–10, 07 2014. doi: 10.1145/2601097.2601194.
+[32] Keyu Wu, Lingchen Yang, Zhiyi Kuang, Yao Feng, Xutao Han, Yuefan Shen, Hongbo Fu, Kun
+Zhou, and Youyi Zheng. Monohair: High-fidelity hair modeling from a monocular video. In
+Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR),
+pages 24164–24173, June 2024.
+[33] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi Feng, and Hengshuang Zhao.
+Depth anything: Unleashing the power of large-scale unlabeled data. In CVPR, 2024.
+[34] Ali Mollahosseini, Behzad Hasani, and Mohammad H. Mahoor. Affectnet: A database for facial
+expression, valence, and arousal computing in the wild. IEEE Transactions on Affective Comput-
+ing, 10:18–31, 2017. URL https://api.semanticscholar.org/CorpusID:37515850.
+[35] Quande Liu, Qi Dou, and Pheng-Ann Heng. Shape-aware meta-learning for generalizing prostate
+mri segmentation to unseen domains. In International Conference on Medical Image Computing
+and Computer-Assisted Intervention, 2020. URL https://api.semanticscholar.org/
+CorpusID:220363991.
+[36] Jizhizi Li, Sihan Ma, Jing Zhang, and Dacheng Tao. Privacy-preserving portrait matting. In
+Proceedings of the 29th ACM International Conference on Multimedia, MM ’21, pages 3501–
+3509, New York, NY, USA, 2021. Association for Computing Machinery. ISBN 9781450386517.
+doi: 10.1145/3474085.3475512. URL https://doi.org/10.1145/3474085.3475512.
+[37] Yongzhe Yan, Stefan Duffner, Xavier Naturel, Anthony Berthelier, Christophe Garcia,
+Christophe Blanc, and Thierry Chateau. Two-stage human hair segmentation in the wild
+using deep shape prior. Pattern Recognition Letters, 136:293–300, 2020. ISSN 0167-8655.
+doi: https://doi.org/10.1016/j.patrec.2020.06.014. URL https://www.sciencedirect.com/
+science/article/pii/S0167865520302324.
+[38] Dohyun Kim, Euna Lee, Daehyun Yoo, and Hongchul Lee. Fine-grained human hair seg-
+mentation using a text-to-image diffusion model. IEEE Access, 12:13912–13922, 2024. doi:
+10.1109/ACCESS.2024.3355542.
+[39] Hanchao Li, Pengfei Xiong, Jie An, and Lingxue Wang.
+Pyramid attention network for
+semantic segmentation. In Proceedings of the 29th British Machine Vision Conference (BMVC),
+September 2018. Publisher Copyright: © 2018. The copyright of this document resides with
+its authors. It may be distributed unchanged freely in print or electronic forms.; 29th British
+Machine Vision Conference, BMVC 2018 ; Conference date: 03-09-2018 Through 06-09-2018.
+[40] René Ranftl, Alexey Bochkovskiy, and Vladlen Koltun. Vision transformers for dense prediction.
+In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV), pages
+12179–12188, October 2021.
+[41] Jinjin Zhang, Qiuyu Huang, Junjie Liu, Xiefan Guo, and Di Huang. Diffusion-4k: Ultra-high-
+resolution image synthesis with latent diffusion models. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2025.
+[42] Alexey Grigorev.
+Clothing dataset (full, high resolution).
+https://www.kaggle.com/
+datasets/agrigorev/clothing-dataset-full, 2020. Accessed: 2025-10-30.
+[43] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for im-
+age recognition. In Proceedings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), June 2016.
+12
+
+
+[44] Qian Yu, Xiaoqi Zhao, Youwei Pang, Lihe Zhang, and Huchuan Lu. Multi-view aggregation
+network for dichotomous image segmentation. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, pages 3921–3930, 2024.
+[45] René Ranftl, Katrin Lasinger, David Hafner, Konrad Schindler, and Vladlen Koltun. Towards
+robust monocular depth estimation: Mixing datasets for zero-shot cross-dataset transfer. IEEE
+Transactions on Pattern Analysis and Machine Intelligence, 44(3), 2022.
+[46] Shanchuan Lin, Andrey Ryabtsev, Soumyadip Sengupta, Brian L. Curless, Steven M. Seitz, and
+Ira Kemelmacher-Shlizerman. Real-time high-resolution background matting. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pages
+8762–8771, June 2021.
+[47] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao, Chloe Rolland, Laura Gustafson,
+Tete Xiao, Spencer Whitehead, Alexander C. Berg, Wan-Yen Lo, Piotr Dollár, and Ross Girshick.
+Segment anything. arXiv:2304.02643, 2023.
+[48] Christian Szegedy, Vincent Vanhoucke, Sergey Ioffe, Jon Shlens, and Zbigniew Wojna. Re-
+thinking the inception architecture for computer vision. In Proceedings of the IEEE conference
+on computer vision and pattern recognition, pages 2818–2826, 2016.
+[49] Martin Heusel, Hubert Ramsauer, Thomas Unterthiner, Bernhard Nessler, and Sepp Hochreiter.
+Gans trained by a two time-scale update rule converge to a local nash equilibrium. In Advances
+in Neural Information Processing Systems, volume 30, 2017.
+[50] Mikolaj Binkowski, Danica J. Sutherland, M. Arbel, and A. Gretton. Demystifying mmd gans.
+In International Conference on Learning Representations, 2018.
+13
+
+
+A
+Appendix / Supplementary Material
+A.1
+Implementation Details of the Data Generation
+Creating assets
+Figure 8 shows an overview of our proposed data generation pipeline. We use the
+MetaHuman Creator [9] and Unreal Engine 5.6 [8] to create our synthetic dataset. The MetaHuman
+Creator is fully integrated in the Unreal Engine since version 5.6, but can not yet be accessed by
+the Unreal Engine Python API. We therefore create 43 MetaHuman models manually, which takes
+about 20 minutes per model due to the rigging and texturing process. The resulting assets consist of
+the 29 presets provided by the MetaHuman Creator and 14 additional models to cover all available
+38 hairstyles, 18 eyebrows, 6 eyelashes, 16 mustaches, and 16 beard groom assets. We visualize a
+collection of all groom assets in Figure 10, especially the scalp hair, which provides a large variety of
+hairstyles.
+General Setup
+We use the Unreal Engine Sequencer and Render Queue to create images and labels.
+This process is entirely automated with the Unreal Engine Python API and runs on a single system
+with a NVIDIA GeForce RTX 4090. Generating the 16k samples dataset on this workstation takes
+about 10 days with 50 seconds per sample. We use about 10% of the 16k rendered images for our test
+set, resulting in 14.5k training samples and 1.5k test samples. The test set has 4 unique MetaHuman
+models with scalp hair assets that are not included in the training set. Images and labels are rendered
+as short sequences in batches of 50 frames. We first run a Python script to randomize the MetaHuman,
+scene, and camera parameters and save these changes in the level and sequence assets. A screenshot
+of a generated 50-frame movie sequence is shown in Figure 9.
+Obtaining Labels
+Each type of label requires a combination of switching materials in the scene
+and using post-processing materials. In order to prevent potential changes from carrying over from
+one label generation process to another, we close and restart the Unreal Engine after each label type
+is finished without saving the changes.
+• RGBA: Uses normal Deferred Renderer with transparent scene background.
+• Depth: Uses Unlit Deferred Renderer with a custom post-processing material to clip large
+depth values. In early tests, we noticed that running Unreal Engine on Linux applies post
+processing floating point ouputs, and we therefore are not able to obtain raw floating-point
+depth values straight from the render output. Fortunately, this effect does not appear in uint8
+RGB outputs, and we therefore use the custom postprocessing material to first encode the
+depth into 24-bit RGB (see raw depth output in Figure 8).
+• Hair Matte: Uses Unlit Deferred Renderer and exchanges every material and background
+to white except the hair, which is rendered in black. MetaHumans also simulate very
+tiny hair on skin, called fuzz, which we do not include in our labels, as they are mostly
+indistinguishable from human skin.
+• Hair Growth Direction: Uses a custom hair material that maps the hair attribute tangent
+vector to the base color buffer. We then use the unlit deferred renderer and use an additional
+post-process material to write the BaseColor buffer to images.
+• Hair Categories: Setting every material and background black and assigning Scalp Hair,
+Eyelashes, and Eyebrows each to a RGB channel for the base color buffer. This is done in 2
+passes. The second renders the mustache and beard hair.
+In total, we run the Unreal Engine 7 consecutive times for rendering a single batch of 50 images.
+We show the raw output of these renders in Figure 8. Some of the outputs require additional post-
+processing due to gamma correction, which might result in small errors of about 2% for smaller alpha
+values.
+Hair Physics
+Unreal Engine provides hair physics simulations, but unfortunately, we are not able
+to achieve consistent results across multiple render passes. The simulation is not deterministic and
+slightly varies after a few steps, which leads to misaligned alpha mattes and RGBA renders. Caching
+the Niagara hair simulation system is unfortunately not possible, as reloading the project creates new
+instances of Niagara, which are disconnected from the existing cache in the sequencer. We therefore
+deactivate the hair simulation and reset the hair strands to their initial state at each frame.
+14
+
+
+Scene lighting
+Other works [12] use skyboxes or similar environment maps to achieve a realistic
+and diverse lighting setup. As we are using the deferred renderer, most environment maps result
+in undesired artifacts. These artifacts are especially present in the hair. We therefore use a single
+directional light as our main light source. We randomize the direction of the light for each frame.
+Facial animation
+In order to have a large variety of facial expressions, we select 1000 random
+images of the AffectNet [34] database and fit the MetaHuman facial animation control rig to these
+images. We interpolate between different expressions to obtain a facial animation of 10000 frames in
+total. A random section of this Animation Sequence is used for each batch to keep facial expressions
+diverse and consistent across multiple renders.
+Camera setup
+Compared to existing hair segmentation datasets, we provide a wide range of camera
+angles. The camera’s position is sampled randomly around the MetaHuman’s head while ensuring
+that the head is always in the center of the frame. We also vary the camera distance, aperture, and
+focal length.
+Hair material
+We randomize the hair material before rendering each image batch. This is done
+by either selecting an existing material from other MetaHuman hair assets or setting the material
+properties of color and roughness to random values.
+Maximizing image quality
+We use Unreal Engine’s deferred renderer, as this method is a lot faster
+and requires less memory then ray tracing while maintaining very good visual quality. In order to
+render in 4K image resolution, we split the images into 4 × 4 patches of 1024 × 1024. We deactivated
+effects such as motion blur, depth of field, and temporal anti-aliasing to prevent image artifacts and
+improve picture clarity. Not relying on temporal anti-aliasing is necessary, as randomly setting the
+camera’s position and orientation, as well as the direction of the light source, causes significant
+changes between each frame. We therefore set the spatial anti-aliasing to 64 samples for RGBA and
+alpha rendering to improve the quality of edges and thin hair strands. For rendering depth and hair
+growth direction, the spatial anti-aliasing is set to 1 sample per pixel. This ensures that we do not
+obtain artifacts of hair attributes mixing with the background. For example, thin hair strands in front
+of the transparent background would result in mixed, very distant depth values.
+A.2
+Implementation Details of H2M2
+We implement all models in Python using PyTorch for GPU-accelerated training and image processing.
+None of the trainable components use layer normalization or batch normalization. Both H2M2-Matte
+and H2M2-Attributes share closely related architectures, combining features extracted from the
+DINOv2 [27] transformer, with a high-resolution ResNet inspired by [1].
+H2M2-Matte
+H2M2-Matte uses a hierarchical feature extractor and produces a single output
+channel. The ResNet configuration is configured to a depth of 8 and a width of 8.
+H2M2-Attributes
+H2M2-Attributes uses intermediate feature representations of DinoV2 and
+outputs eight channels in total. The ResNet width of 12 and a shallower depth of 4 are chosen to
+accommodate the increased number of output channels. For H2M2-Attributes, all non-hair pixels are
+labeled as undefined during training and excluded from the loss computation in order to simplify the
+learning objective. At inference time, the predicted matte from H2M2-Matte enables us to mask out
+these undefined regions.
+High-resolution ResNet
+The high-resolution Encoder and Fusion blocks are constructed using
+convolutions exclusively, enabling us to predict directly at the native image resolution without any
+resizing.2 This adaptive design is crucial, as resizing the input and output of our model results in
+inaccuracies for small pixel-sized hair strands. Compared to DPT [40], both Encoder and Fusion
+blocks use multiple residual blocks instead of a single residual unit, such that the overall structure
+resembles a ResNet [43]. This is similar to the high-resolution module of previous 4K portrait
+2The only requirement is that the image dimensions are divisible by 8, which we can ensure by applying padding to the
+input.
+15
+
+
+Figure 8: Overview of data generation pipeline. This figure shows an overview of our data
+generation pipeline. Automated steps are marked with a Python icon. Steps involving the Unreal
+Engine [8] and MetaHuman Creator [9] are marked with an Unreal Engine icon. The MetaHuman
+models and facial animation sequence are only created initially. The Single Batch Generation Process
+is repeated until we obtain the desired number of samples for our dataset.
+Figure 9: Sequencer Tracks. A screenshot of the Unreal Engine Sequencer showing all animation
+tracks that are used for generating the dataset. All tracks are automatically generated via the Unreal
+Engine Python API.
+16
+
+
+Figure 10: Groom assets. Visualization of all groom assets grouped by their category.
+17
+
+
+Figure 11: Overview of model architectures. (a): H2M2-Matte architecture for alpha matte
+prediction. (b): H2M2-Attributes used to predict hair category, orientation, and depth. (c): The
+structure of one Encoder and one Fusion block. We mark model parts that are frozen in the training
+stage with a snowflake and parts that are updated with a flame.
+matting works, such as [1]. We set the final output channel dimension to 1 for H2M2-Matte and 8 for
+H2M2-Attribute.
+Low-resolution Transformer
+For the low-resolution backbone, we use the pre-trained Vision
+Transformer ViT-S from DINOv2 [27]. Following [3], input images are first resized to a fixed
+resolution, which improves generalization across varying image sizes. For H2M2-Attributes, we
+extract intermediate features following [26], as these provide richer spatial context beneficial for
+attribute prediction. In contrast, H2M2-Matte uses the output “all-purpose” features of DinoV2 [27],
+which are already sufficiently informative and expected to generalize well from synthetic to real
+data. Inspired by [44], the input image is partitioned into multiple hierarchical patch levels to extract
+multi-scale features, which are then reassembled into a dense feature map, preserving fine spatial
+details. Additional information regarding the model architecture and implementation is provided in
+the supplementary material.
+Hierarchical feature extractor
+Inspired by [44], we increase the spatial feature density by utilizing
+multiple views, essentially splitting the input image into 1 × 1, 2 × 2, and 4 × 4 non-overlapping
+patches. Each patch is then resized to a fixed resolution of 518 × 518, and DINOv2 [27] The features
+are extracted independently for every patch. After feature extraction, the features are rearranged back
+into their corresponding spatial layouts and uniformly resized to 3 × C × 148 × 148. Finally, we
+aggregate the three hierarchical feature maps by calculating the channel-wise mean, producing a
+dense global feature representation of shape C × 148 × 148.
+A.3
+Losses in Detail
+Converting 3D Hair growth direction to 2D hair orientation
+Predicting the 3D growth direction
+of hair is difficult and often ambiguous, and might require more care in future work. For initial
+experiments, we therefore perform 2D hair orientation estimation instead of estimating the 3D hair
+growth direction. We first project the 3D vector v = (vx, vy, vz)⊤onto the image plane and compute
+its in-plane orientation θ = atan2(vy, vx). We then map this directed orientation θ to a 2D undirected
+orientation encoding v′ ∈R2 using an angle-doubling formulation:
+v′ = ∥v∥2
+
+cos(2θ)
+sin(2θ)
+
+(4)
+The angle doubling ensures that θ and θ +π are mapped to the same encoded direction, and the vector
+representation removes angular discontinuities, enabling stable learning with standard Euclidean
+losses.
+Core loss functions
+We employ three core losses across all prediction tasks. Given a prediction
+ˆy ∈RC×H×W , its corresponding ground-truth label y ∈RC×H×W , and a set of valid pixels M, we
+18
+
+
+define the scale- and shift-invariant mean squared error (SSIMSE) loss Lssimse as
+Lssimse(ˆy, y, M, s, t)
+=
+1
+C · |M|
+X
+h,w∈M
+∥sˆy[:, h, w] + t −y[:, h, w]∥2
+2
+(5)
+Here, s and t are scalar scale and shift parameters that align the prediction to the ground truth. The
+normalized multiscale gradient matching loss Lnmg, inspired by [45], is defined as
+Lnmg(ˆy, y, M, s, t)
+=
+K
+X
+k=1
+1
+C · |M (k)|
+X
+h,w∈M (k)
+(∥s∇xˆy(k)[:, h, w] −∇xy(k)[:, h, w]∥2
+2
++ ∥s∇yˆy(k)[:, h, w] −∇yy(k)[:, h, w]∥2
+2)
+(6)
+Here, (ˆy(k), y(k), M (k)) denote predictions, ground truth, and valid pixels at scale k. Following [45],
+we set K = 4, reducing the spatial resolution by a factor of two at each level. Finally, for categorical
+prediction tasks, we include a masked cross-entropy loss Lce:
+Lce(ˆy, y, M) = −1
+|M|
+X
+h,w∈M
+C
+X
+c=1
+y[c, h, w] log ˆy[c, h, w]
+(7)
+Task specific losses. With these core losses defined, we specify the loss for the matting Lmatte, hair
+category estimation Lcat, 2D hair orientation estimation Lori, and disparity / inverse-depth estimation
+Ld tasks as follows
+Lmatte = 1
+2Lssimse(ˆymatte, ymatte, Mall, 1, 0)
++ 1
+2Lnmg(ˆymatte, ymatte, Mall, 1, 0)
+(8)
+Lcat = Lce(ˆycat, ycat, Mhair)
+(9)
+Lori = 1
+2Lssimse(ˆyori, yori, Mhair, 1, 0)
++ 1
+2Lnmg(ˆyori, yori, Mhair, 1, 0)
+(10)
+Ld = 1
+2Lssimse(ˆyd, yd, Mhair, sd, td)
++ 1
+2Lnmg(ˆyd, yd, Mhair, sd, td)
+(11)
+(12)
+where Mall contains all pixels and Mhair only the hair pixels as valid. We estimate sd and td via the
+least-squares criterion as described in [45]. Finally, we combine the losses for the H2M2-Attributes
+submodule in LAttr.
+LAttr = 1
+3 (λcatLcat + λoriLori + λdLd)
+(13)
+We set (λcat = 0.1, λori = 0.1, λd = 0.1), which scales the losses to be at a similar range as the
+matting loss Lmatte.
+A.4
+Augmentations
+Given an RGBA image with labels, we first sample a random background image from one of
+two background datasets [46, 42], selecting between them with equal probability. We then perform
+histogram matching to adjust the lighting of the RGBA image to better match the sampled background
+before compositing it onto the background. To increase visual diversity and improve robustness on
+real-world data, we randomly apply a set of augmentations, including horizontal flipping, Gaussian
+noise, RGB-to-grayscale conversion, motion blur, defocus blur, and JPEG compression, as well
+as random adjustments to the image brightness, contrast, saturation, hue, and gamma. We show
+100 random images with these augmentations in Figure 12. Note that the lighting is consistent with
+the rendered MetaHuman as a result of the applied histogram-matching.
+19
+
+
+Figure 12: Training images with augmentations. These figures show 100 random augmented
+samples from our SynthHair training set. We achieve a high variety in lighting and shading, despite
+using only one directional light source. For this illustration, we resize the image to 512 × 512 before
+we apply the augmentations to make resolution-dependent effects such as blur or noise more visible.
+A.5
+Training schedule
+Our models are trained on a single RTX 4090 GPU using the Adam optimizer with a batch size of 1.
+Both modules of H2M2 are trained using the same training schedule. As illustrated in Figure 11, we
+keep the ViT backbone frozen and only train the Encoder and Fusion blocks.
+Training on SynthHair
+For resolutions up to 2048 × 2048, we train using an initial learning rate
+of 1e−4 for the first 10 epochs and then reduce the learning rate to 1e−5 for the last 5 epochs. For the
+4K model version, we fine-tune the 2048 × 2048 H2M2 at the full 4096 × 4096 image resolution
+using a learning rate of 1e−5 for 3 more epochs, as training at 4K resolution is significantly more
+time-consuming. Training a full 4K model on all dataset labels with this 2-step approach takes about
+4 to 5 days on a single RTX 4090 GPU.
+Training on Real-World Datasets
+Figaro-1k [11] and HiSa [15] already provide predefined train
+and test splits. As CelebAMask-HQ [13] does not include an official split, we create a custom split
+by randomly selecting 10k images for the test set. The number of training epochs is chosen based on
+20
+
+
+Figure 13: High-resolution model predictions. This figure shows additional predictions of both our
+H2M2-Matte and H2M2-Attributes models on images generated with Diffusion-4K [41]. (a) Input
+image. (b) Predicted hair matte, colored by the predicted hair category. (c) 2D hair orientation (d)
+Estimated relative depth.
+the highest mIoU achieved across all three test sets. For Figaro-1k, HiSa, and CelebAMask-HQ, we
+train for 20, 20, and 7 epochs.
+A.6
+Qualitative Predictions of all labels
+Figure 13 presents several qualitative examples across all five prediction tasks on synthetic ultra-high-
+resolution images generated with Diffusion-4K [41]. Our H2M2 effectively separates thin individual
+hair strands from the background, and we observe very fine details in the orientation and depth maps.
+0
+2
+4
+6
+8
+10
+12
+14
+log2(IPQ) and log2(SIPQ)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+Density
+IPQ
+SIPQ
+Figure 14: IPQ vs. SIPQ. Comparing the distribution of SIPQ vs. IPQ estimates on the binary
+segmentation dataset DIS5K [24]. The plot shows that the values of the generalized SIPQ match the
+original IPQ.
+A.7
+Region Specific Matting
+We measure the performance of H2M2, trained on SynthHair images, for different hair regions on real
+data. We evaluate across 300 randomly selected images and accumulate global statistics (TP/FP/FN
+across all images) to account for images without any eyebrows or beard hair, obtaining the results
+shown in Table 5. Lower scores are expected for thin eyebrows and beards with thin, short hair, which
+often cause noisy ground truth labels as shown in Figure 4.
+21
+
+
+2.5
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+log2(SIPQ)
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+Density
+K-Hairstyle
+Figaro-1k
+CelebAMask-HQ
+HiSa
+Face Synthetics
+DIS5K
+Our Dataset
+Figure 15: Datasets SIPQ Distributions. Our SynthHair dataset results in samples with significantly
+higher SIPQ values. We plot the logarithm of the SIPQ values on the x-axis.
+Table 5: Generalization on region specific evaluation. We evaluate the domain generalization of
+H2M2 trained on SynthHair in different hair categories. The mustache and beard masks are combined,
+as FaceSynthetics only provides one label for both categories.
+Dataset
+Scalp Hair
+Eyebrows
+Mustache ∪Beard
+mIoU↑
+F1↑
+mIoU↑
+F1↑
+mIoU↑
+F1↑
+CelebAMaskHQ [13]
+89.36
+94.38
+66.20
+79.66
+-
+-
+FaceSynthetics [12]
+88.47
+93.88
+46.35
+63.34
+62.42
+76.86
+A.8
+Ablation on Number of MetaHuman Identities
+We train a 512×512 version of H2M2 on varying numbers of MetaHuman identities to evaluate scaling
+behavior in Table 6. While our full training split currently contains 39 identities (43 in total including
+the validation split), doubling the count from 20 to 39 yields only marginal performance gains when
+evaluated on the Figaro1k dataset. This saturation indicates that the number of MetaHuman identities
+in our dataset is no longer a primary performance bottleneck.
+Table 6: Number of MetaHuman Identities. We evaluate the scalp hair matting performance on the
+Figaro1k dataset as the number of distinct MetaHuman models in the training set increases. The small
+improvement when increasing MetaHumans from 20 to 39 demonstrates that model performance
+effectively saturates.
+MetaHumans
+mIoU↑
+ACC↑
+F1↑
+5
+83.07
+94.07
+89.34
+10
+81.40
+93.41
+87.06
+20
+89.99
+96.69
+94.29
+39
+91.25
+97.08
+95.26
+A.9
+Estimating SynthHair Domain Gap
+We perform additional domain gap analysis based on 1000 samples per dataset. For fairness, we resize
+the images to 512 × 512 resolution, use SAM [47] to isolate the person, then compute the feature
+vector with Inception-v3 [48]. Masking out the background is important, as we are mainly interested
+22
+
+
+in comparing the diversity and realism of the rendered MetaHumans and not the background. To keep
+the comparison as fair as possible, for SynthHair we first compose the RGBA images on random
+backgrounds (without random augmentations) and then use the same feature-extraction process
+(including SAM for mask generation).
+We compare datasets with both Fréchet Inception Distance (FID) [49] and Kernel Inception Dis-
+tance (KID) [50] scores. As shown in Table 7, SynthHair is most similar in feature distribution to
+Figaro1k (FID 112.1 / KID 80.8) and FaceSynthetics (FID 114.7 / KID 85.0). This is similar to
+matching CelebAMaskHQ with Figaro1k (FID 119.6 / KID 87.5).
+Table 7: Realism and Domain Gap. We compare our SynthHair dataset with real portrait photographs
+on both FID and KID scores.
+Dataset
+SynthHair
+Figaro1k
+CelebAMaskHQ
+HiSa
+FaceSynthetics
+FID↓
+KID↓
+FID↓
+KID↓
+FID↓
+KID↓
+FID↓
+KID↓
+FID↓
+KID↓
+SynthHair
+-
+-
+112.1
+80.8
+192.9
+195.3
+169.4
+163.5
+114.7
+85.0
+Figaro1k
+112.1
+81.4
+-
+-
+119.6
+87.3
+95.0
+57.1
+100.8
+57.3
+CelebAMaskHQ
+192.9
+195.8
+119.6
+87.5
+-
+-
+90.2
+72.5
+133.3
+116.3
+HiSa
+169.4
+164.8
+95.0
+57.7
+90.2
+73.2
+-
+-
+116.5
+101.2
+FaceSynthetics
+114.7
+84.9
+100.8
+56.7
+133.3
+115.6
+116.5
+99.8
+-
+-
+A.10
+User Study Details
+The user study is conducted with 15 participants on 30 randomly selected images of the HHM2K [1]
+dataset. For each image, we create 4 predictions, resulting in a total of 90 A/B test cases. The
+HHM2K dataset has a high set of diverse portrait images. This results in a lot of images with little
+scalp hair to detect. In order to select 30 good candidate images, we first sample 90 random images
+and compute, for each image, the mean of alpha density. We then select the top 30 images with the
+highest hair density for our study. In order to keep the participation time at about 10 minutes, we
+split the 90 test cases randomly into three groups, assigning 5 participants to each group. During
+the test, each user is provided with the image and two possible hair matting options. The user is
+instructed to "choose the option which better detects the scalp hair". We show screenshots of the
+tool in Figure 16. To estimate the statistical significance of our study, we compute exact binomial
+tests, analyzing both aggregate trials and per-user win rates. Across all aggregate trials, our approach
+significantly outperforms H2M2 trained on:
+• CelebAMask-HQ (98% win rate): p = 7.88 × 10−40
+• HiSa (87% win rate): p = 9.06 × 10−22
+• Figaro-1k (85% win rate): p = 2.22 × 10−19
+We also conduct binomial tests on the per-user average win rates. All 15 evaluators independently
+favored our model over every baseline (p = 6.10 × 10−5 for each comparison).
+A.11
+Efficiency of H2M2
+To the best of our knowledge, neither [37] nor [38] provides publicly available source code. While
+[37] reports an inference time of 15ms per image on the Figaro1k dataset (roughly 512 × 512
+resolution) using an NVIDIA GTX 1080 Ti GPU, [38] does not report efficiency metrics. Therefore,
+we benchmark H2M2 directly against the hair matting baseline architecture PAN [39]. Using the
+official GitHub implementation of PAN, we evaluate all models on an NVIDIA GeForce RTX 4090
+GPU. Experiments are run using randomly initialized tensors with a batch size of one and bfloat16
+precision. As detailed in Table 8, the H2M2 variants require significantly fewer parameters than PAN.
+Furthermore, our approach scales much more efficiently to high resolutions (up to 4096 × 4096) in
+both runtime latency and peak VRAM allocation.
+A.12
+Cost Estimate
+Photorealistic rendering is computationally expensive. The resolution of our dataset is significantly
+larger than that of Face Synthetics [12]. We estimate the cost per pixel, as we expect the computation
+23
+
+
+(a) Side-by-side comparison
+(b) Overlay comparison
+Figure 16: A/B Tool. Two zoomed-in screenshots of the interface used for our A/B user study. The
+left matte is from H2M2 trained on SynthHair, while the right is from H2M2 trained on CelebAMask-
+HQ. Users can choose between (a) a side-by-side and (b) an overlay view. Both views support
+zooming and panning to analyze matte details. The left and right sides are randomly shuffled for each
+comparison to prevent bias.
+Table 8: Performance and VRAM usage. We compare the total parameter count, latency in
+milliseconds per image, and peak VRAM (GiB) across different image resolutions.
+Model
+Parameters
+Latency (ms / image)
+Peak VRAM (GiB)
+512
+1024
+2048
+4096
+512
+1024
+2048
+4096
+H2M2-Matte
+22.94M
+24.4
+27.5
+48.8
+147.1
+0.32
+0.33
+0.50
+1.79
+H2M2-Attributes
+23.13M
+5.1
+8.7
+30.5
+131.6
+0.11
+0.27
+0.68
+2.54
+PAN
+168.96M
+6.9
+21.0
+82.0
+333.3
+0.44
+0.55
+1.25
+4.04
+24
+
+
+cost to scale linearly with the number of pixels rendered. The SynthHairMan dataset [16] is most
+comparable to our work, as it is created with a similar resolution and rendered on the same RTX
+4090 graphics card.3 It uses Blender’s Cycles to generate RGBA images with ray-tracing, and the
+resulting alpha channel is used as ground-truth human mask annotation. The major difference to our
+work is that we do not only generate RGBA images, but also generate hair-matte, hair-category, hair
+growth, and depth maps, which require rendering the same scene multiple times. To the best of our
+knowledge, the 3D head models of SynHairMan only contain scalp hair and do not have any skin or
+eye textures. This reduces the render complexity while significantly limiting the realism of images.
+Table 9: Cost Estimates of Generating Datasets. Please note that despite the old age of the M60
+GPU, we still observe a price of 1$ per hour. Unfortunately, we could not find detailed information
+about the size of the SynHairMan dataset to provide a total cost estimate.
+Dataset
+Resolution
+GPU
+Cost
+Time
+Total
+per Hour
+per Image
+Cost
+FaceSynthetics [12]
+512 × 512
+M60
+$1
+260 sec.
+$7k
+SynthHuman [3]
+512 × 384
+M60
+$1
+260 sec.
+$20k
+SynHairMan [16]
+3840 × 3840
+RTX 4090
+$0.5
+60 sec.
+-
+SynthHair (Ours)
+4096 × 4096
+RTX 4090
+$0.5
+50 sec.
+$100
+A.13
+Potential Societal Impact
+As with all human-centric vision tasks, our hair matting models may exhibit varying accuracy
+across demographic groups. The use of synthetic data allows us to systematically address fairness
+concerns by controlling training distributions. During the generation of our dataset, we randomized
+properties such as skin and hair texture to increase the diversity of our dataset. Still, some forms
+of human diversity remain underrepresented, and undiscovered biases may persist. Our synthetic
+dataset is generated efficiently with minimal resource requirements, reducing both computational
+and environmental costs without sacrificing robustness. Additionally, we do not display any real
+images in our publication and instead use synthetically generated images with Diffusion-4K for our
+qualitative experiments.
+3The dataset is actually generated in 3 different resolutions: 3840 × 3840, 3840 × 2160, and 2160 × 3840. Therefore,
+generating images at 4K × 4K resolution might take longer than shown in Table 9.
+25
+
+
+NeurIPS Paper Checklist
+1. Claims
+Question: Do the main claims made in the abstract and introduction accurately reflect the
+paper’s contributions and scope?
+Answer: [Yes]
+Justification: Yes, the abstract and introduction both reflect the papers main contributions
+of analyzing existing hair matting and segmentation datasets, the SynthHair dataset, and
+experiments.
+Guidelines:
+• The answer [N/A] means that the abstract and introduction do not include the claims
+made in the paper.
+• The abstract and/or introduction should clearly state the claims made, including the
+contributions made in the paper and important assumptions and limitations. A [No] or
+[N/A] answer to this question will not be perceived well by the reviewers.
+• The claims made should match theoretical and experimental results, and reflect how
+much the results can be expected to generalize to other settings.
+• It is fine to include aspirational goals as motivation as long as it is clear that these goals
+are not attained by the paper.
+2. Limitations
+Question: Does the paper discuss the limitations of the work performed by the authors?
+Answer: [Yes]
+Justification: The paper contains a limitations section detailing the limitations of SIPQ and
+our novel SynthHair dataset.
+Guidelines:
+• The answer [N/A] means that the paper has no limitation while the answer [No] means
+that the paper has limitations, but those are not discussed in the paper.
+• The authors are encouraged to create a separate “Limitations” section in their paper.
+• The paper should point out any strong assumptions and how robust the results are to
+violations of these assumptions (e.g., independence assumptions, noiseless settings,
+model well-specification, asymptotic approximations only holding locally). The authors
+should reflect on how these assumptions might be violated in practice and what the
+implications would be.
+• The authors should reflect on the scope of the claims made, e.g., if the approach was
+only tested on a few datasets or with a few runs. In general, empirical results often
+depend on implicit assumptions, which should be articulated.
+• The authors should reflect on the factors that influence the performance of the approach.
+For example, a facial recognition algorithm may perform poorly when image resolution
+is low or images are taken in low lighting. Or a speech-to-text system might not be
+used reliably to provide closed captions for online lectures because it fails to handle
+technical jargon.
+• The authors should discuss the computational efficiency of the proposed algorithms
+and how they scale with dataset size.
+• If applicable, the authors should discuss possible limitations of their approach to
+address problems of privacy and fairness.
+• While the authors might fear that complete honesty about limitations might be used by
+reviewers as grounds for rejection, a worse outcome might be that reviewers discover
+limitations that aren’t acknowledged in the paper. The authors should use their best
+judgment and recognize that individual actions in favor of transparency play an impor-
+tant role in developing norms that preserve the integrity of the community. Reviewers
+will be specifically instructed to not penalize honesty concerning limitations.
+3. Theory assumptions and proofs
+Question: For each theoretical result, does the paper provide the full set of assumptions and
+a complete (and correct) proof?
+26
+
+
+Answer: [N/A]
+Justification: The paper focuses on dataset generation, empirical evaluation, and proposing
+a scale-invariant metric (SIPQ) rather than introducing new theoretical proofs.
+Guidelines:
+• The answer [N/A] means that the paper does not include theoretical results.
+• All the theorems, formulas, and proofs in the paper should be numbered and cross-
+referenced.
+• All assumptions should be clearly stated or referenced in the statement of any theorems.
+• The proofs can either appear in the main paper or the supplemental material, but if
+they appear in the supplemental material, the authors are encouraged to provide a short
+proof sketch to provide intuition.
+• Inversely, any informal proof provided in the core of the paper should be complemented
+by formal proofs provided in appendix or supplemental material.
+• Theorems and Lemmas that the proof relies upon should be properly referenced.
+4. Experimental result reproducibility
+Question: Does the paper fully disclose all the information needed to reproduce the main ex-
+perimental results of the paper to the extent that it affects the main claims and/or conclusions
+of the paper (regardless of whether the code and data are provided or not)?
+Answer: [Yes]
+Justification: We provide the full source code for training the H2M2 models, running infer-
+ence, and calculating the SIPQ metric in https://github.com/mkarmann/synth-hair.
+We also detail hyperparameters, architectural modifications, and data augmentation pipelines
+in the main text and appendix.
+Guidelines:
+• The answer [N/A] means that the paper does not include experiments.
+• If the paper includes experiments, a [No] answer to this question will not be perceived
+well by the reviewers: Making the paper reproducible is important, regardless of
+whether the code and data are provided or not.
+• If the contribution is a dataset and/or model, the authors should describe the steps taken
+to make their results reproducible or verifiable.
+• Depending on the contribution, reproducibility can be accomplished in various ways.
+For example, if the contribution is a novel architecture, describing the architecture fully
+might suffice, or if the contribution is a specific model and empirical evaluation, it may
+be necessary to either make it possible for others to replicate the model with the same
+dataset, or provide access to the model. In general. releasing code and data is often
+one good way to accomplish this, but reproducibility can also be provided via detailed
+instructions for how to replicate the results, access to a hosted model (e.g., in the case
+of a large language model), releasing of a model checkpoint, or other means that are
+appropriate to the research performed.
+• While NeurIPS does not require releasing code, the conference does require all submis-
+sions to provide some reasonable avenue for reproducibility, which may depend on the
+nature of the contribution. For example
+(a) If the contribution is primarily a new algorithm, the paper should make it clear how
+to reproduce that algorithm.
+(b) If the contribution is primarily a new model architecture, the paper should describe
+the architecture clearly and fully.
+(c) If the contribution is a new model (e.g., a large language model), then there should
+either be a way to access this model for reproducing the results or a way to reproduce
+the model (e.g., with an open-source dataset or instructions for how to construct
+the dataset).
+(d) We recognize that reproducibility may be tricky in some cases, in which case
+authors are welcome to describe the particular way they provide for reproducibility.
+In the case of closed-source models, it may be that access to the model is limited in
+some way (e.g., to registered users), but it should be possible for other researchers
+to have some path to reproducing or verifying the results.
+27
+
+
+5. Open access to data and code
+Question: Does the paper provide open access to the data and code, with sufficient instruc-
+tions to faithfully reproduce the main experimental results, as described in supplemental
+material?
+Answer: [Yes]
+Justification: Code for training, inference, and metric calculation is provided in https:
+//github.com/mkarmann/synth-hair as well as links for downloading the full dataset.
+Guidelines:
+• The answer [N/A] means that paper does not include experiments requiring code.
+• Please see the NeurIPS code and data submission guidelines (https://neurips.cc/
+public/guides/CodeSubmissionPolicy) for more details.
+• While we encourage the release of code and data, we understand that this might not
+be possible, so [No] is an acceptable answer. Papers cannot be rejected simply for not
+including code, unless this is central to the contribution (e.g., for a new open-source
+benchmark).
+• The instructions should contain the exact command and environment needed to run to
+reproduce the results. See the NeurIPS code and data submission guidelines (https:
+//neurips.cc/public/guides/CodeSubmissionPolicy) for more details.
+• The authors should provide instructions on data access and preparation, including how
+to access the raw data, preprocessed data, intermediate data, and generated data, etc.
+• The authors should provide scripts to reproduce all experimental results for the new
+proposed method and baselines. If only a subset of experiments are reproducible, they
+should state which ones are omitted from the script and why.
+• At submission time, to preserve anonymity, the authors should release anonymized
+versions (if applicable).
+• Providing as much information as possible in supplemental material (appended to the
+paper) is recommended, but including URLs to data and code is permitted.
+6. Experimental setting/details
+Question: Does the paper specify all the training and test details (e.g., data splits, hyperpa-
+rameters, how they were chosen, type of optimizer) necessary to understand the results?
+Answer: [Yes]
+Justification: Training schedules, hyperparameters, core loss functions, and data augmenta-
+tion are explicitly outlined and explained in the appendix.
+Guidelines:
+• The answer [N/A] means that the paper does not include experiments.
+• The experimental setting should be presented in the core of the paper to a level of detail
+that is necessary to appreciate the results and make sense of them.
+• The full details can be provided either with the code, in appendix, or as supplemental
+material.
+7. Experiment statistical significance
+Question: Does the paper report error bars suitably and correctly defined or other appropriate
+information about the statistical significance of the experiments?
+Answer: [No]
+Justification: Training hair matting models in 4K is computationally expensive. We are
+therefore not able to provide error bars for each experiment.
+Guidelines:
+• The answer [N/A] means that the paper does not include experiments.
+• The authors should answer [Yes] if the results are accompanied by error bars, confidence
+intervals, or statistical significance tests, at least for the experiments that support the
+main claims of the paper.
+28
+
+
+• The factors of variability that the error bars are capturing should be clearly stated (for
+example, train/test split, initialization, random drawing of some parameter, or overall
+run with given experimental conditions).
+• The method for calculating the error bars should be explained (closed form formula,
+call to a library function, bootstrap, etc.)
+• The assumptions made should be given (e.g., Normally distributed errors).
+• It should be clear whether the error bar is the standard deviation or the standard error
+of the mean.
+• It is OK to report 1-sigma error bars, but one should state it. The authors should
+preferably report a 2-sigma error bar than state that they have a 96% CI, if the hypothesis
+of Normality of errors is not verified.
+• For asymmetric distributions, the authors should be careful not to show in tables or
+figures symmetric error bars that would yield results that are out of range (e.g., negative
+error rates).
+• If error bars are reported in tables or plots, the authors should explain in the text how
+they were calculated and reference the corresponding figures or tables in the text.
+8. Experiments compute resources
+Question: For each experiment, does the paper provide sufficient information on the com-
+puter resources (type of compute workers, memory, time of execution) needed to reproduce
+the experiments?
+Answer: [Yes]
+Justification: We specify the hardware (a single RTX 4090 GPU) and the time required for
+both dataset generation and model training.
+Guidelines:
+• The answer [N/A] means that the paper does not include experiments.
+• The paper should indicate the type of compute workers CPU or GPU, internal cluster,
+or cloud provider, including relevant memory and storage.
+• The paper should provide the amount of compute required for each of the individual
+experimental runs as well as estimate the total compute.
+• The paper should disclose whether the full research project required more compute
+than the experiments reported in the paper (e.g., preliminary or failed experiments that
+didn’t make it into the paper).
+9. Code of ethics
+Question: Does the research conducted in the paper conform, in every respect, with the
+NeurIPS Code of Ethics https://neurips.cc/public/EthicsGuidelines?
+Answer: [Yes]
+Justification: The research conforms to the NeurIPS Code of Ethics as we utilize purely
+synthetic data generated via Unreal Engine for our dataset.
+Guidelines:
+• The answer [N/A] means that the authors have not reviewed the NeurIPS Code of
+Ethics.
+• If the authors answer [No], they should explain the special circumstances that require a
+deviation from the Code of Ethics.
+• The authors should make sure to preserve anonymity (e.g., if there is a special consid-
+eration due to laws or regulations in their jurisdiction).
+10. Broader impacts
+Question: Does the paper discuss both potential positive societal impacts and negative
+societal impacts of the work performed?
+Answer: [Yes]
+Justification: We discuss the potential societal impacts, demographic representation, and the
+environmental/computational cost benefits of our synthetic data approach in the appendix.
+29
+
+
+Guidelines:
+• The answer [N/A] means that there is no societal impact of the work performed.
+• If the authors answer [N/A] or [No], they should explain why their work has no societal
+impact or why the paper does not address societal impact.
+• Examples of negative societal impacts include potential malicious or unintended uses
+(e.g., disinformation, generating fake profiles, surveillance), fairness considerations
+(e.g., deployment of technologies that could make decisions that unfairly impact specific
+groups), privacy considerations, and security considerations.
+• The conference expects that many papers will be foundational research and not tied
+to particular applications, let alone deployments. However, if there is a direct path to
+any negative applications, the authors should point it out. For example, it is legitimate
+to point out that an improvement in the quality of generative models could be used to
+generate Deepfakes for disinformation. On the other hand, it is not needed to point out
+that a generic algorithm for optimizing neural networks could enable people to train
+models that generate Deepfakes faster.
+• The authors should consider possible harms that could arise when the technology is
+being used as intended and functioning correctly, harms that could arise when the
+technology is being used as intended but gives incorrect results, and harms following
+from (intentional or unintentional) misuse of the technology.
+• If there are negative societal impacts, the authors could also discuss possible mitigation
+strategies (e.g., gated release of models, providing defenses in addition to attacks,
+mechanisms for monitoring misuse, mechanisms to monitor how a system learns from
+feedback over time, improving the efficiency and accessibility of ML).
+11. Safeguards
+Question: Does the paper describe safeguards that have been put in place for responsible
+release of data or models that have a high risk for misuse (e.g., pre-trained language models,
+image generators, or scraped datasets)?
+Answer: [N/A]
+Justification: The proposed dataset is purely synthetic and the models are specific to hair
+matting and hair attribute estimation.
+Guidelines:
+• The answer [N/A] means that the paper poses no such risks.
+• Released models that have a high risk for misuse or dual-use should be released with
+necessary safeguards to allow for controlled use of the model, for example by requiring
+that users adhere to usage guidelines or restrictions to access the model or implementing
+safety filters.
+• Datasets that have been scraped from the Internet could pose safety risks. The authors
+should describe how they avoided releasing unsafe images.
+• We recognize that providing effective safeguards is challenging, and many papers do
+not require this, but we encourage authors to take this into account and make a best
+faith effort.
+12. Licenses for existing assets
+Question: Are the creators or original owners of assets (e.g., code, data, models), used in
+the paper, properly credited and are the license and terms of use explicitly mentioned and
+properly respected?
+Answer: [Yes]
+Justification: We reached out to Epic Games to prevent licensing issues with the MetaHuman
+Creator and the Unreal Engine.
+Guidelines:
+• The answer [N/A] means that the paper does not use existing assets.
+• The authors should cite the original paper that produced the code package or dataset.
+• The authors should state which version of the asset is used and, if possible, include a
+URL.
+30
+
+
+• The name of the license (e.g., CC-BY 4.0) should be included for each asset.
+• For scraped data from a particular source (e.g., website), the copyright and terms of
+service of that source should be provided.
+• If assets are released, the license, copyright information, and terms of use in the
+package should be provided. For popular datasets, paperswithcode.com/datasets
+has curated licenses for some datasets. Their licensing guide can help determine the
+license of a dataset.
+• For existing datasets that are re-packaged, both the original license and the license of
+the derived asset (if it has changed) should be provided.
+• If this information is not available online, the authors are encouraged to reach out to
+the asset’s creators.
+13. New assets
+Question: Are new assets introduced in the paper well documented and is the documentation
+provided alongside the assets?
+Answer: [Yes]
+Justification: We introduce the SynthHair dataset. Detailed documentation regarding the
+dataset’s composition, the types of ground truth labels provided, and the exact pipeline used
+to generate it is also covered in the appendix.
+Guidelines:
+• The answer [N/A] means that the paper does not release new assets.
+• Researchers should communicate the details of the dataset/code/model as part of their
+submissions via structured templates. This includes details about training, license,
+limitations, etc.
+• The paper should discuss whether and how consent was obtained from people whose
+asset is used.
+• At submission time, remember to anonymize your assets (if applicable). You can either
+create an anonymized URL or include an anonymized zip file.
+14. Crowdsourcing and research with human subjects
+Question: For crowdsourcing experiments and research with human subjects, does the paper
+include the full text of instructions given to participants and screenshots, if applicable, as
+well as details about compensation (if any)?
+Answer: [Yes]
+Justification: The A/B user study was conducted with 15 unpaid volunteers (peers and
+colleagues) who freely chose to participate. The study was brief (approximately 10 minutes).
+Because no crowdsourcing platforms or hired labor were utilized, the minimum wage
+guideline for data workers does not apply here. Details on the instructions given to the
+volunteer participants are included in the Appendix.
+Guidelines:
+• The answer [N/A] means that the paper does not involve crowdsourcing nor research
+with human subjects.
+• Including this information in the supplemental material is fine, but if the main contribu-
+tion of the paper involves human subjects, then as much detail as possible should be
+included in the main paper.
+• According to the NeurIPS Code of Ethics, workers involved in data collection, curation,
+or other labor should be paid at least the minimum wage in the country of the data
+collector.
+15. Institutional review board (IRB) approvals or equivalent for research with human
+subjects
+Question: Does the paper describe potential risks incurred by study participants, whether
+such risks were disclosed to the subjects, and whether Institutional Review Board (IRB)
+approvals (or an equivalent approval/review based on the requirements of your country or
+institution) were obtained?
+31
+
+
+Answer: [N/A]
+Justification: The user study consisted entirely of an A/B visual preference evaluation of
+generated images. No personally identifiable information was collected, and the study posed
+no risk to participants, which typically exempts it from formal IRB review.
+Guidelines:
+• The answer [N/A] means that the paper does not involve crowdsourcing nor research
+with human subjects.
+• Depending on the country in which research is conducted, IRB approval (or equivalent)
+may be required for any human subjects research. If you obtained IRB approval, you
+should clearly state this in the paper.
+• We recognize that the procedures for this may vary significantly between institutions
+and locations, and we expect authors to adhere to the NeurIPS Code of Ethics and the
+guidelines for their institution.
+• For initial submissions, do not include any information that would break anonymity (if
+applicable), such as the institution conducting the review.
+16. Declaration of LLM usage
+Question: Does the paper describe the usage of LLMs if it is an important, original, or
+non-standard component of the core methods in this research? Note that if the LLM is used
+only for writing, editing, or formatting purposes and does not impact the core methodology,
+scientific rigor, or originality of the research, declaration is not required.
+Answer: [N/A]
+Justification: No Large Language Models were used as a core, original, or non-standard
+component of the methodology presented in this research.
+Guidelines:
+• The answer [N/A] means that the core method development in this research does not
+involve LLMs as any important, original, or non-standard components.
+• Please refer to our LLM policy in the NeurIPS handbook for what should or should not
+be described.
+32

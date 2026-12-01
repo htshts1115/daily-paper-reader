@@ -1,0 +1,2250 @@
+SnapMat: Native-Resolution Video Matting
+via Context-Guided Sparse Refinement
+Shijun Li*
+Yixin Yang*
+Yiheng Lin*
+Siyu Jiao
+Zixin Ma
+Yao Zhao
+Yunchao Wei†
+Beijing Jiaotong University
+*Equal contribution.
+†Corresponding author.
+https://snapmat.github.io/
+Video
+SnapMat (ours)
+MatAnyone 睺
+MaGGIe
+SAM睺Matting
+RGB
+Ours
+Figure 1. SnapMat recovers fine structures at native resolution. We show image matting and compositing (left), comparisons with existing
+methods (top right), and video matting results across multiple frames (bottom right).
+Abstract
+High-resolution video matting requires fine-detail recovery
+and temporal consistency, yet faces high computational
+costs and limited supervision. We propose Sparse Native-
+resolution Alpha Prediction, a sparse refinement framework
+that separates target propagation from detail recovery. Given
+a first-frame target mask, we adapt SAM2 with continuous
+alpha supervision for temporal propagation and coarse
+alpha prediction on the backbone grid. Dense Image-Context
+Encoding extracts low-resolution target and temporal
+context, which Sparse High-resolution Alpha Residual
+Prediction fuses with native-resolution RGB to predict
+alpha residuals in selected regions through two-dimensional
+sparse computation. Real-scene references guide coherent
+foreground–background generation, while generated RGBA
+layers provide foreground color and alpha. Compositing,
+review, and targeted correction yield the Reference-guided
+Alpha Layer Matting dataset, with 10,054 image samples
+and 1,007 four-frame clips. Our method achieves leading
+results across multiple evaluation settings on YouTubeMatte,
+VideoMatte240K, and HHM2K, with 4K inference at 21.76
+FPS and 2.11 GB of peak allocated GPU memory on an
+NVIDIA RTX 5090.
+Ablations and equal-source-frame
+comparisons validate the refinement design and the training
+value of generated images and four-frame clips.
+1. Introduction
+High-resolution video matting aims to estimate continuous
+foreground opacity while preserving target completeness,
+fine structures, and temporal consistency. Reliable supervi-
+sion must accurately capture hair strands, openwork struc-
+tures, and semitransparent regions while maintaining con-
+sistent target definitions across frames. The high cost of
+such alpha annotations limits the scale of high-quality video
+matting datasets. When matting supervision is limited, pre-
+trained target localization and temporal propagation provide
+a foundation for continuous alpha estimation without having
+to relearn these capabilities from scarce matting data.
+SAM2 [23] acquires strong target localization and tempo-
+ral propagation capabilities through large-scale pretraining.
+1
+arXiv:2611.37667v1  [cs.CV]  27 Nov 2026
+
+
+Recent work transfers these capabilities to matting through
+dedicated prediction components [25, 40] or direct fine-
+tuning with continuous alpha supervision [15]. However,
+existing methods still face high computational costs [40]
+or limitations in native-resolution detail recovery [15, 25].
+High-resolution matting therefore requires an efficient way
+to combine pretrained target and temporal context with na-
+tive image details at low computational cost. Dense feature
+computation over an entire frame at native resolution incurs
+substantial computational and GPU memory costs [32].
+Downsampling reduces these costs but may discard fine
+structures that upsampling cannot reliably recover. Existing
+sparse matting methods [3, 8, 27] show that selectively allo-
+cating high-resolution computation to selected image regions
+can balance detail recovery and computational efficiency.
+Unambiguous foreground interiors and background re-
+gions generally require little alpha correction, whereas
+boundaries, fine structures, and transition regions require
+more refinement. Target-level information generally varies
+less between frames, while fine details often change from
+frame to frame. This motivates assigning temporal propaga-
+tion to the backbone and spatial detail recovery to a refine-
+ment branch. We therefore propose Sparse Native-resolution
+Alpha Prediction (SnapMat), which preserves low-resolution
+target and temporal context while concentrating native-
+resolution computation on selected regions. Given a first-
+frame target mask, we adapt SAM2 with continuous alpha
+supervision to predict coarse alpha and propagate target in-
+formation. Dense Image-Context Encoding (DICE) provides
+low-resolution context; Sparse High-resolution Alpha Resid-
+ual Prediction (SHARP) fuses it with native-resolution RGB
+to predict sparse alpha residuals. Temporal state remains on
+the backbone grid, and high-resolution feature computation
+is restricted to selected regions and their neighborhoods.
+Fine-grained matting depends not only on model design
+but also on high-quality training supervision. Prior work
+expands matting data through generative priors [15], quality
+assessment [35], and layer generation [21, 41]. Generative
+models such as GPT Image 2.5 can directly produce high-
+quality RGBA images, providing foreground color and alpha
+in a single layer and enabling paired matting supervision.
+Building on this capability, we use real images and videos
+as references and specify which foreground entities to
+retain when generating foreground layers and backgrounds.
+The references guide scene layout, lighting, and target
+relationships so that the generated foregrounds and back-
+grounds remain visually natural and coherent. Compositing
+foreground color and alpha from the same RGBA layer
+yields pixel-aligned RGB–alpha training pairs, while review
+and targeted correction address generation errors. We extend
+the pipeline to four-frame video clips with joint review for
+temporal consistency. The resulting Reference-guided Alpha
+Layer Matting (REALM) dataset contains 10,054 image
+samples and 1,007 four-frame clips, covering fine structures,
+semitransparent materials, and scenes in which people and
+designated associated objects jointly form the foreground.
+Experiments show that SnapMat achieves leading results
+across multiple evaluation settings on YouTubeMatte,
+VideoMatte240K, and HHM2K. Module and resolution
+ablations support the benefits of context fusion and
+native-resolution refinement, respectively. On an NVIDIA
+RTX 5090, SnapMat achieves 21.76 FPS at 4K with 2.11
+GB of peak allocated GPU memory.
+Full-model data
+ablations validate the training value of REALM. Controlled
+comparisons with equal source-frame counts further support
+the effectiveness of four-frame clips for adapting the
+pretrained backbone under the current training protocol.
+Our two main contributions are summarized below:
+1. Context-guided native-resolution sparse refinement.
+We use SAM2 target and temporal context to guide a two-
+dimensional sparse branch that predicts native-resolution
+alpha residuals for efficient detail recovery.
+2. Real-reference-guided matting data construction. We
+leverage high-quality RGBA generation to obtain fore-
+ground color and alpha, while real-scene references guide
+coherent foreground–background generation. Composit-
+ing, review, and correction yield REALM images and
+four-frame clips, evaluated through data ablations and
+matched-source-frame comparisons.
+2. Related Work
+2.1. Image and Video Matting
+Matting first requires defining the foreground target.
+Conventional methods rely on trimaps, clean backgrounds,
+or coarse masks [7, 17, 33, 36, 38], automatic portrait
+matting uses category priors [3, 9, 27], and Click2Trimap
+[39] converts user clicks into trimaps. In video matting,
+target information must also propagate across frames to
+handle motion and occlusion while maintaining consis-
+tent predictions.
+To address this temporal requirement,
+RVM [18] uses recurrent mechanisms, MatAnyone [34]
+employs memory propagation, and MatAnyone 2 [35]
+further incorporates quality assessment and temporally
+distant reference frames to improve training supervision
+and appearance modeling.
+Beyond designing temporal
+architectures specifically for matting, another approach
+transfers the pretrained capabilities of segmentation models.
+In segmentation, SAM [10] supports prompt-driven
+target selection, which SAM2 [23] extends to propagation
+in videos. To move from binary segmentation to continuous
+alpha estimation, MAM2 [40] augments SAM2 with
+dual-branch decoding for masks and trimaps, decoupled
+memory, and a separate matting module. SAM2Matting [25]
+freezes the segmentation backbone and connects tracking
+with matting through region detection and progressive alpha
+2
+
+
+Figure 2. Overview of SnapMat. SAM2 provides coarse alpha and temporal context. DICE fuses low-resolution context, and SHARP
+predicts native-resolution residuals at sparse locations selected from the coarse alpha.
+prediction. SAM2-Matte in VideoMaMa [15] directly adapts
+SAM2 using continuous alpha supervision. Beyond segmen-
+tation pretraining, VideoMaMa++ [16] uses video diffusion
+priors to improve target structure and temporal consistency.
+These methods improve target and alpha estimation, but
+recovering high-resolution details also requires controlling
+computational and GPU memory costs.
+MEMatte [19]
+reduces memory consumption through adaptive token
+routing, while MatAnyone-E [29] uses sparse memory
+propagation and a lightweight decoder.
+For refinement,
+SparseMat [27] selects regions based on low-resolution
+predictions and interframe differences, then recovers alpha
+with a sparse encoder and decoder.
+µMatting [3] uses
+three-dimensional sparse convolutions and temporal context
+modulation, while MaGGIe [8] combines instance-level
+sparse features with multiscale dense features to progres-
+sively predict and fuse alpha estimates. These approaches
+control computation through memory propagation, decoding,
+and local refinement. We use backbone context for sparse
+alpha correction at native resolution (Section 3).
+2.2. Matting Datasets
+Matting performance also depends on high-quality training
+supervision. Existing resources include portrait data rep-
+resented by P3M-10K [11, 20, 26, 27], multicategory fore-
+ground data represented by Composition-1k [22, 33], animal
+data AM-2K [13], transparent-object data Transparent-460
+[2], and video data represented by VideoMatte240K [17, 30,
+42]. The annotation costs of fine structures, semitransparent
+regions, and interframe consistency constrain data expansion.
+Many datasets, including VM800 [34] and VMReal [35], re-
+main unavailable for various reasons, further limiting access
+to video supervision. To expand supervision, prior work au-
+tomatically constructs or filters annotations from existing ma-
+terial. HHM50K [27] expands high-resolution portrait data,
+and COCO-Matting [32] converts segmentation masks to al-
+pha after determining foreground membership for associated
+objects. VideoMaMa [15] uses generative priors to construct
+video pseudo-labels, while MatAnyone 2 [35] identifies re-
+liable annotations through pixel-level quality assessment.
+Beyond annotating existing material, generation and
+rendering provide new content.
+Layer Diffusion [41],
+LD-Portrait-20K [21], GVM [5], and related work [1, 4, 28,
+31, 37] explore the generation and rendering of transparent
+content and matting data. However, both automatic annota-
+tion and data generation require inspection and correction of
+target omissions, boundary errors, and residual backgrounds.
+We leverage generative models to obtain foreground color
+and alpha from high-quality RGBA layers, while real-scene
+references guide appearance and foreground–background
+relationships. Compositing and targeted correction yield
+REALM image and video data. Section 4 details the pipeline.
+3. Method
+3.1. Overview
+As shown in Figure 2, SnapMat separates target propagation
+from detail recovery. The adapted SAM2 performs target lo-
+calization, temporal propagation, and coarse alpha prediction
+on the backbone grid. DICE extracts low-resolution target
+context, and SHARP fuses it with native-resolution RGB
+to predict alpha residuals at selected locations, recovering
+fine details using propagated target and temporal context.
+3.2. Adapting SAM2 to Video Matting
+We retain the main architecture of SAM2 and adapt it to
+opacity estimation through continuous alpha supervision.
+A binary mask in the first frame specifies the target, and
+the memory mechanism propagates target information to
+3
+
+
+subsequent frames. Let Zt denote the current-frame logits
+produced by the SAM2 mask decoder. The coarse alpha
+used by the refinement branch is defined as
+αc
+t = Rt
+ σ(Zt)
+
+.
+(1)
+Here, σ is the sigmoid function, and Rt resizes the coarse
+alpha to match the spatial resolution of the RGB input used
+for refinement. Memory updates still follow the coarse
+prediction path. Refined predictions are not directly written
+back to memory. Since restoring the prediction size cannot
+recover lost fine structures, we further use coarse alpha to
+select regions for native-resolution correction.
+3.3. Coarse Alpha-Guided Sparse Refinement
+To select regions for sparse correction, we first combine
+coarse alpha transitions with the binary target contour, then
+dilate their union to obtain G:
+U = 1[0.05 < αc < 0.95],
+G = Dr
+ U ∪∂1[αc ≥0.5]
+
+.
+(2)
+Here, ∂extracts the binary contour, and Dr denotes dila-
+tion with radius r. Including the contour covers nearly bi-
+nary boundaries that still require correction. To incorporate
+nearby foreground and background information, we con-
+struct the sparse computation set used by SHARP:
+Ω= supp
+ Dh(G)
+
+.
+(3)
+Here, h denotes the extra dilation radius, and supp selects
+nonzero locations. While G marks where alpha is updated,
+Ωalso includes neighboring pixels required for sparse con-
+volution without changing the update region.
+The selected regions determine where to compute, but
+interpreting local RGB also requires target and historical
+information. DICE therefore first extracts low-resolution
+context: it encodes RGB and coarse alpha, fuses multiscale
+SAM2 image features, and incorporates historical memory
+features at the bottleneck. Upsampling and skip connections
+produce D1/4 at one-quarter of the refinement RGB input
+resolution in each spatial dimension.
+This context identifies the target, while native-resolution
+RGB supplies local textures and boundaries.
+SHARP
+maps coordinates in Ωto D1/4, samples and projects
+the context features, and concatenates them with RGB,
+coarse alpha, and the region indicator at corresponding
+locations. It aggregates neighborhood information through
+3 × 3 submanifold sparse convolutions (SubMConv) [6],
+normalization, and nonlinear transformations. SubMConv
+preserves the active location set. The branch performs only
+two-dimensional spatial computation. Temporal information
+comes from the backbone context.
+The residual head converts the fused features into cor-
+rections ∆α, scatters them back onto the image grid, and
+updates alpha only within G:
+αr = clip
+ αc + G ⊙∆α, 0, 1
+
+.
+(4)
+Here, ⊙denotes elementwise multiplication, and the coarse
+prediction is preserved outside the region. Figure 3 compares
+local details in the coarse and refined predictions.
+RGB
+Coarse
+Reﬁned
+Figure 3. Comparison of coarse and refined alpha mattes.
+3.4. Staged Optimization
+We train SnapMat in three progressive stages: adapting
+SAM2 for coarse alpha prediction, training the refinement
+modules with the adapted backbone frozen, and jointly opti-
+mizing coarse prediction and refinement. All three stages use
+pixelwise absolute error, Laplacian pyramid error, and gradi-
+ent error, weighted by 5, 2, and 1, respectively. Let α∗denote
+ground-truth alpha and M the supervision region. Then
+Lmat(a, α∗; M) = 5L1 + 2Llap + Lgrad.
+(5)
+Backbone adaptation. Starting from publicly available
+pretrained weights, we first fine-tune all SAM2 parameters
+to learn continuous coarse alpha prediction. To strengthen
+pixelwise supervision in the alpha transition region, we com-
+pute mean absolute error separately within the ground-truth
+transition region and its complement, and sum the two terms.
+Refinement module training.
+We then freeze the
+adapted SAM2 and train DICE and SHARP using the
+coarse predictions and context features produced by
+the frozen backbone. The refined alpha is supervised within
+the selected region by Lmat(αr
+t, α∗
+t ; Gt).
+The residual
+head is zero-initialized so that the initial refined prediction
+matches the coarse prediction.
+Joint optimization. Once refinement has learned to use
+backbone outputs, joint optimization coordinates backbone
+features and residual prediction to improve coarse alpha
+and local corrections together. Starting from the trained
+components, we jointly update the image encoder, feature fu-
+sion neck, mask decoder, DICE, and SHARP, while keeping
+prompt- and memory-related modules frozen. Coarse and re-
+fined predictions receive equally weighted supervision over
+the valid region Vt and refinement region Gt, respectively.
+4
+
+
+Dataset
+Model-Assisted
+Review
+Cross-frame
+Consistency
+Semantic & Boundary
+Quality
+Target
+Ownership
+Remove
+Video
+Data
+Image
+Data
+Layer Generation
+Quality Control
+Scene Analysis
+Real References
+Pair Consistency
+Accepted
+Human
+Veriﬁcation
+Retry
+Flagged/
+Failed
+Figure 4. REALM data construction. Real references and target constraints guide layer generation, which is followed by compositing,
+quality review, and targeted correction of generated layers before final acceptance.
+Letting ℓt(a; M) = Lmat(a, α∗
+t ; M), we obtain
+Ljoint =
+X
+t
+
+ℓt(αc
+t; Vt) + ℓt(αr
+t; Gt)
+
+.
+(6)
+Refinement training and joint optimization both average
+pixelwise errors over the corresponding supervision regions.
+Region and coordinate selection are excluded from gradient
+computation. Complete loss definitions and implementation
+details are provided in the appendix.
+4. Reference-Guided Matting Data Generation
+Generative models such as GPT Image 2.5 can directly
+produce high-quality RGBA images containing foreground
+color and alpha, providing the components needed for paired
+matting supervision. To maintain realistic scene appearance
+and target relationships, we use real images and videos as
+references and explicitly define which foreground entities
+to retain when guiding foreground-layer and background
+generation. We composite foreground color and alpha from
+the same RGBA layer with generated backgrounds, then
+review and correct the resulting samples. Figure 4 illustrates
+the image and video data construction pipelines.
+4.1. Reference Selection and Target Definition
+We select real images and videos spanning diverse scenes,
+materials, and person–object interactions. Since one scene
+can have different foreground definitions, we specify which
+people, worn items, and associated objects to retain. This
+definition guides generation, review, and training prompt
+construction.
+Reference sources, licenses, and detailed
+target rules are provided in the appendix.
+4.2. Image and Video Supervision Construction
+Layer generation. Given real references and a foreground
+definition, the foreground branch uses an RGBA generation
+model to produce foreground color and alpha for the
+designated targets, while the background branch removes
+these targets and completes the scene.
+Shared scene
+references guide coherent layout, lighting, and appearance.
+Generation instructions specify opacity requirements for
+opaque entities, holes, and semitransparent materials,
+guiding alpha to match foreground structures.
+Compositing and supervision pairing.
+We obtain
+foreground color and alpha from the same RGBA layer and
+composite them with the generated background to form
+supervision. With non-premultiplied foreground color F,
+opacity α, and background B, the training image is
+I = α ⊙F + (1 −α) ⊙B.
+(7)
+Here, ⊙denotes elementwise multiplication. The resulting
+(I, α) pairs are pixel-aligned.
+Four-frame video units. Video pairs require consistent
+foreground membership,
+structure,
+and transparency
+across frames. We sample four frames from one shot at
+approximately 0.2-second intervals and apply the same
+generation and compositing process to each. They share
+scene analysis and target definitions, but layers are generated
+independently. Each complete clip therefore undergoes joint
+review, confining temporal checks and corrections to a short
+window that matches frame-pair sampling during training.
+Quality review and layer correction. Pixel alignment
+does not rule out missing targets, residual backgrounds,
+or implausible transparency. Programmatic checks verify
+layer pairing and compositing. A vision model assesses
+target completeness and the plausibility of transparency.
+Complex materials and ambiguous samples undergo human
+review. We regenerate only affected layers and recheck the
+samples. Corrected videos are accepted only after the entire
+clip passes another joint review. Detailed checks, cleanup
+rules, generation and review settings, and revision records
+are provided in the appendix.
+5
+
+
+Foreground
+Source
+Alpha
+Composite
+Composite Foreground
+Alpha
+Composite
+Foreground/Alpha
+Figure 5. REALM image samples (left) and four-frame video clips (right), together with their generated layers.
+The resulting REALM dataset contains 10,054 image
+samples in REALM-Image10K and 1,007 four-frame clips
+in REALM-Video1K, covering fine structures, semitrans-
+parent materials, and foregrounds comprising people and
+designated associated objects.
+Figure 5 presents image
+samples, four-frame clips, and their corresponding generated
+foreground and alpha layers.
+5. Experiments
+5.1. Training Setup
+We initialize from publicly available SAM2.1 Hiera-L pre-
+trained weights. Existing training data include videos from
+VideoMatte240K [17] and CRGNN [30], and images from
+P3M-10K [11], AM-2K [13], and Human-2K [20], among
+others. Backbone adaptation uses existing multi-source data,
+while refinement module training and joint optimization
+additionally mix REALM with existing images and videos.
+Each sample contains two frames, with a target mask
+provided only for the first frame. SAM2 takes 1024 × 1024
+inputs, and the refinement branch uses crops with varying
+aspect ratios. Subsequent ablations use this configuration
+as their baseline. Detailed training settings, update counts,
+and data compositions are provided in the appendix.
+5.2. Performance Comparison
+We evaluate on VideoMatte240K (VM240K) [17], YouTube-
+Matte [34], and HHM2K [27]. MatAnyone 2 [35], MaGGIe
+[8], SAM2Matting [25], and SnapMat use prompts derived
+from the same source, with all predictions resized to the
+annotation dimensions for scoring. We report mean absolute
+difference (MAD), mean squared error (MSE), gradient error
+(Grad), and connectivity error (Conn) [24], together with
+dtSSD for videos. Lower values indicate better performance
+across all reported metrics. The video benchmarks assess
+temporal consistency alongside alpha accuracy, while
+HHM2K evaluates fine structures in high-resolution images.
+Table 1. Quantitative comparison. Best values before rounding
+are in bold. All HHM2K inputs have a 1920-pixel long-side cap,
+with outputs upsampled to the original image size for scoring.
+The VideoMatte240K (3840 × 2160) block reports VM4K results;
+construction and inference settings are described in Section 5.2.
+Metrics
+SAM2Matting MaGGIe + SAM2 MatAnyone 2 SnapMat
+YouTubeMatte (512 × 288)
+MAD↓
+3.74
+3.46
+2.30
+1.91
+MSE↓
+1.81
+1.53
+0.78
+0.53
+Grad↓
+1.46
+0.88
+0.78
+0.33
+Conn↓
+0.54
+0.50
+0.33
+0.22
+dtSSD↓
+2.01
+1.53
+1.45
+1.00
+YouTubeMatte (1920 × 1080)
+MAD↓
+3.13
+2.73
+1.68
+1.27
+MSE↓
+1.50
+1.35
+0.57
+0.28
+Grad↓
+13.01
+7.32
+7.46
+3.58
+Conn↓
+6.35
+5.58
+3.32
+2.22
+dtSSD↓
+2.11
+1.69
+1.55
+1.22
+VideoMatte240K (512 × 288)
+MAD↓
+4.94
+4.83
+4.73
+4.24
+MSE↓
+0.53
+0.36
+0.55
+0.19
+Grad↓
+0.49
+0.35
+0.50
+0.18
+Conn↓
+0.24
+0.22
+0.20
+0.11
+dtSSD↓
+1.52
+1.08
+1.12
+0.80
+VideoMatte240K (1920 × 1080)
+MAD↓
+4.73
+4.29
+4.02
+4.08
+MSE↓
+0.50
+0.29
+0.22
+0.21
+Grad↓
+6.77
+3.71
+2.96
+2.88
+Conn↓
+3.12
+1.99
+1.47
+1.52
+dtSSD↓
+1.74
+1.23
+1.13
+1.11
+VideoMatte240K (3840 × 2160)
+MAD↓
+4.60
+4.25
+3.84
+3.81
+MSE↓
+0.44
+0.29
+0.19
+0.15
+Grad↓
+22.18
+14.13
+7.69
+8.05
+Conn↓
+11.87
+8.31
+4.84
+4.49
+dtSSD↓
+1.77
+1.44
+1.07
+1.04
+HHM2K (long side ≤1920)
+MAD↓
+4.32
+10.66
+8.87
+3.19
+MSE↓
+1.27
+6.76
+5.52
+0.79
+Grad↓
+34.18
+36.86
+31.35
+22.44
+Conn↓
+56.37
+148.55
+108.63
+39.25
+6
+
+
+RGB
+SAM睺Matting
+MaGGIe
+MatAnyone 睺
+SnapMat (ours)
+GT
+Figure 6. Qualitative comparison of fine structures and target completeness. Insets and arrows highlight details.
+SnapMat uses the same final checkpoint throughout, produc-
+ing coarse alpha at 512 × 288 and enabling refinement at
+higher resolutions and on HHM2K. All HHM2K inputs have
+a 1920-pixel long-side limit. We construct a 3840 × 2160
+test set, denoted VM4K, by compositing VideoMatte240K
+test foregrounds and their alpha mattes with BG20K back-
+grounds. MatAnyone 2 performs inference at 2560 × 1440
+and upsamples its predictions to 4K for scoring.
+As shown in Table 1, SnapMat achieves the best
+results on all metrics for both YouTubeMatte resolutions,
+low-resolution VideoMatte240K, and HHM2K. On Video-
+Matte240K at 1080p, SnapMat achieves the lowest MSE,
+Grad, and dtSSD, while MatAnyone 2 yields slightly lower
+MAD and Conn. On VM4K, SnapMat achieves the lowest
+MAD, MSE, Conn, and dtSSD, while MatAnyone 2 obtains
+a lower Grad. Figure 6 further illustrates the recovery of fine
+structures such as hair strands and racket meshes, together
+with the complete foreground extent of associated objects.
+5.3. Inference Efficiency and GPU Memory
+Table 2 reports steady-state FPS and peak allocated GPU
+memory without model compilation. On the RTX 5090,
+SnapMat achieves near-real-time 1080p and 4K processing at
+24.16 and 21.76 FPS, versus 7.86 and 2.40 FPS for MaGGIe
++ SAM2. On the RTX 4090, SnapMat also sustains 16.57
+FPS at 4K, compared with 1.69 FPS for MaGGIe + SAM2.
+Memory growth is modest on both GPUs: from 1080p to
+4K, SnapMat increases from 1.78 to 2.11 GB, compared
+with 4.65 to 14.50 GB for MaGGIe + SAM2. MatAnyone
+2 reaches 17.35 GB at 1440p and runs out of memory at 4K.
+SnapMat thus maintains high-resolution throughput with
+substantially lower memory usage. Importantly, SnapMat
+achieves this efficiency with native-resolution refinement.
+Timing details are in the appendix.
+5.4. Ablations
+Module composition. On native-resolution HHM2K, we
+compare backbone-only, DICE-only, SHARP-only, and
+full-model variants with matched initialization and up-
+date counts.
+DICE-only uses pointwise mappings in-
+stead of SHARP feature blocks, retaining the shared
+3 × 3 sparse residual head. SHARP-only replaces DICE
+with feature concatenation and 1 × 1 convolution. Both
+single-module variants retain the same region selection,
+residual composition, and supervision.
+Table 2. Inference efficiency and memory usage. Gray values denote SAM2Matting’s fixed 1008 × 1008 grid with output resizing, not
+native-resolution inference. OOM denotes insufficient GPU memory at that resolution.
+1024 × 1024
+1920 × 1080
+2560 × 1440
+3840 × 2160
+GPU
+Method
+FPS↑
+/
+GB↓
+FPS↑
+/
+GB↓
+FPS↑
+/
+GB↓
+FPS↑
+/
+GB↓
+RTX 4090
+SnapMat
+28.43
+/
+1.44
+18.87
+/
+1.78
+18.22
+/
+1.84
+16.57
+/
+2.11
+SAM2Matting
+12.91
+/
+2.93
+12.92
+/
+2.94
+12.90
+/
+2.96
+12.91
+/
+3.00
+MatAnyone 2
+26.28
+/
+1.66
+11.66
+/
+5.82
+4.74
+/
+17.35
+OOM
+/
+OOM
+MaGGIe + SAM2
+9.12
+/
+3.03
+5.90
+/
+4.65
+3.59
+/
+7.29
+1.69
+/
+14.50
+RTX 5090
+SnapMat
+34.43
+/
+1.44
+24.16
+/
+1.78
+23.47
+/
+1.84
+21.76
+/
+2.11
+SAM2Matting
+17.99
+/
+2.93
+17.97
+/
+2.94
+17.95
+/
+2.96
+17.46
+/
+3.00
+MatAnyone 2
+43.00
+/
+1.66
+18.82
+/
+5.82
+7.83
+/
+17.35
+OOM
+/
+OOM
+MaGGIe + SAM2
+12.43
+/
+3.03
+7.86
+/
+4.65
+4.87
+/
+7.29
+2.40
+/
+14.50
+7
+
+
+Table 3. Module ablation on HHM2K at native resolution. Best
+values for each metric are shown in bold.
+DICE
+SHARP
+MAD ↓
+MSE ↓
+Grad ↓
+Conn ↓
+3.42
+0.88
+29.35
+42.08
+✓
+3.35
+0.85
+28.50
+40.46
+✓
+2.95
+0.74
+17.96
+33.56
+✓
+✓
+2.89
+0.71
+17.41
+32.64
+As shown in Table 3, the full model achieves the best
+results on all four metrics, reducing MAD and Grad by
+15.57% and 40.70%, respectively, relative to the backbone-
+only model. SHARP provides the main gains, and DICE
+further reduces errors, indicating that sparse correction and
+context fusion are complementary.
+Input resolution. We fix the full-model checkpoint and
+compare refinement disabled, refinement with the input long
+side capped at 1920 pixels, and native-resolution refinement.
+All predictions are resized to the annotation dimensions
+for scoring. The coarse prediction in Table 4 comes from
+the full-model checkpoint, not the independently trained
+backbone-only configuration in Table 3.
+Table 4. Coarse and refined outputs on HHM2K and VM240K.
+Set
+Output
+MAD ↓MSE ↓Grad ↓Conn ↓dtSSD ↓
+HHM2K
+Coarse
+3.47
+0.88
+28.15
+42.09
+—
+Refined (1920)
+3.19
+0.79
+22.44
+39.25
+—
+Refined (native)
+2.89
+0.71
+17.41
+32.64
+—
+VM240K Coarse
+4.18
+0.21
+3.07
+1.63
+1.11
+Refined
+4.08
+0.21
+2.88
+1.52
+1.11
+Table 4 shows that both refinement settings reduce all
+four errors on HHM2K. Native resolution further reduces
+MAD by 9.32% and Grad by 22.41% relative to the 1920-
+pixel limit, showing that preserving native image details
+improves refinement. The main HHM2K comparison retains
+the common 1920-pixel input limit. On VM240K videos,
+refinement also reduces MAD, Grad, and Conn, showing
+that the branch improves alpha prediction in video frames.
+5.5. Data Effectiveness
+Gains for the full model.
+With the SnapMat archi-
+tecture and number of training updates fixed, we vary
+data composition and sampling proportions to compare
+existing data, the addition of REALM images, and the
+further addition of REALM videos (Table 5).
+Table 5. Data composition ablation for SnapMat with a fixed update
+budget. I and V denote REALM-Image10K and REALM-Video1K.
+Training data
+MAD↓
+MSE↓
+Grad↓
+Conn↓
+dtSSD↓
+YouTubeMatte (1920 × 1080)
+Existing
+1.47
+0.47
+3.76
+2.64
+1.23
+Existing + I
+1.39
+0.39
+3.80
+2.49
+1.24
+Existing + I + V
+1.27
+0.28
+3.58
+2.22
+1.22
+HHM2K (native resolution)
+Existing
+3.08
+0.79
+19.33
+35.35
+–
+Existing + I
+2.90
+0.72
+17.74
+32.72
+–
+Existing + I + V
+2.89
+0.71
+17.41
+32.64
+–
+On YouTubeMatte, adding only images reduces MAD,
+MSE, and Conn but slightly increases Grad and dtSSD. Fur-
+ther adding videos improves all five metrics over both preced-
+ing configurations. Relative to existing data alone, the full
+configuration reduces MAD, MSE, and dtSSD by 13.50%,
+39.55%, and 1.24%, respectively. On HHM2K, generated
+images provide most of the gains, while videos offer smaller
+additional improvements, indicating different roles for the
+two types of supervision across tasks.
+Four-frame video construction. To control source-frame
+counts, we compare 40 VM240K videos with 100 frames
+each against 1,000 four-frame REALM clips, giving 4,000
+source frames in each group. Both groups start from the same
+SAM2.1 Hiera-L pretrained weights and train for 18,000
+updates under matched settings using only the backbone.
+VM240K videos are divided into non-overlapping four-
+frame clips. Both groups sample two frames from each clip
+and provide a target mask only for the first sampled frame.
+Table 6. Video-data comparison on YouTubeMatte using the SAM2
+backbone, with 4,000 source frames per group.
+Training data
+MAD↓
+MSE↓
+Grad↓
+Conn↓
+dtSSD↓
+YouTubeMatte (512 × 288)
+VM240K
+5.41
+0.61
+0.57
+0.34
+1.25
+REALM-Video1K
+2.39
+0.41
+0.39
+0.26
+1.19
+YouTubeMatte (1920 × 1080)
+VM240K
+4.82
+0.51
+5.85
+3.77
+1.41
+REALM-Video1K
+1.70
+0.32
+4.44
+2.79
+1.33
+As shown in Table 6, with matched source-frame counts
+and update budgets, REALM-Video1K outperforms the
+VM240K control on all metrics at both YouTubeMatte reso-
+lutions, reducing dtSSD by 4.77% and 5.75%, respectively.
+This supports the effectiveness of generated four-frame clips
+under the current training protocol.
+6. Conclusion
+This work demonstrates the effectiveness of separating
+temporal propagation from native-resolution detail recovery.
+SnapMat retains target and temporal context on the
+backbone grid and uses two-dimensional sparse refinement
+to correct alpha in selected regions, balancing matting
+accuracy, inference speed, and GPU memory usage across
+multiple evaluation settings. Controlled experiments on
+REALM further show that generated images and four-frame
+clips constructed through our pipeline provide effective
+supplementary supervision.
+These samples cover fine
+structures, semitransparent materials, and scenes in which
+people and designated associated objects jointly form the
+foreground.
+Sparse refinement enables efficient use of
+native image details, while generated images and short clips
+provide supplementary supervision for learning these details.
+Together, they support high-resolution video matting.
+8
+
+
+Appendix
+This appendix describes the implementation and train-
+ing of SnapMat (Sec. A), evaluation protocols and qualita-
+tive results (Sec. B), REALM data construction and review
+(Sec. C), and inference efficiency (Sec. D).
+A. Implementation details
+A.1. Network architecture
+DICE encodes context across the frame, while SHARP reads
+it at selected sites (Table A1). The gate combines pixels
+with intermediate coarse alpha values and the contour of the
+thresholded foreground. This includes sharp boundaries even
+where the coarse matte changes directly from foreground
+to background. SHARP also uses features from a narrow
+margin around the gate, but only predictions inside the gate
+modify the matte. Algorithm A1 gives the inference steps
+for each frame.
+Table A1. Refinement architecture. Only DICE uses a capped
+reference grid. It uses the padded input dimensions unless the long
+side exceeds 1920 pixels or the area exceeds 1920 × 1088 pixels
+(1080p padded to a multiple of 16). For a 3840× 2160 input, DICE
+uses a 1920 × 1088 grid and outputs a 480 × 272 context feature
+map at 1/4 scale. SHARP retains the full 3840 × 2160 refinement
+grid and operates only on Ω. F4, F8, and FM have 48, 96, and
+256 channels. “cond.” denotes conditioning on coarse alpha and
+the gate. Feature blocks use GroupNorm and GELU; the head is
+zero-initialized. See Algorithm A1.
+Layer
+Scale
+Operation
+Channels
+DICE: dense context encoding
+Encoder 1
+1/4
+RGB + coarse α
+4→64
+Encoder 2
+1/8
+Fuse F4; downsample
+112→192
+Bottleneck 1/16 Fuse F8; downsample; fuse FM 288→384; 640→384
+Decoder 1
+1/8
+Up + skip + cond.
+384→192
+Decoder 2
+1/4
+Up + skip + cond.
+192→96
+SHARP: sparse residual prediction
+Context
+1
+Sample + project
+96→32
+Local
+1
+Project RGB, α, G
+5→32
+Fusion
+1
+Concatenate
+32 + 32→64
+Block
+1
+Two 3 × 3 SubMConv
+64→64
+Head
+1
+3 × 3 SubMConv
+64→1
+A.2. Training configuration
+Training stages. We initialize SAM2.1 Hiera-L from pub-
+lic weights [23] and follow the three stages in Sec. 3.4 of
+the main paper. We stop gradients at the memory features.
+All stages use AdamW on eight 24 GB RTX 4090 GPUs
+with a global batch of eight frame pairs. Table A2 lists the
+hyperparameters for each stage.
+Algorithm A1. SnapMat video inference. αb: coarse output; F:
+image/memory features; Dr: dilation; ∂: contour. Prepare aligns
+RGB and coarse alpha on a canvas padded to multiples of 16,
+the reference grid for DICE. At active sites, Sample reads the
+corresponding DICE features; SHARP combines them with native
+RGB to predict residuals. Scatter fills other sites with zeros; Resize
+restores the output size. SAM2Step uses 1024 × 1024 inputs. Only
+the coarse path updates memory.
+Input: Frames I1:T , mask P, refinement flag e
+Output: Alpha mattes A1:T
+1: M ←∅
+2: for t = 1, . . . , T do
+3:
+Pt ←P if t = 1, else ∅
+4:
+(Z, F, αb, M) ←SAM2Step(It, Pt, M)
+5:
+if e = false then
+6:
+At ←αb; continue
+7:
+end if
+8:
+(X, αc) ←Prepare(It, σ(Z))
+9:
+U ←1[ 0.05 < αc < 0.95 ]
+10:
+G ←D4(U ∪∂1[ αc ≥0.5 ])
+11:
+Ω←supp(D2(G))
+12:
+D ←DICE(X, αc, F, G)
+13:
+C ←Sample(D, Ω)
+14:
+L ←Gather([X, αc, G], Ω)
+15:
+δΩ←SHARP(C, L)
+16:
+δ ←Scatter(δΩ, Ω)
+17:
+αr ←clip(αc + G ⊙δ, 0, 1)
+18:
+d ←Unpad(αr −αc)
+19:
+At ←clip(αb + Resize(d), 0, 1)
+20: end for
+21: return A1:T
+Table A2. Training hyperparameters. LR: initial/peak value; –: not
+optimized. In joint training, SAM2 rates apply to the trunk and
+neck/mask decoder.
+Setting
+Adapt.
+Refine
+Joint
+Updates
+32,400
+30,000
+10,000
+LR: encoder
+3 × 10−5
+–
+2 × 10−7
+LR: other SAM2
+5 × 10−5
+–
+10−6
+LR: refiner
+–
+5 × 10−4
+2 × 10−5
+Weight decay
+0.1
+10−4
+10−4
+Grad. clip: SAM2
+0.1
+–
+0.1
+Grad. clip: refiner
+–
+4.5
+4.5
+Warm-up steps
+0
+500
+300
+Training data. For backbone adaptation, the video sources
+are VideoMatte240K [17], CRGNN [30], and VM108 [42].
+The image sources are RefMatte [14], AM-2K [13], AIM-
+500 [12], Adobe Image Matting [33], PhotoMatte85 [17],
+Transparent-460 [2], RealWorldPortrait-636 [38], PPM-
+100 [9], Human2K [20], P3M-10K [11], and the portrait
+subset of Distinctions-646 [22]. For refinement training and
+joint optimization, we use images from RealWorldPortrait-
+636 [38], Human2K [20], P3M-10K [11], the portrait subset
+of Distinctions-646 [22], AM-2K [13], and our REALM-
+Image10K (Sec. C), and videos from VideoMatte240K [17],
+CRGNN [30], and our REALM-Video1K (Sec. C).
+9
+
+
+Sampling and training inputs. Each training pair consists
+of two frames from one video or two copies of a still image
+and its alpha matte. We sample 14,400 pairs per epoch for
+backbone adaptation and 16,000 in each subsequent stage.
+For online compositing, we use BG20K [13] backgrounds
+except for VM108 [42], which supplies its own. REALM
+images retain their stored composites.
+Both frames undergo the same flip, scaling, crop, and
+color perturbation. Backbone adaptation also uses affine and
+grayscale transforms. For refinement and joint training, we
+crop to 1024×1024, 864×1152, 832×1248, or 720×1280
+and also use the three rectangular crops with width and
+height interchanged. Training uses BF16 except for sparse
+convolutions and refinement losses, which use FP32.
+Losses and supervision regions. In Eqs. (5) and (6) of the
+main paper, the ground-truth matte defines the transition
+region for backbone adaptation (0.05 < α∗< 0.95). If the
+region or its complement is empty, its contribution is zero.
+In the two later stages, we compute structural errors on valid
+image content and average them over the supervision region,
+or over the entire valid image if that region is empty. Padding
+is excluded throughout.
+The Laplacian term sums absolute errors at five levels
+with weights of 1, 2, 4, 8, and 16, from fine to coarse. Back-
+bone adaptation uses a 5 × 5 Gaussian smoothing kernel
+(σ = 1). The two later stages use the outer product of
+[1, 4, 6, 4, 1]/16 with itself. The gradient term sums the
+horizontal and vertical mean absolute differences in unnor-
+malized 3 × 3 Sobel responses.
+Training cost. Backbone adaptation takes about 6 h, refine-
+ment 3 h 4 min, and joint optimization 1 h 59 min: 11 h 3 min
+in total (88.4 GPU-hours).
+B. Evaluation protocols and results
+B.1. Evaluation data and scoring protocol
+We prompt each video only on the first frame and each still
+image independently. For YouTubeMatte [34] and Video-
+Matte240K [17], we use the supplied RGB videos, alpha
+mattes, and official first-frame masks. At both 512 × 288
+and 1920 × 1080, we evaluate the same 64 YouTubeMatte
+sequences and 50 VideoMatte240K sequences, taking 100
+consecutive frames from each.
+VM4K. We composite each of five VideoMatte240K [17]
+test foregrounds with five fixed BG20K [13] backgrounds to
+obtain 25 videos of 100 frames each. Each background is
+resized with its aspect ratio preserved, then center-cropped
+to match the foreground. We threshold the first ground-truth
+matte at α > 0.5 and apply morphological closing with a
+15 × 15 elliptical kernel to obtain the target mask. MatAny-
+one 2 [35] runs at 2560 × 1440; we restore its prediction to
+4K for scoring.
+HHM2K. We evaluate all 2,000 test images [27] indepen-
+dently. We threshold the ground-truth matte at α > 0, reduce
+each mask dimension to one quarter of its original size, and
+restore the mask with nearest-neighbor interpolation. A mor-
+phological closing with a 15 × 15 elliptical kernel gives the
+target mask. Table B1 lists the input settings for each method.
+Table B1. Inputs for quantitative evaluation. At native resolution,
+the largest HHM2K images exceed GPU memory for MatAnyone 2
+and MaGGIe + SAM2. We therefore cap the long side at 1920
+pixels for all variable-size inputs on HHM2K and score all methods
+at the original annotation size. SnapMat uses its coarse output at
+512 × 288. MatAnyone 2 runs 10 extra iterations on the first frame.
+MaGGIe uses SAM2-propagated masks in three-frame windows.
+Method
+Video input
+HHM2K input
+SnapMat
+Native RGB
+Long side ≤1920
+SAM2Matting [25]
+Official protocol
+10082
+MatAnyone 2
+Official protocol
+Long side ≤1920
+MaGGIe [8] + SAM2
+Official protocol
+Long side ≤1920
+Scoring. We clip alpha to [0, 1] and score the full annotation
+grid (Sec. 5.2 of the main paper; Conn [24]). We average
+within videos, then weight videos equally; HHM2K images
+also carry equal weight. The first frame counts for spatial
+metrics and contributes zero to dtSSD without reducing the
+frame count. Figure B1 averages the share of coarse error
+inside gate Gi over images with nonzero error:
+Ci =
+P
+p∈Gi ei,p
+P
+p ei,p
+,
+ei,p = |αc
+i,p −α∗
+i,p|.
+B.2. Gate coverage and refinement gains
+We compare the coarse and refined mattes from the same
+forward pass. After unpadding and alignment to the annota-
+tion, we compute gate area and within-gate MAD per image,
+0
+25
+50
+75
+100
+Mean per-image proportion (%)
+Gate area
+L1 error
+coverage
+5.00%
+91.26%
+0
+1
+2
+3
+4
+Full-image MAD (lower is better)
+Coarse
+Refined
+3.47
+2.89
+(a) Gate area and coarse-error coverage
+(b) Full-image refinement gain
+16.81% lower MAD
+Figure B1. Gate statistics on HHM2K at native resolution. (a) On
+average, the gate covers 5.00% of pixels but contains 91.26% of
+coarse L1 error per image. Only gate pixels can change; SHARP
+also uses their neighbors. (b) Full-image MAD before and after
+refinement; the reduction uses unrounded values.
+10
+
+
+Input RGB
+Coarse alpha
+Gate overlay
+Signed correction
+Refined alpha
+Matched detail crops (3.2×)
+Alpha decreases
+Alpha increases
+≤−0.25
+0
+≥+0.25
+Figure B2. From coarse prediction to sparse refinement. From left to right: input RGB, coarse alpha, gate overlay, signed output correction,
+and refined alpha. Yellow marks the gate. Red and blue indicate increases and decreases in alpha, respectively. The lower row enlarges the
+same purple-boxed region by 3.2× across all five panels. The signed correction, ∆α = αrefined −αcoarse, is the change in output alpha
+after refinement.
+then average. On HHM2K [27], the gate covers 5.00% of
+pixels but contains 91.26% of coarse L1 error on average.
+This fraction measures where the error lies, not how much
+refinement removes. Figure B2 shows where refinement
+increases or decreases alpha within one such gate.
+B.3. High-resolution detail comparisons
+Figure B3 compares eyelashes and flyaway hair on two
+HHM2K [27] images, with crop coordinates, magnification,
+and grayscale range held fixed across methods.
+B.4. Input resolution and refinement details
+Figure B4 compares coarse and refined mattes at five input
+scales, mapping each crop to the same original-image region.
+B.5. Video sequence visualizations
+Figures B5 and B6 show sampled predictions on YouTube-
+Matte [34] and on generated videos, respectively.
+C. REALM data construction
+C.1. Rationale and generation settings
+Table C1 lists the settings for individual images and four-
+frame clips.
+Table C1. Generation settings for images and videos.
+Setting
+REALM-Image10K
+REALM-Video1K
+Samples
+10,054 images
+1,007 clips (4,028 frames)
+Generator
+GPT Image 2.5
+GPT Image 2.5 or Qwen-Image-2.1
+Reference
+One photograph
+4 same-shot frames, ∼0.2 s apart
+Output size
+Mostly 1536 × 1024
+1536 px long edge; native ratio
+Stored layers F, B, A, composite RGB
+Same layers
+Layer generation. We generate a transparent foreground
+and an opaque background of the same size. For GPT Im-
+age 2.5, we request a transparent PNG and read its A channel.
+For Qwen-Image-2.1, QwenImage21Pipeline outputs
+RGBA through a four-channel VAE decoder (BF16, 40 steps,
+guidance 1.0).
+We log sample sources, settings, and revisions. We use
+the official Pexels API for non-commercial academic re-
+search. Generation and vision-model review send material
+to third-party services.
+11
+
+
+The foreground prompt distinguishes shadow from trans-
+parency: skin and opaque fabric remain opaque in shadow.
+Gaps between hair strands reveal the background.
+Mixed edge pixels may have fractional alpha. A clear um-
+brella canopy can transmit the replacement background,
+whereas its ribs and handle remain opaque.
+Input
+SnapMat (Ours)
+SAM2Matting
+MatAnyone2
+MaGGIe
+Input
+SnapMat (Ours)
+SAM2Matting
+MatAnyone2
+MaGGIe
+Figure B3. Eyelashes (top) and flyaway hair (bottom) on HHM2K. Red boxes mark the RGB regions enlarged at right. Each grid shows
+alpha crops from SnapMat and SAM2Matting above those from MatAnyone 2 and MaGGIe + SAM2 (labeled MaGGIe).
+12
+
+
+Input
+288 × 360
+1024×1280
+1080×1350
+1440×1800
+2160× 2700
+Coarse
+Refined
+Input
+432 ×288
+1536×1024
+1620×1080
+2160×1440
+3240× 2160
+Coarse
+Refined
+Input
+288 ×384
+1024×1365
+1080×1440
+1440×1920
+2160×2880
+Coarse
+Refined
+Input
+288 ×432
+1024×1536
+1080×1620
+1440×2160
+2160×3240
+Coarse
+Refined
+Figure B4. Coarse and refined details at different input resolutions. Top to bottom: eyelashes, hair tips, flyaway hair, and racket strings. Each
+example has an RGB locator image on the left, with a red-boxed region. Five columns on the right show increasing input scales, labeled by
+actual width × height in pixels. Upper and lower rows show coarse and SnapMat-refined alpha, respectively. Regions, display sizes, and
+grayscale ranges are matched.
+13
+
+
+matanyone2
+Frame
+(YouTubeMatte)
+MaGGIe
+MatAnyone2
+SAM2Matting
+SnapMat
+(Ours)
+Frame
+(YouTubeMatte)
+MaGGIe
+MatAnyone2
+SAM2Matting
+SnapMat
+(Ours)
+Figure B5. Sampled-frame comparisons on YouTubeMatte. The dashed line separates two video examples; each group’s four columns
+correspond to four sampled time points. Rows show RGB and alpha from MaGGIe + SAM2, MatAnyone 2, SAM2Matting, and SnapMat.
+The upper example shows thin structures near the head; green boxes in the lower example mark local details near an occlusion.
+14
+
+
+Frame
+(REALM)
+SnapMat
+(Ours)
+Frame
+(REALM)
+SnapMat
+(Ours)
+Figure B6. SnapMat predictions on generated 100-frame videos: outdoor stretching (top) and indoor dancing (bottom). Each group shows
+four sampled time points from left to right, with input RGB above and the corresponding predicted alpha below. We use these videos only to
+illustrate inference, not for training.
+Example prompt. Figure C1 shows the prompts and lay-
+ers for yoga clip v4535143-7beedeb389-s0000. We
+sample frames at 0.08, 0.28, 0.48, and 0.68 seconds from the
+same shot. The yoga mat stays in the background despite
+touching the subject’s feet.
+The foreground request preserves the pose, crop, and scale in
+each frame; the background request reconstructs only what
+the subject occludes and preserves viewpoint and lighting.
+Each frame yields a 1536 × 864 transparent foreground and
+a matching opaque background.
+(b) Prompt excerpts 
+Foreground targets
+woman
+rose leggings
+sleeveless blush top
+Background entities
+yoga mat
+wall and sockets
+wooden floor
+Foreground prompt (excerpts)
+“Create exactly one real transparent RGBA 
+foreground PNG”
+KEEP ONLY:
+Follow Image 1 exactly in pose, visible content, crop, 
+position, scale, perspective and appearance. Alpha 
+represents opacity only.
+- woman
+- rose leggings
+- sleeveless blush top
+Background prompt (excerpt)
+REMOVE COMPLETELY:
+PRESERVE THE ORIGINAL SCENE:
+Plain pale-grey wall, light wood floor, maroon mat 
+with wall sockets at left.
+Return one complete opaque RGB image on canvas 
+1536 x 864.
+- woman
+- rose leggings
+- sleeveless blush top
+Foreground 
+Alpha matte
+Background
+keep
+Current frame
+preserve
+remove
+(c) Generated layers
+(a) Target definition
+Figure C1. The prompts keep the person and her clothing in the foreground and the yoga mat in the background.
+15
+
+
+Target definition. For each image, the target list names
+the person and any worn, hand-held, or attached items to
+retain. The ground and supporting furniture belong to the
+background by default. To remove exactly those targets, the
+background generator takes both the reference photo and the
+generated foreground. In video clips, the scene description
+and target list stay fixed across frames. We generate each
+frame independently: if a listed item is partly occluded, only
+its visible portion belongs in the foreground.
+C.2. Multi-view and prediction-assisted review
+Layer checks. Figure C2 shows details that require manual
+inspection. We check dimensions and RGBA format, reject
+degenerate mattes, and verify that the A channel matches
+the standalone alpha and that recompositing reproduces the
+stored RGB. We compare the layers with the reference and
+target list to find missing or misplaced objects. Black and
+white backdrops reveal edge contamination; alpha reveals
+filled holes or lost translucency. The background alone ex-
+poses duplicates hidden by the foreground. We log the loca-
+tion, layer, severity, and proposed fix for each issue. Major
+defects require correction; we note but retain slight, natural-
+looking soft edges.
+Prediction-assisted review.
+SnapMat (trained without
+REALM) and MatAnyone 2 predict alpha from the same
+composite and mask (candidate alpha > 0.05). At the origi-
+nal image size, we compare both predictions with the candi-
+date matte. We review images in descending order of Snap-
+a
+Plant
+accessories
+Composite RGB
+Alpha
+RGB detail
+Alpha detail
+b
+Fine mesh
+c
+Openwork
+fabric
+d
+Transparency
+Figure C2. Review examples for associated objects, fine structures, and translucent materials: a held plant, racket mesh, an openwork
+parasol, and a transparent umbrella. Orange boxes mark the enlarged regions. Comparing the RGB and alpha crops reveals whether held
+objects are intact, holes remain open, and transparent materials have plausible opacity.
+16
+
+
+Foreground
+Alpha
+Foreground
+Alpha
+Before (problematic)
+After (corrected)
+Background Leakage
+Foreground
+Zoomed detail
+Foreground
+Zoomed detail
+Before (problematic)
+After (corrected)
+Foreground Extraction Error
+Before (problematic)
+After (corrected)
+Alpha Artifacts
+Alpha(red=residual)
+Zoomed 
+detail
+Alpha(red=residual)
+Zoomed 
+detail
+Before (problematic)
+After (corrected)
+Incorrectly Filled Foreground Gaps
+Foreground
+Zoomed 
+detail
+Foreground
+Zoomed 
+detail
+(c)
+(d )
+(b )
+(a)
+Figure C3. Generated layers before and after correction. The examples show removal of background content from the foreground, recovery
+of a missing associated object, cleanup of low-alpha remnants, and restoration of a transparent gap that had been filled in.
+(a) Image samples
+(b) 4-frame clips
+Figure C4. Examples from REALM. (a) Each image is shown with its foreground composited onto green and its alpha matte. (b) Each clip
+shows four sampled RGB frames with their corresponding alpha mattes directly below.
+17
+
+
+Table C2. Scale and organization of matting datasets. HHM50K was released as a training set, but we did not use it to train SnapMat
+because it did not meet our data-quality requirements. For REALM images, one reference unit is counted per sample. F, B, α, and I denote
+foreground color, background, alpha, and composite RGB.
+Dataset
+Use
+Sources
+Samples
+Construction
+Available data
+HHM50K [27]
+Training
+50,000 images
+50,000 images
+Ultra-high-resolution portraits
+RGB, α
+HHM2K [27]
+Evaluation
+2,000 images
+2,000 images
+Ultra-high-resolution portraits
+RGB, α
+VideoMatte240K [17] Training, evaluation
+484 videos
+240,709 frames
+Green-screen compositing
+F, α
+REALM-Image10K
+Training
+10,054 reference units
+10,054 images
+Photo-guided layer generation
+F, B, α, I
+REALM-Video1K
+Training
+360 videos
+1,007 clips (4,028 frames)
+Layers from same-shot frames
+F, B, α, I
+Table C3. Content coverage in REALM images and video clips. Categories may overlap. Shares use all images or all four-frame clips as the
+denominator, with each clip counted once per category. The last row reports the recorded combined label.
+Dimension
+Category
+Images (N = 10,054)
+Video clips (N = 1,007)
+Count
+Share
+Count
+Share
+Target composition
+Multiple people
+240
+2.39%
+59
+5.86%
+Hand-held objects
+2,789
+27.74%
+422
+41.91%
+Interaction and occlusion
+Person–object interaction
+2,877
+28.62%
+450
+44.69%
+Occlusion by objects
+3,084
+30.67%
+91
+9.04%
+Accessories
+Worn accessories
+6,344
+63.10%
+403
+40.02%
+Thin linear accessories
+2,750
+27.35%
+247
+24.53%
+Materials and structures
+Fine cords
+712
+7.08%
+24
+2.38%
+Openwork fabrics
+504
+5.01%
+32
+3.18%
+Translucent materials
+989
+9.84%
+29
+2.88%
+Combined conditions
+Interaction + accessories
+2,843
+28.28%
+444
+44.09%
+Mat’s mean absolute difference (MAD), using the difference
+map to locate discrepancies and the second prediction for
+comparison. Reviewers inspect the layers before revising a
+label, focusing on translucent materials, umbrellas, people
+using equipment, and unresolved cases.
+For video, we initialize SnapMat with the thresholded
+first-frame matte and predict all four frames. We rank clips
+by decreasing mean frame MAD, then inspect individual
+frames and slow playback for changes in the target, its struc-
+ture, scale, or opacity.
+C.3. Correction, reinspection, and review statistics
+We correct the affected layer and match the background to
+any regenerated image foreground. For video, we correct
+only the affected frames and layers, then reinspect the entire
+clip.
+Model predictions are candidates for manual correction,
+never automatic replacements. The standalone alpha must
+match the final RGBA foreground’s A channel pixel for
+pixel, and the same layers must reproduce the composite
+as I = αF + (1 −α)B. Revising alpha therefore requires
+updating both the A channel and the standalone matte and
+recompositing the image.
+After initial review, we allow one regeneration per image
+and restrict video fixes to selected frames and layers. We
+discard versions that still have major defects.
+We remove low-alpha remnants far from the subject, us-
+ing their location and connection to its structure to preserve
+faint hair, fine lines, and translucent materials. Each edit
+retains its previous layer version and review record. We
+recheck the modified layers, standalone alpha, and compos-
+ite (Figure C3).
+Of the 10,054 REALM images, 8,598 (85.52%) passed
+initial review; 1,456 (14.48%) have a regeneration record.
+All four frames of all 1,007 accepted clips were reviewed
+manually (100% coverage). For the 14,082 accepted RGB–
+alpha pairs, API expenditure averaged RMB 0.099 per pair,
+excluding local computing and labor.
+C.4. Dataset scale and content coverage
+Table C2 distinguishes source units from released samples
+and lists the available layers. Table C3 summarizes the
+content recorded in scene descriptions and supplementary
+visual records. Person–object interactions occur in 44.69%
+of clips and 28.62% of images. Figure C4 shows examples
+from both sets.
+D. Inference efficiency evaluation
+D.1. Single-video benchmark
+On both the RTX 4090 and RTX 5090, we benchmark all
+methods on the same 100-frame video and first-frame mask
+at 1024 × 1024, 1080p, 1440p, and 4K. We time inference,
+memory updates, and output resizing, from GPU-ready in-
+puts to the requested alpha matte. Model loading, decoding,
+input preparation, and file writing are excluded.
+18
+
+
+Table D1 lists the settings. SnapMat uses its coarse path
+at 1024 × 1024 and its full model at higher resolutions, with
+FP32 sparse convolutions. Each of three runs starts with a
+Table D1. Execution settings for speed evaluation.
+Method
+Processing scale
+Precision
+SnapMat
+Native-resolution refinement
+FP32 / BF16
+SAM2Matting
+Fixed 10082
+BF16
+MatAnyone 2
+No size limit
+FP16
+MaGGIe + SAM2
+Native size
+FP32 / BF16
+fresh video state and the first-frame mask. For every method,
+we measure FPS over frames 33–96 (64 frames) and report
+the arithmetic mean for runs two and three.
+D.2. Multi-video benchmark
+We run the full model three times on each of 50 YouTube-
+Matte [34] videos (100 frames each), upsampled from 1080p
+to 3840 × 2160, on the RTX 4090. Pooling the 6,400 steady-
+state frames from runs two and three (50 × 2 × 64) and
+dividing by their total processing time gives 16.73 FPS, com-
+pared with 16.57 FPS for the single video.
+Table D2 also reports all three runs. The last row includes
+all 100 frames per video: 10,000 for runs two and three and
+15,000 for all three.
+Table D2. SnapMat throughput and latency on 50 YouTubeMatte
+videos, measured on an RTX 4090. We upsample the 1080p videos
+to 3840 × 2160 before inference.
+Metric
+Runs 2–3
+All three runs
+Steady-state FPS↑
+16.73
+15.39
+Mean latency (ms)↓
+59.76
+64.97
+P50 latency (ms)↓
+59.41
+59.80
+P95 latency (ms)↓
+61.30
+76.64
+Peak allocated memory (GB)↓
+2.31
+2.31
+Peak reserved memory (GB)↓
+3.28
+3.28
+Pooled FPS (all 100 frames)↑
+16.55
+15.28
+D.3. Active-point fraction and refinement cost
+On the RTX 4090, we profile the sparse branch and resid-
+ual head without SAM2 or video memory. For each active
+fraction (10% to 100%), we sample sites at random, average
+latency over 15 forward passes, and record peak allocated
+memory in decimal GB.
+From 10% to 100% activity, peak memory increases from
+0.337 to 2.516 GB at 1080p and from 1.228 to 9.892 GB at
+4K (Figure D1). The corresponding latencies rise from 3.01
+to 32.23 ms and from 10.75 to 150.57 ms (Figure D2).
+10
+20
+30
+40
+50
+60
+70
+80
+90
+100
+Active sparse points (%)
+0
+2
+4
+6
+8
+10
+Peak memory (GB)
+2.516
+9.892
+1920 × 1080
+3840 × 2160
+Figure D1. Peak allocated memory of the sparse refinement branch
+as a function of the active-point fraction at 1080p and 4K.
+10
+20
+30
+40
+50
+60
+70
+80
+90
+100
+Active sparse points (%)
+0
+40
+80
+120
+160
+Forward latency (ms)
+32.23
+150.57
+1920 × 1080
+3840 × 2160
+Figure D2. Latency of the sparse refinement branch at 1080p and
+4K. Each point is the mean of 15 forward passes at the indicated
+active fraction, with sites selected at random.
+D.4. Module-level timing
+CUDA events on steady-state RTX 4090 frames (Table D3)
+show nearly constant DICE latency on its capped grid. At 4K,
+the image encoder takes longest; SHARP takes 5.97 ms on
+model-selected sites or 150.57 ms at full activity (Figure D2).
+With profiling overhead, 77.64 ms/frame implies 12.88 FPS
+versus 16.57 FPS without instrumentation.
+Table D3. Module-level diagnostic timing of SnapMat (ms/frame).
+Intervals overlap: full refinement includes DICE and SHARP, and
+SHARP includes the residual head.
+Module / interval
+1080p
+1440p
+4K
+Image encoder
+30.05
+28.88
+29.68
+Memory attention
+6.97
+6.95
+7.03
+Mask decoder
+5.98
+6.08
+6.20
+Memory encoder
+2.81
+2.75
+2.75
+Prompt encoder
+0.28
+0.13
+0.30
+Full refinement
+21.60
+21.36
+24.11
+DICE
+12.82
+12.13
+12.47
+SHARP (incl. residual head)
+5.26
+5.10
+5.97
+Residual head
+0.61
+0.67
+0.61
+Full-frame diagnostic interval
+—
+—
+77.64
+19
+
+
+LLM Usage Statement
+We used GPT Image 2.5 and Qwen Image 2.1 to generate
+foreground RGBA layers and backgrounds for REALM, and
+gpt6astra and deepseek4.1flash1017 to assist sample qual-
+ity checks (Section 4). OpenAI Codex supported research
+discussions, code implementation and debugging, transla-
+tion, language editing, proofreading, and LaTeX typesetting.
+Generated samples were screened and corrected using the
+procedures described in the paper. All reported experimental
+results were obtained from actual training and evaluation.
+The authors reviewed the AI-assisted content used in this
+work and take full responsibility for the scientific claims,
+experimental results, and references.
+References
+[1] Ryan D. Burgert, Brian L. Price, Jason Kuen, Yijun Li,
+and Michael S. Ryoo. MAGICK: A Large-scale Captioned
+Dataset from Matting Generated Images using Chroma Key-
+ing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 22595–
+22604, 2024. 3
+[2] Huanqia Cai, Fanglei Xue, Lele Xu, and Lili Guo. Trans-
+Matting: Enhancing Transparent Objects Matting with Trans-
+formers. In Computer Vision – ECCV 2022, pages 253–269,
+Cham, 2022. Springer Nature Switzerland. 3, 9
+[3] Xinyi Chen, Hang Dong, Baowei Jiang, Shenkun Xu, Youqi
+Guan, Kanle Shi, Kun Gai, and Haichuan Song. αMatte4K
+& µMatting: Dataset and Model for Ultra-Micro Precision
+Alpha Video Matting. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 12491–12500, 2026. 2, 3
+[4] Haotian Dong, Wenjing Wang, Chen Li, Jing Lyu, and
+Di Lin.
+Video Generation with Stable Transparency via
+Shiftable RGB-A Distribution Learner. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 1885–1894, 2026. 3
+[5] Yongtao Ge, Kangyang Xie, Guangkai Xu, Li Ke, Mingyu
+Liu, Longtao Huang, Hui Xue, Hao Chen, and Chunhua
+Shen. Generative Video Matting. In Proceedings of the
+Special Interest Group on Computer Graphics and Interactive
+Techniques Conference Conference Papers, pages 65:1–65:10.
+ACM, 2025. 3
+[6] Benjamin Graham, Martin Engelcke, and Laurens van der
+Maaten.
+3D Semantic Segmentation With Submanifold
+Sparse Convolutional Networks. In Proceedings of the IEEE
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 9224–9232, 2018. 4
+[7] Yihan Hu, Yiheng Lin, Wei Wang, Yao Zhao, Yunchao Wei,
+and Humphrey Shi. Diffusion for Natural Image Matting. In
+Computer Vision – ECCV 2024, pages 181–199, Cham, 2025.
+Springer Nature Switzerland. 2
+[8] Chuong Huynh, Seoung Wug Oh, Abhinav Shrivastava, and
+Joon-Young Lee. MaGGIe: Masked Guided Gradual Human
+Instance Matting. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 3870–3879, 2024. 2, 3, 6, 10
+[9] Zhanghan Ke, Jiayu Sun, Kaican Li, Qiong Yan, and Ryn-
+son W.H. Lau. MODNet: Real-Time Trimap-Free Portrait
+Matting via Objective Decomposition. Proceedings of the
+AAAI Conference on Artificial Intelligence, 36(1):1140–1147,
+2022. 2, 9
+[10] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C. Berg, Wan-Yen Lo, Piotr Doll´ar, and
+Ross Girshick. Segment Anything. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 4015–4026, 2023. 2
+[11] Jizhizi Li, Sihan Ma, Jing Zhang, and Dacheng Tao. Privacy-
+Preserving Portrait Matting. In Proceedings of the 29th ACM
+International Conference on Multimedia, pages 3501–3509,
+New York, NY, USA, 2021. Association for Computing Ma-
+chinery. 3, 6, 9
+[12] Jizhizi Li, Jing Zhang, and Dacheng Tao. Deep Automatic
+Natural Image Matting. In Proceedings of the Thirtieth Inter-
+national Joint Conference on Artificial Intelligence, IJCAI-21,
+pages 800–806. International Joint Conferences on Artificial
+Intelligence Organization, 2021. Main Track. 9
+[13] Jizhizi Li, Jing Zhang, Stephen J. Maybank, and Dacheng
+Tao. Bridging Composite and Real: Towards End-to-End
+Deep Image Matting. International Journal of Computer
+Vision, 130(2):246–266, 2022. 3, 6, 9, 10
+[14] Jizhizi Li, Jing Zhang, and Dacheng Tao. Referring Image
+Matting. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+22448–22457, 2023. 9
+[15] Sangbeom Lim, Seoung Wug Oh, Jiahui Huang, Heeji Yoon,
+Seungryong Kim, and Joon-Young Lee. VideoMaMa: Mask-
+Guided Video Matting via Generative Prior. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 3845–3855, 2026. 2, 3
+[16] Sangbeom Lim, Seoung Wug Oh, Heeji Yoon, Seungryong
+Kim, and Joon-Young Lee. VideoMaMa++: Temporally Con-
+sistent Video Matting via Preserve-and-Refine Tokens. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+2026. 3
+[17] Shanchuan Lin, Andrey Ryabtsev, Soumyadip Sengupta,
+Brian L. Curless, Steven M. Seitz, and Ira Kemelmacher-
+Shlizerman. Real-Time High-Resolution Background Mat-
+ting. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 8762–
+8771, 2021. 2, 3, 6, 9, 10, 18
+[18] Shanchuan Lin, Linjie Yang, Imran Saleemi, and Soumyadip
+Sengupta. Robust High-Resolution Video Matting With Tem-
+poral Guidance. In Proceedings of the IEEE/CVF Winter Con-
+ference on Applications of Computer Vision (WACV), pages
+238–247, 2022. 2
+[19] Yiheng Lin, Yihan Hu, Chenyi Zhang, Ting Liu, Xiaochao Qu,
+Luoqi Liu, Yao Zhao, and Yunchao Wei. Memory Efficient
+Matting with Adaptive Token Routing. Proceedings of the
+AAAI Conference on Artificial Intelligence, 39(5):5298–5306,
+2025. 3
+20
+
+
+[20] Yuhao Liu, Jiake Xie, Xiao Shi, Yu Qiao, Yujie Huang, Yong
+Tang, and Xin Yang. Tripartite Information Mining and Inte-
+gration for Image Matting. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+7555–7564, 2021. 3, 6, 9
+[21] Zhiyuan Lu, Hao Lu, and Hua Huang. Scalable portrait matte
+creation with layer diffusion and connectivity priors. Pattern
+Recognition, 174:112972, 2026. 2, 3
+[22] Yu Qiao, Yuhao Liu, Xin Yang, Dongsheng Zhou, Mingliang
+Xu, Qiang Zhang, and Xiaopeng Wei. Attention-Guided
+Hierarchical Structure Aggregation for Image Matting. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 13676–13685,
+2020. 3, 9
+[23] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, Eric Mintun, Junting
+Pan, Kalyan Vasudev Alwala, Nicolas Carion, Chao-Yuan
+Wu, Ross Girshick, Piotr Dollar, and Christoph Feichtenhofer.
+SAM 2: Segment Anything in Images and Videos. In In-
+ternational Conference on Learning Representations, pages
+28085–28128, 2025. 1, 2, 9
+[24] Christoph Rhemann, Carsten Rother, Jue Wang, Margrit
+Gelautz, Pushmeet Kohli, and Pamela Rott.
+A perceptu-
+ally motivated online benchmark for image matting. In 2009
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion, pages 1826–1833. IEEE, 2009. 6, 10
+[25] Ruiqi Shen, Guangquan Jie, Chang Liu, and Henghui Ding.
+SAM2Matting: Generalized image and video matting. In
+Computer Vision – ECCV 2026, pages 295–313, Cham, 2026.
+Springer Nature Switzerland. 2, 6, 10
+[26] Yanan Sun, Chi-Keung Tang, and Yu-Wing Tai.
+Human
+Instance Matting via Mutual Guidance and Multi-Instance
+Refinement. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+2647–2656, 2022. 3
+[27] Yanan Sun, Chi-Keung Tang, and Yu-Wing Tai. Ultrahigh
+Resolution Image/Video Matting With Spatio-Temporal Spar-
+sity. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 14112–
+14121, 2023. 2, 3, 6, 10, 11, 18
+[28] Luozhou Wang, Yijun Li, Zhifei Chen, Jui-Hsien Wang,
+Zhifei Zhang, He Zhang, Zhe Lin, and Ying-Cong Chen. Tran-
+sPixeler: Advancing Text-to-Video Generation with Trans-
+parency. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+18229–18239, 2025. 3
+[29] Shuyun Wang, Shangchen Zhou, Peiqing Yang, Yuekun Dai,
+Xin Yu, and Chen Change Loy. MatAnyone-E: Sparse Mem-
+ory Propagation for Efficient High-Resolution Video Matting.
+arXiv preprint arXiv:2610.35724, 2026. 3
+[30] Tiantian Wang, Sifei Liu, Yapeng Tian, Kai Li, and Ming-
+Hsuan Yang. Video Matting via Consistency-Regularized
+Graph Neural Networks. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+4902–4911, 2021. 3, 6, 9
+[31] Zile Wang, Hao Yu, Jiabo Zhan, and Chun Yuan. AlphaVAE:
+Unified End-to-End RGBA Image Reconstruction and Gen-
+eration with Alpha-Aware Representation Learning. arXiv
+preprint arXiv:2507.09308, 2025. 3
+[32] Ruihao Xia, Yu Liang, Peng-Tao Jiang, Hao Zhang, Qianru
+Sun, Yang Tang, Bo Li, and Pan Zhou.
+Towards Nat-
+ural Image Matting in the Wild via Real-Scenario Prior.
+arXiv:2410.06593, 2024. 2, 3
+[33] Ning Xu, Brian Price, Scott Cohen, and Thomas Huang. Deep
+Image Matting. In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+2970–2979, 2017. 2, 3, 9
+[34] Peiqing Yang, Shangchen Zhou, Jixin Zhao, Qingyi Tao,
+and Chen Change Loy.
+MatAnyone:
+Stable Video
+Matting with Consistent Memory Propagation.
+In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 7299–7308,
+2025. 2, 3, 6, 10, 11, 19
+[35] Peiqing Yang, Shangchen Zhou, Kai Hao, and Qingyi Tao.
+MatAnyone 2: Scaling Video Matting via a Learned Quality
+Evaluator. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+37476–37485, 2026. 2, 3, 6, 10
+[36] Jingfeng Yao, Xinggang Wang, Shusheng Yang, and Baoyuan
+Wang. ViTMatte: Boosting image matting with pre-trained
+plain vision transformers. Information Fusion, 103:102091,
+2024. 2
+[37] Hao Yu, Jinglin Wang, Jiabo Zhan, Rui Chen, Zile Wang,
+Huaisong Zhang, Hongyu Li, Xinrui Chen, Yongxian Wei,
+and Chun Yuan. OmniAlpha: Aligning Transparency-Aware
+Generation via Multi-Task Unified Reinforcement Learning.
+arXiv preprint arXiv:2511.20211v2, 2026. 3
+[38] Qihang Yu, Jianming Zhang, He Zhang, Yilin Wang, Zhe
+Lin, Ning Xu, Yutong Bai, and Alan Yuille. Mask Guided
+Matting via Progressive Refinement Network. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 1154–1163, 2021. 2, 9
+[39] Chenyi Zhang, Yihan Hu, Henghui Ding, Humphrey Shi,
+Yao Zhao, and Yunchao Wei. Learning Trimaps via Clicks
+for Image Matting. IEEE Transactions on Multimedia, 27:
+8668–8678, 2025. 2
+[40] Chenyi Zhang, Yiheng Lin, Yunchao Wei, Hongsong Wang,
+Caifeng Shan, and Fang Zhao. Matting Anything 2: Towards
+Video Matting for Anything. In International Conference on
+Learning Representations, 2026. 2
+[41] Lvmin Zhang and Maneesh Agrawala. Transparent Image
+Layer Diffusion using Latent Transparency. ACM Transac-
+tions on Graphics, 43(4):100:1–100:15, 2024. 2, 3
+[42] Yunke Zhang, Chi Wang, Miaomiao Cui, Peiran Ren, Xuan-
+song Xie, Xian-Sheng Hua, Hujun Bao, Qixing Huang, and
+Weiwei Xu. Attention-guided Temporally Coherent Video Ob-
+ject Matting. In Proceedings of the 29th ACM International
+Conference on Multimedia, pages 5128–5137, 2021. 3, 9, 10
+21

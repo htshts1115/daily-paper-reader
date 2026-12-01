@@ -1,0 +1,1416 @@
+1
+MHFNet: Multi-Hypothesis Fusion Network for
+Dichotomous Image Segmentation
+Maxwell Meyer and Jack Spruyt
+Prama
+maxwell@backgrounderase.com
+jack@backgrounderase.com
+Abstract—Dichotomous image segmentation (DIS) requires accu-
+rate delineation of foreground objects with intricate boundaries and fine
+structures. Multi-hypothesis segmentation models produce alternative
+masks, but standard inference selects a single candidate using an
+image-level quality score, leaving the spatial information in the other
+candidates unused. We introduce the Multi-Hypothesis Fusion Network
+(MHFNet), a two-stage framework that refines the joint predictions
+of a frozen S3OD generator. Three masks generated at 2048 × 2048
+are resized to 1024 × 1024 and concatenated with the RGB image. A
+hierarchical Swin Transformer, cross-scale attention, and coarse-to-fine
+decoder learn a refined mask. A mean-hypothesis confidence constraint
+preserves high-confidence foreground and background assignments
+and restricts corrections to intermediate-confidence pixels. On the
+2,000-image DIS-TE benchmark, MHFNet improves weighted F-
+measure from 0.8915 to 0.9054 and reduces mean absolute error
+from 0.0277 to 0.0255 relative to predicted selection from the same
+retrained generator. Maximum F-measure, structure measure, and
+mean enhanced-alignment measure also improve on all four test
+subsets. A constraint audit shows that 6.3% of pixels are editable,
+while 0.84% of all pixels are incorrectly locked, exposing a limit
+of hard confidence constraints. These results show consistent gains
+from the complete refinement pipeline and motivate further study of
+multi-hypothesis conditioning.
+Index Terms—Dichotomous image segmentation, multi-hypothesis
+prediction, image segmentation, transformer, hypothesis fusion,
+uncertainty-guided refinement, high-resolution segmentation.
+I. INTRODUCTION
+Dichotomous image segmentation (DIS) aims to recover
+detailed foreground structures from natural images, including
+thin components, holes, and intricate object boundaries [1].
+Unlike coarse foreground localization, DIS emphasizes pixel-
+level delineation and structural completeness. Even a small
+segmentation error may remove a visually important part of
+an object.
+Recent DIS methods improve segmentation through multi-
+scale representations, structural supervision, and specialized re-
+construction. InSPyReNet [2], BiRefNet [3], MVANet [4], and
+PDFNet [5] exploit complementary feature representations to
+preserve detail. Generative approaches such as GenPercept [6]
+and DiffDIS [7] adapt diffusion representations for dense
+prediction and high-precision segmentation. These approaches
+principally target the quality of the generated segmentation.
+Multi-hypothesis prediction offers a complementary perspec-
+tive. Instead of generating only one interpretation, a predictor
+may produce several candidate outputs [8], [9]. S3OD [10]
+applies this approach to foreground segmentation through
+a multi-mask decoder and learned quality estimation. At
+inference, the candidate with the highest predicted quality
+is selected. This is a practical strategy, but a global quality
+score does not describe where individual hypotheses are correct
+or where they fail. Consequently, selection may discard useful
+local information from the remaining masks.
+We investigate whether a second-stage predictor can use the
+complete hypothesis set to improve upon candidate selection.
+We introduce MHFNet, which receives an RGB image and
+three soft masks from a frozen S3OD generator. By processing
+all candidates jointly, the network can produce an output
+that is not restricted to any one hypothesis. A hierarchical
+transformer encoder and coarse-to-fine decoder extract image
+and mask features, while a confidence constraint derived from
+the mean hypothesis probability restricts learned corrections to
+intermediate-confidence regions. This makes the reconstruction
+problem more structured, but also prevents the network from
+correcting confidently wrong assignments.
+Our contributions are:
+• A two-stage DIS framework that replaces single-candidate
+selection with learned refinement conditioned on the RGB
+image and all three hypotheses from a frozen generator.
+• A fusion architecture combining early image–hypothesis
+integration, hierarchical transformer encoding, cross-scale
+attention, and confidence-constrained reconstruction.
+• A matched-generator evaluation on DIS5K, complemented
+by fixed-hypothesis and pixel-wise averaging baselines,
+oracle diagnostics, a single- versus multi-hypothesis
+ablation, and a quantitative analysis of the limits imposed
+by hard confidence locking.
+On DIS-TE1–4, MHFNet consistently improves all five
+reported metrics relative to the learned selector from the same
+retrained generator. A single-hypothesis ablation, in which
+the refiner receives only the strongest hypothesis, suggests
+that most of MHFNet’s weighted F-measure gain over that
+hypothesis comes from learned refinement, while providing all
+three hypotheses adds a further aggregate gain that is largest
+on DIS-TE4, the most complex test subset.
+II. RELATED WORK
+A. High-Fidelity Dichotomous Segmentation
+Qin et al. [1] introduced DIS5K and IS-Net, establish-
+ing a benchmark for detailed foreground segmentation. In-
+SPyReNet [2] uses an inverse saliency pyramid to combine
+global context with high-resolution detail. BiRefNet [3] em-
+ploys bilateral reference mechanisms for localization and
+reconstruction; MVANet [4] aggregates distant and close-up
+arXiv:2611.38399v1  [cs.CV]  28 Nov 2026
+
+
+2
+views, and PDFNet [5] exploits pseudo-depth as a structural
+prior.
+Generative approaches adapt pretrained generative models
+to dense prediction. GenPercept [6] investigates the adaptation
+of diffusion models to general dense perception tasks, while
+DiffDIS [7] exploits diffusion representations for high-precision
+DIS. MHFNet jointly refines multiple mask hypotheses to
+improve segmentation accuracy.
+B. Multiple-Hypothesis Prediction
+Multiple choice learning encourages specialization across
+a set of predictors by assigning training examples to suitable
+hypotheses [8]. Deep multiple-hypothesis prediction extends
+this principle to neural networks [9]. S3OD [10] uses a multi-
+mask decoder and a learned quality estimator for salient object
+segmentation. Its learned selector returns one of the available
+candidates. In contrast, MHFNet treats all candidates as struc-
+tured spatial inputs to a second-stage predictor. The distinction
+is between selecting an existing mask and synthesizing a new
+mask from the image and candidate set.
+C. Confidence-Guided Refinement
+Image matting methods commonly use a trimap to distinguish
+known foreground, known background, and regions requiring
+estimation. Deep Image Matting [11] conditions reconstruction
+on the image and a trimap, while context-aware matting [12]
+exploits contextual information to recover fine details. In DIS,
+BEN [13] applies confidence-guided matting to refine uncertain
+regions of an initial segmentation prediction.
+MHFNet adopts a related confidence-constrained formulation
+for binary foreground segmentation. Its trimap is constructed
+from the mean probability of three hypotheses rather than from
+a single mask, and the refinement network receives all three
+candidates together with the RGB image. Thus, the focus is on
+hypothesis-conditioned refinement rather than on recovering a
+physical alpha matte.
+III. PROPOSED METHOD
+A. Overview
+Let x be an RGB image and y its binary segmentation mask.
+MHFNet contains two independently trained stages. A multi-
+hypothesis generator first produces three candidate foreground
+masks. A fusion network then receives the image and all three
+masks to predict a refined segmentation.
+The generator is trained first and subsequently frozen. Only
+the fusion-network parameters are optimized during the second
+stage. The architecture is illustrated in Fig. 1.
+B. Hypothesis Generation
+The retrained S3OD generator Hϕ produces K = 3 soft
+masks with values in [0, 1]:
+
+h2K
+k
+	2
+k=0 = Hϕ
+ R2K
+img(x)
+
+.
+(1)
+Here, R2K
+img denotes the generator’s image preprocessing at
+2048 × 2048 resolution. The hypotheses are resized for fusion:
+hk = R1K
+nn
+ h2K
+k
+
+,
+k = 0, 1, 2.
+(2)
+The operator R1K
+nn uses nearest-neighbor interpolation to
+obtain 1024×1024 masks. The RGB input to the fusion network
+is resized separately using bilinear interpolation.
+1) Generator Retraining: We retain the multi-mask structure
+of S3OD [10], but retrain the generator with detail-aware
+supervision. The mask loss combines boundary-weighted binary
+cross-entropy, weighted soft IoU, and boundary Dice with
+coefficients of 4, 1, and 1. Hypothesis assignment uses a
+quality target combining soft-mask IoU (0.7) and morphological
+boundary IoU (0.3).
+The highest-quality hypothesis receives the principal seg-
+mentation loss, while all branches receive auxiliary supervision
+weighted by 0.1e−0.2t at epoch t. The quality head learns these
+targets using MSE with weight 0.05.
+Let qk denote the quality score predicted by the generator
+for candidate k. The deployable selection baseline is
+ksel = arg
+max
+k∈{0,1,2} qk,
+ˆysel = hksel.
+(3)
+This strategy uses no ground truth at inference. Oracle selection
+instead uses ground-truth IoU and serves only as a diagnostic.
+C. Hypothesis-Conditioned Fusion Architecture
+The fusion network receives the 1024 × 1024 RGB image
+and all three resized hypotheses. Its input representation is
+z0 = Concatc
+ x1K, h0, h1, h2
+
+,
+(4)
+where x1K is the bilinearly resized RGB image. For three
+hypotheses, z0 contains six channels. This early integration
+allows the network to learn joint representations of image ap-
+pearance, candidate agreement, and hypothesis-specific errors.
+1) Convolutional Projection Stem: A two-stage convolu-
+tional stem projects the six-channel input into the feature
+space used by the transformer backbone. The stem also retains
+a shallow, high-resolution feature representation s0 for later
+reconstruction.
+2) Hierarchical Encoder: A four-stage Swin-Tiny Trans-
+former [14] extracts a hierarchy of feature maps:
+{e1, e2, e3, e4} .
+(5)
+The early stages preserve more spatial detail, while the
+deeper stages encode larger-context semantic information.
+3) Cross-Scale Attention: The two deepest encoder repre-
+sentations, e3 and e4, are projected and spatially aligned. A
+cross-scale attention module uses their combined information to
+refine the deepest representation into ˜e4 before decoding. This
+provides an interaction between the coarsest semantic features
+and the preceding, more spatially detailed feature scale.
+
+
+3
+Input image
+x
+h1
+h2
+h3
+Candidate hypotheses
+Hϕ(x)
+Channel
+concat.
+z0
+Shallow-detail
+projection
+s0
+Embedding
+projection
++
+downsampling
+Swin stage 1
+x1
+Swin stage 2
+x2
+Swin stage 3
+x3
+Swin stage 4
+x4
+Cross-scale attention
++ residual fusion
+Decoder
+stage 4
+d4
+Decoder
+stage 3
+d3
+Decoder
+stage 2
+d2
+Decoder
+stage 1
+d1
+ex4
+Up2
+Up2
+Up2
+Coarse-to-fine transformer decoder
+Full-resolution
+reconstruction
+r
+Up2
+Prediction head
+G(z0, s0, r)
+Fusion output
+ˆy
+IoU-selected
+ˆyguess
+Ground truth
+y
+Visual comparison
+Fig. 1.
+Overview of the proposed hypothesis-conditioned fusion network. The RGB image and three candidate hypotheses are concatenated and processed
+by a hierarchical Swin encoder with cross-scale attention and a coarse-to-fine decoder. The prediction head combines reconstructed features, shallow-detail
+features, and the original input to produce the fused mask ˆy. The IoU-selected hypothesis and ground truth are shown for comparison.
+4) Coarse-to-Fine Decoder: The decoder progressively
+upsamples the feature representation and combines it with
+encoder skip features. At decoder level ℓ,
+dℓ= Bℓ
+
+Cℓ
+ [eℓ, Up2(dℓ+1)]
+
+,
+(6)
+for ℓ∈{3, 2, 1}. Here, [·, ·] denotes channel concatenation,
+Cℓis a channel projection, and Bℓis a Swin refinement layer.
+The recursion starts from d4, which decoder stage 4 computes
+from ˜e4.
+A full-resolution reconstruction stage upsamples d1 to
+produce r, and the final prediction head combines r, the shallow
+features s0, and the original image–hypothesis input z0. It pro-
+duces an unconstrained probability mask ey ∈[0, 1]1024×1024.
+Writing the fusion network as Gθ, the raw prediction is
+ey = Gθ(z0).
+(7)
+D. Hypothesis-Derived Confidence Constraint
+MHFNet does not directly use ey as its final prediction.
+Instead, the three hypotheses define a confidence-based trimap.
+We first compute their pixel-wise mean:
+h = 1
+3
+2
+X
+k=0
+hk.
+(8)
+For each pixel p, define
+up = I
+
+0.01 < hp < 0.99
+
+(9)
+and
+fp = I
+
+hp ≥0.99
+
+.
+(10)
+Pixels with hp ≤0.01 are assigned to confident background.
+The final output is
+ˆy = u ⊙ey + f
+(11)
+where ⊙denotes element-wise multiplication. Consequently,
+ˆyp =
+
+
+
+
+
+0,
+hp ≤0.01,
+eyp,
+0.01 < hp < 0.99,
+1,
+hp ≥0.99.
+(12)
+This construction restricts learned corrections to intermediate-
+confidence pixels. Importantly, the unknown region is derived
+from the mean hypothesis probability, not from an explicit
+pairwise disagreement measure. Hypotheses may agree on an
+intermediate probability and still produce an unknown pixel.
+The constraint is independent of ground truth and can be
+applied during both training and inference. The thresholds 0.01
+and 0.99 are stricter than the 0.05/0.95 defaults of BEN [13];
+in BEN’s threshold ablation on DIS-VD, the two settings
+scored equally on MAE, Dice, and IoU. Here, the thresholds
+are applied to the mean of three hypotheses rather than to
+a single mask. They are operational confidence rules rather
+than calibrated probability guarantees and were not tuned
+for MHFNet. Errors in the fixed foreground and background
+regions cannot be corrected by the fusion network.
+E. Fusion Training Objective
+The fusion network is optimized using three complementary
+reconstruction terms:
+Lfusion = LUA + Lrec + Llap
+(13)
+The uncertainty-aware Charbonnier term LUA uses a robust
+reconstruction penalty [15] to emphasize errors inside the
+
+
+4
+editable region. The global ℓ1 term Lrec measures full-mask
+reconstruction error, while the multi-scale Laplacian-style term
+Llap compares high-frequency residuals at multiple spatial
+resolutions, drawing on Laplacian pyramid representations [16].
+All three coefficients equal one in the reported implementation.
+All losses are computed using the constrained prediction ˆy.
+Although the global and multi-scale losses evaluate the com-
+plete mask, their gradients with respect to the raw prediction
+remain restricted to editable pixels:
+∂ˆyp
+∂eyp
+= up.
+(14)
+IV. EXPERIMENTAL SETUP
+A. Dataset
+We evaluate on DIS5K [1], which contains 5,470 image–
+mask pairs. The dataset consists of 3,000 training images
+in DIS-TR, 470 validation images in DIS-VD, and four test
+subsets, DIS-TE1 through DIS-TE4, containing 500 images
+each.
+The test subsets span increasing levels of object-shape and
+boundary complexity. We use DIS-VD for checkpoint selection
+and report results on each test subset, their combined 2,000-
+image benchmark, and DIS-VD.
+B. Evaluation Metrics
+Following common DIS evaluation practice, we report
+weighted F-measure F ω
+β [17], maximum F-measure F mx
+β
+,
+mean absolute error M, structure measure Sα [18], and mean
+enhanced-alignment measure Emn
+ϕ
+[19].
+Higher values indicate better performance for all metrics
+except MAE. Following conventional saliency evaluation [20],
+we use β2 = 0.3 for maximum F-measure, with the maximum
+taken over the evaluated binarization thresholds. Unless other-
+wise noted, our independently evaluated masks are scored on a
+common 1024×1024 grid. Tables display three decimal places,
+with ties determined at that precision. Differences stated at
+higher precision are calculated from unrounded values.
+C. Implementation
+MHFNet adopts a two-stage architecture in which a retrained
+S3OD generator produces three segmentation hypotheses at
+2048×2048 resolution. The generator is held fixed throughout
+refinement training, allowing the second stage to learn from
+a consistent distribution of candidate masks. The refinement
+network employs a pretrained Swin-Tiny backbone and operates
+at 1024 × 1024 resolution.
+We train the refinement network for 100 epochs using
+AdamW [21] with a learning rate of 10−5. Training is
+conducted on eight NVIDIA V100 GPUs with a configured
+batch size of one. Model checkpoints are selected on DIS-VD,
+and the four DIS-TE subsets are used to assess test performance.
+D. Comparison Protocol
+Our experimental protocol combines literature-based bench-
+marking, a matched evaluation of S3OD-based configurations,
+and diagnostic analysis of the available segmentation hypothe-
+ses. This design assesses both the competitiveness of MHFNet
+on DIS5K and the improvements attributable to the proposed
+refinement stage.
+1) Literature Baselines: We compare MHFNet with estab-
+lished DIS methods: IS-Net, InSPyReNet, BiRefNet, GenPer-
+cept, MVANet, DiffDIS, and PDFNet-L. Their published results
+are taken from Table 1 of PDFNet [5] and provide benchmark
+context for the independently evaluated S3OD-based models.
+These literature results are not independently reproduced
+or matched for model capacity, pretraining, input modality, or
+evaluation implementation. In particular, PDFNet notes that
+DiffDIS applies pre-metric binarization, which affects metric
+comparability. The primary assessment of the refinement stage
+therefore uses a shared hypothesis generator and evaluation
+protocol.
+2) Matched Generator Evaluation: We independently eval-
+uate three configurations: predicted selection from the original
+S3OD checkpoint, predicted selection from the retrained 2K
+S3OD generator, and MHFNet operating on the hypotheses
+of the retrained generator. In particular, the latter two config-
+urations share the same hypothesis generator and evaluation
+implementation, providing a controlled assessment of replacing
+learned candidate selection with the proposed refinement
+pipeline.
+3) Hypothesis Quality and Selection Diagnostics: To char-
+acterize the candidate set, we score each of the three fixed-
+index hypotheses independently, the pixel-wise mean of the
+three soft masks without binarization, and learned candidate
+selection using the predicted quality head. We also construct
+best-of-three and worst-of-three oracles, which select for each
+image the hypothesis with the highest or lowest IoU after
+binarizing the prediction and ground truth at 0.5. Section V-G
+adds a constraint oracle that fills the editable region with
+ground truth, together with an audit of the locked regions; both
+recompute the trimap from the saved 8-bit hypothesis masks
+on the common evaluation grid. The oracles serve exclusively
+as diagnostic references. Finally, to separate the contribution of
+learned refinement from that of providing all three hypotheses,
+we compare MHFNet with a refiner that receives only the
+strongest fixed hypothesis, h1 (Section V-E).
+V. RESULTS
+A. Comparison with Existing Methods
+Table I reports results on DIS5K. On the combined 2,000-
+image DIS-TE benchmark, MHFNet achieves a weighted
+F-measure of 0.905, maximum F-measure of 0.922, MAE
+of 0.026, structure measure of 0.923, and mean enhanced-
+alignment measure of 0.952, the best values among the methods
+in the table on all five metrics. This comparison is not
+fully matched: MHFNet and the retrained S3OD baseline use
+2048 × 2048 generator input, whereas the published baselines
+use 1024 × 1024.
+
+
+5
+TABLE I
+QUANTITATIVE COMPARISON ON DIS5K ACROSS FOUR TEST SUBSETS, THEIR COMBINED BENCHMARK, AND THE VALIDATION SET. PUBLISHED BASELINES
+ARE FROM TABLE 1 OF PDFNET [5], USING ITS PDFNET-L VARIANT; THERE, ALL METHODS WERE RE-RUN WITH OFFICIAL WEIGHTS AT 1024 × 1024
+INPUT. THE S3OD CONFIGURATIONS AND MHFNET ARE INDEPENDENTLY EVALUATED. S3OD (ORIGINAL) USES 1024 × 1024 INPUT, MATCHING THE
+PUBLISHED INPUT RESOLUTION; ROWS MARKED † USE 2048 × 2048 GENERATOR INPUT, WITH MHFNET REFINING AT 1024 × 1024. THE RETRAINED
+S3OD BASELINE USES PREDICTED SELECTION FROM THE SAME GENERATOR AS MHFNET. DIFFDIS VALUES IN THE SOURCE USE PRE-METRIC
+BINARIZATION AND ARE NOT STRICTLY PROTOCOL-MATCHED. BEST AND SECOND-BEST DISTINCT VALUES ARE HIGHLIGHTED IN BOLD AND UNDERLINED,
+RESPECTIVELY, AT THE DISPLAYED PRECISION. DIS-VD IS USED FOR CHECKPOINT SELECTION.
+DIS-TE1 (500 images)
+DIS-TE2 (500 images)
+DIS-TE3 (500 images)
+Method
+F ω
+β ↑
+F mx
+β
+↑
+M↓
+Sα ↑
+Emn
+ϕ
+↑
+F ω
+β ↑
+F mx
+β
+↑
+M↓
+Sα ↑
+Emn
+ϕ
+↑
+F ω
+β ↑
+F mx
+β
+↑
+M↓
+Sα ↑
+Emn
+ϕ
+↑
+IS-Net
+0.662
+0.740
+0.074
+0.787
+0.820
+0.728
+0.799
+0.070
+0.823
+0.858
+0.758
+0.830
+0.064
+0.836
+0.883
+InSPyReNet
+0.788
+0.845
+0.043
+0.873
+0.894
+0.846
+0.894
+0.036
+0.905
+0.916
+0.871
+0.919
+0.034
+0.918
+0.940
+BiRefNet
+0.819
+0.866
+0.037
+0.885
+0.911
+0.857
+0.906
+0.036
+0.900
+0.930
+0.893
+0.920
+0.028
+0.919
+0.955
+GenPercept
+0.827
+0.850
+0.036
+0.878
+0.919
+0.859
+0.880
+0.034
+0.892
+0.938
+0.879
+0.898
+0.032
+0.896
+0.954
+MVANet
+0.823
+0.873
+0.037
+0.879
+0.911
+0.874
+0.916
+0.030
+0.915
+0.944
+0.890
+0.929
+0.031
+0.920
+0.954
+DiffDIS
+0.862
+0.883
+0.030
+0.891
+0.933
+0.895
+0.917
+0.026
+0.913
+0.951
+0.916
+0.934
+0.025
+0.919
+0.964
+PDFNet-L
+0.848
+0.891
+0.030
+0.899
+0.928
+0.886
+0.920
+0.027
+0.924
+0.948
+0.901
+0.936
+0.027
+0.928
+0.957
+S3OD (Original)
+0.864
+0.903
+0.031
+0.905
+0.931
+0.900
+0.928
+0.026
+0.921
+0.952
+0.907
+0.933
+0.026
+0.921
+0.959
+S3OD (Retrained)†
+0.856
+0.890
+0.032
+0.899
+0.927
+0.898
+0.925
+0.027
+0.923
+0.948
+0.914
+0.940
+0.023
+0.932
+0.961
+MHFNet (Ours)†
+0.870
+0.891
+0.031
+0.910
+0.933
+0.909
+0.927
+0.025
+0.926
+0.951
+0.926
+0.942
+0.020
+0.934
+0.965
+DIS-TE4 (500 images)
+DIS-TE1–4 (2,000 images)
+DIS-VD (470 images)
+Method
+F ω
+β ↑
+F mx
+β
+↑
+M↓
+Sα ↑
+Emn
+ϕ
+↑
+F ω
+β ↑
+F mx
+β
+↑
+M↓
+Sα ↑
+Emn
+ϕ
+↑
+F ω
+β ↑
+F mx
+β
+↑
+M↓
+Sα ↑
+Emn
+ϕ
+↑
+IS-Net
+0.753
+0.827
+0.072
+0.830
+0.870
+0.725
+0.799
+0.070
+0.819
+0.858
+0.717
+0.791
+0.074
+0.813
+0.856
+InSPyReNet
+0.848
+0.905
+0.042
+0.905
+0.936
+0.838
+0.891
+0.039
+0.900
+0.922
+0.834
+0.889
+0.042
+0.900
+0.914
+BiRefNet
+0.864
+0.906
+0.039
+0.900
+0.939
+0.858
+0.900
+0.035
+0.901
+0.934
+0.854
+0.897
+0.038
+0.898
+0.931
+GenPercept
+0.858
+0.874
+0.041
+0.874
+0.947
+0.856
+0.875
+0.036
+0.885
+0.939
+0.859
+0.877
+0.035
+0.887
+0.941
+MVANet
+0.857
+0.912
+0.041
+0.903
+0.944
+0.861
+0.908
+0.035
+0.904
+0.938
+0.856
+0.904
+0.036
+0.905
+0.938
+DiffDIS
+0.893
+0.909
+0.025
+0.896
+0.955
+0.892
+0.911
+0.027
+0.905
+0.951
+0.888
+0.908
+0.029
+0.904
+0.948
+PDFNet-L
+0.869
+0.912
+0.037
+0.910
+0.941
+0.876
+0.915
+0.030
+0.916
+0.944
+0.875
+0.915
+0.029
+0.916
+0.945
+S3OD (Original)
+0.889
+0.911
+0.034
+0.903
+0.952
+0.890
+0.919
+0.029
+0.912
+0.949
+0.885
+0.913
+0.031
+0.910
+0.948
+S3OD (Retrained)†
+0.898
+0.925
+0.029
+0.920
+0.955
+0.892
+0.920
+0.028
+0.919
+0.948
+0.894
+0.922
+0.027
+0.923
+0.953
+MHFNet (Ours)†
+0.916
+0.929
+0.026
+0.924
+0.960
+0.905
+0.922
+0.026
+0.923
+0.952
+0.910
+0.924
+0.024
+0.928
+0.958
+Across the individual test subsets, MHFNet achieves the
+highest weighted F-measure and structure measure on all four
+partitions and leads 15 of the 20 subset–metric comparisons,
+counting ties at the displayed precision. It leads all five
+metrics on DIS-TE3 and four of five on DIS-TE4, where
+DiffDIS reports a lower MAE. On DIS-TE1 and DIS-TE2,
+DiffDIS, PDFNet-L, and the original S3OD checkpoint retain
+advantages on selected metrics. DIS-VD results are shown for
+completeness; that split was used for checkpoint selection.
+B. Consistency Across DIS5K Partitions
+Against predicted selection from the same retrained generator,
+MHFNet improves all five metrics on each of the four DIS-TE
+subsets, on the combined test set, and on DIS-VD. On DIS-
+TE1–4, weighted F-measure increases from 0.892 to 0.905
+and MAE decreases from 0.028 to 0.026, a relative reduction
+of approximately 7.9% computed from unrounded scores. The
+largest weighted F-measure gain occurs on DIS-TE4 (0.898 to
+0.916), and the highest absolute score is obtained on DIS-TE3
+(0.926). Because predicted selection is not the strongest non-
+learned baseline, Section V-D also compares MHFNet with
+each fixed hypothesis and with non-learned aggregation.
+C. Qualitative Results
+Figure 2 shows representative DIS5K examples with fine
+boundaries and complex foreground structures, illustrating the
+spatial detail of the masks produced by MHFNet and the
+competing methods.
+D. Hypothesis Selection Versus Fusion
+To assess what learned refinement adds beyond simpler uses
+of the hypotheses, Table II compares MHFNet with non-learned
+strategies built from the same generator predictions: each fixed
+hypothesis, quality-head selection, and pixel-wise averaging
+of the three masks. All strategies are evaluated with the same
+protocol.
+The three hypotheses differ substantially in quality: h1 is
+the strongest on all five metrics, h2 is close behind in weighted
+F-measure (0.893), and h0 is clearly weaker (0.855). Predicted
+selection does not exploit this ranking. It scores below always
+selecting h1 on four metrics, including weighted F-measure
+(0.892 versus 0.896) and MAE (0.0277 versus 0.0268), and
+matches it in maximum F-measure. Pixel-wise averaging is
+weaker still in weighted F-measure (0.872) and MAE (0.0311),
+consistent with the equal weight it gives to the weaker h0,
+although its maximum F-measure (0.921) exceeds that of
+every fixed hypothesis.
+
+
+6
+Fig. 2.
+Qualitative comparison on DIS5K. From left to right: input image, ground truth, MHFNet, S3OD (Original), PDFNet, and MVANet.
+MHFNet achieves the best value among deployable strategies
+on all five metrics, tying h1 in structure measure at the
+displayed precision. Relative to always selecting h1, it raises
+weighted F-measure from 0.896 to 0.905, maximum F-
+measure from 0.920 to 0.922, and mean enhanced-alignment
+measure from 0.949 to 0.952, and lowers MAE from 0.0268
+to 0.0255. These comparisons do not isolate individual ar-
+chitectural components or the effect of the hard confidence
+constraint.
+The ground-truth-IoU best-of-three oracle reaches weighted
+F-measure 0.917, indicating additional quality among the
+candidate masks that neither selection nor MHFNet recovers.
+The constraint oracle serves a different purpose: it replaces
+the editable region with ground truth while preserving fixed
+assignments, and is examined in Section V-G. Neither oracle
+is deployable, and their non-IoU scores are diagnostic mea-
+surements rather than theoretical performance bounds.
+E. Single-Hypothesis Versus Multi-Hypothesis Refinement
+We next separate the contribution of the additional hypothe-
+ses by comparing three-hypothesis MHFNet with refinement
+conditioned only on the strongest fixed hypothesis, h1. For
+the h1-only refiner, h1 fills all three hypothesis channels of
+z0 in (4), so the architecture and number of input channels
+are unchanged, and the confidence constraint, computed by
+the same rule, reduces to thresholding h1. The comparison
+therefore measures the combined effect of the additional
+hypotheses as network inputs and in the confidence constraint.
+Both configurations otherwise use the same generator, train-
+ing schedule, checkpoint selection, and evaluation protocol.
+Table III reports results for the four DIS-TE subsets, their
+combined benchmark, and DIS-VD; the three-hypothesis scores
+are reproduced from Table I.
+On DIS-TE1–4, refining h1 alone raises weighted F-measure
+from 0.896 for the unrefined hypothesis (Table II) to 0.903,
+and conditioning on all three hypotheses raises it further to
+0.905. The three-hypothesis configuration also improves mean
+enhanced-alignment measure from 0.951 to 0.952; the other
+
+
+7
+TABLE II
+NON-LEARNED STRATEGIES, MHFNET, AND ORACLES ON DIS-TE1–4
+(2,000 IMAGES), USING THE SAME GENERATOR PREDICTIONS AND
+EVALUATION PROTOCOL. FIXED hk RETURNS THE SAME HYPOTHESIS FOR
+EVERY IMAGE. THE BEST- AND WORST-OF-THREE ORACLES SELECT
+CANDIDATES BY GROUND-TRUTH IOU, AND THE CONSTRAINT ORACLE
+FILLS EDITABLE PIXELS WITH GROUND TRUTH; ORACLES ARE NOT
+DEPLOYABLE. BOLD MARKS THE BEST DEPLOYABLE RESULT AT DISPLAYED
+PRECISION.
+Strategy
+F ω
+β ↑F mx
+β
+↑
+M ↓
+Sα ↑
+Emn
+ϕ
+↑
+Fixed h0
+0.855
+0.884
+0.037 0.900
+0.928
+Fixed h1
+0.896
+0.920
+0.027 0.923
+0.949
+Fixed h2
+0.893
+0.917
+0.029 0.915
+0.946
+Predicted selection
+0.892
+0.920
+0.028 0.919
+0.948
+Pixel-wise mean
+0.872
+0.921
+0.031 0.917
+0.940
+MHFNet (Ours)
+0.905
+0.922
+0.026 0.923
+0.952
+Best-of-three oracle
+0.917
+0.936
+0.020 0.936
+0.963
+Worst-of-three oracle 0.835
+0.869
+0.046 0.884
+0.913
+Constraint oracle
+0.962
+0.968
+0.008 0.968
+0.980
+TABLE III
+REFINEMENT CONDITIONED ON h1 ALONE VERSUS ALL THREE
+HYPOTHESES. BOLD MARKS THE BETTER VALUE FOR EACH DATASET AND
+METRIC AT DISPLAYED PRECISION; TIES ARE BOLD IN BOTH ROWS.
+Dataset
+Input
+F ω
+β ↑F mx
+β
+↑M ↓Sα ↑Emn
+ϕ
+↑
+DIS-TE1
+h1
+0.868
+0.891
+0.031 0.909
+0.932
+h0, h1, h2 0.870
+0.891
+0.031 0.910
+0.933
+DIS-TE2
+h1
+0.910
+0.929
+0.025 0.927
+0.953
+h0, h1, h2 0.909
+0.927
+0.025 0.926
+0.951
+DIS-TE3
+h1
+0.925
+0.943
+0.021 0.934
+0.964
+h0, h1, h2 0.926
+0.942
+0.020 0.934
+0.965
+DIS-TE4
+h1
+0.910
+0.927
+0.028 0.923
+0.957
+h0, h1, h2 0.916
+0.929
+0.026 0.924
+0.960
+DIS-TE1–4 h1
+0.903
+0.922
+0.026 0.923
+0.951
+h0, h1, h2 0.905
+0.922
+0.026 0.923
+0.952
+DIS-VD
+h1
+0.908
+0.924
+0.025 0.928
+0.957
+h0, h1, h2 0.910
+0.924
+0.024 0.928
+0.958
+three metrics are equal at the displayed precision. The largest
+gains occur on DIS-TE4, where the full configuration improves
+all five metrics, and on DIS-VD it raises weighted F-measure
+from 0.908 to 0.910 and reduces MAE from 0.025 to 0.024.
+The benefit is not uniform: h1-only refinement performs better
+on four metrics on DIS-TE2 and attains a higher maximum
+F-measure on DIS-TE3. These results suggest that most
+of MHFNet’s weighted F-measure gain over the best fixed
+hypothesis comes from refinement itself, with a smaller, subset-
+dependent contribution from the additional hypotheses.
+F. Effect of Generator Retraining
+The comparisons in Table I also separate the performance
+associated with generator retraining from the subsequent
+refinement stage. On DIS-TE1–4, the original S3OD checkpoint
+achieves weighted F-measure 0.890 and MAE 0.029; the
+retrained 2K generator with predicted selection achieves 0.892
+and 0.028. Adding MHFNet to the retrained generator raises
+weighted F-measure to 0.905 and lowers MAE to 0.026.
+Because the original and retrained generators differ in both
+training objective and input resolution, their contrast does
+not isolate retraining alone. The matched retrained-generator
+comparison provides the more direct evidence for the benefit
+of the refinement stage.
+G. Confidence-Constraint Analysis
+MHFNet uses a confidence-guided trimap to preserve high-
+confidence foreground and background assignments and focus
+refinement on uncertain pixels. We audit both the fraction
+of the image left editable and the errors introduced by fixed
+assignments.
+Across DIS-TE1–4, the mean-hypothesis trimap locks 93.7%
+of pixels and leaves 6.3% editable. Of the locked pixels, 99.1%
+agree with ground truth. The remaining incorrect assignments,
+about 17.7 million pixels or 0.84% of all pixels, comprise
+8.5 million background-locked false negatives and 9.2 million
+foreground-locked false positives. These fixed errors account
+for 32.3% of the binary errors of the averaged prior, defined as
+the mean hypothesis h binarized at 0.5, and cannot be corrected
+without relaxing the hard constraint.
+We assess the attainable correction within the editable region
+using a ground-truth-filled diagnostic:
+y⋆
+constraint = u ⊙y + f,
+(15)
+where u denotes the editable-region indicator, y the ground
+truth, and f the fixed foreground assignment. This construction
+preserves the locked predictions and sets the editable pixels
+to their ground-truth values. For binary ground truth, the
+corresponding pixel-weighted MAE floor is
+Mfloor = 1
+N
+N
+X
+p=1
+(1 −up)|fp −yp|,
+(16)
+where N is the number of evaluated pixels.
+On DIS-TE1–4, the diagnostic increases binary IoU, aver-
+aged over images, from 0.854 for the averaged prior to 0.950,
+and lowers pixel-weighted binary MAE from 0.0261 to 0.0084,
+about a third of MHFNet’s MAE of 0.0255. It also attains
+weighted F-measure 0.962, maximum F-measure 0.968, struc-
+ture measure 0.968, and mean enhanced-alignment measure
+0.980 (Table II). The binary IoU and MAE values define the
+respective ceiling and floor under the fixed assignments; the
+remaining metrics are empirical diagnostic references.
+H. Computational Cost
+We evaluate computational cost on a single NVIDIA GeForce
+RTX 3090 using PyTorch 2.5.1, CUDA 12.1, FP16 mixed-
+precision inference, and a batch size of 1. Each configuration
+is profiled over 100 measured iterations following 20 warmup
+iterations. Synthetic input tensors are generated directly on
+the GPU, and task-specific checkpoints are not loaded. GPU
+latency is measured using synchronized CUDA events.
+
+
+8
+TABLE IV
+COMPUTATIONAL COST ON AN NVIDIA RTX 3090 WITH BATCH SIZE 1
+AND FP16 MIXED-PRECISION INFERENCE. LATENCY IS THE MEAN OVER
+100 MEASURED ITERATIONS; MEMORY DENOTES PEAK ALLOCATED GPU
+MEMORY.
+Configuration
+Params.
+Latency
+Memory
+(M)
+(ms)
+(GiB)
+S3OD forward
+116.10
+340.99
+4.061
+S3OD predicted selection
+116.10
+343.84
+4.109
+MHFNet forward
+51.19
+52.03
+1.692
+S3OD + MHFNet
+167.28
+398.10
+4.304
+Table IV demonstrates that the refinement stage introduces
+limited overhead relative to high-resolution hypothesis genera-
+tion. The S3OD generator requires 340.99 ms at 2048 × 2048
+resolution, whereas the standalone MHFNet refinement network
+requires only 52.03 ms at 1024 × 1024 resolution.
+The integrated two-stage pipeline achieves a mean GPU
+latency of 398.10 ms. Relative to the 343.84 ms required
+for S3OD predicted selection, this represents an additional
+latency of approximately 54.26 ms (15.78%), with sequential
+throughput of approximately 2.51 images per second compared
+with 2.91 for predicted selection.
+The memory overhead is particularly modest. Despite
+introducing 51.19 million parameters and increasing the total
+parameter count to 167.28 million, the integrated pipeline
+requires 4.304 GiB of peak allocated GPU memory, compared
+with 4.109 GiB for predicted selection. This corresponds
+to an increase of approximately 4.75%, with both networks
+simultaneously resident on the GPU.
+The integrated measurements encompass GPU-side normal-
+ization, hypothesis generation, mask resizing, RGB resizing for
+refinement, and application of the final confidence constraint.
+Synthetic input generation, image decoding, host–device trans-
+fers, and disk I/O are excluded.
+Taken together, the accuracy and profiling results demonstrate
+a favorable refinement trade-off in the evaluated GPU setting:
+consistent segmentation improvements across the benchmark
+are obtained with a modest increase in inference latency and
+peak allocated GPU memory.
+VI. DISCUSSION
+A. Multi-Hypothesis Refinement Versus Selection
+The experiments support the central premise of MHFNet:
+the candidate set produced by a multi-hypothesis generator
+contains more useful information than any single candidate, and
+a learned refiner can recover much of it without ground truth
+at inference. Under a shared generator and evaluation protocol,
+MHFNet improves on predicted selection on all five metrics in
+every DIS-TE subset and achieves the best deployable result on
+all five metrics in Table II, tying h1 only in structure measure.
+It also closes more than half of the weighted F-measure gap
+between predicted selection and the ground-truth-IoU best-of-
+three oracle.
+The simpler strategies help explain this gain. In this setting,
+the image-level quality score is a weak basis for choosing
+among candidates: predicted selection does not outperform
+a fixed choice of h1. Uniform averaging, in turn, gives the
+weaker h0 the same weight as the stronger hypotheses. MHFNet
+instead processes all candidates jointly with the image, so it
+can draw on different hypotheses in different regions of the
+same image. Most of its weighted F-measure gain over the
+strongest fixed hypothesis comes from learned refinement, and
+conditioning on all three hypotheses adds a further aggregate
+gain. That gain is largest on DIS-TE4, the subset with the most
+complex structures, where all five metrics improve, suggesting
+that alternative hypotheses are most useful where a single mask
+is most likely to miss fine detail.
+B. Selective Refinement Under Hard Constraints
+The mean-hypothesis constraint keeps refinement focused.
+It confines learned corrections to 6.3% of image pixels, while
+99.1% of locked pixels already agree with ground truth, so both
+the refiner’s corrections and its training signal are concentrated
+on uncertain regions rather than on the entire mask. The
+constraint audit also makes the cost of this design explicit:
+incorrectly locked pixels account for 32.3% of the averaged
+prior’s binary errors and set an MAE floor of 0.0084, about
+a third of MHFNet’s MAE, because the refiner cannot revisit
+them.
+The constraint oracle shows that substantial headroom re-
+mains within the current editable region. Under the same locked
+assignments, it reaches weighted F-measure 0.962, compared
+with 0.905 for MHFNet. Two complementary directions follow:
+stronger refiners can exploit more of the editable region,
+and better uncertainty estimates can reduce locked errors.
+Adaptive thresholds, soft constraints, and learned confidence
+estimates are natural ways to balance the preservation of reliable
+predictions against the recovery of missed foreground detail.
+C. Scope and Future Directions
+The present study establishes the effectiveness of hypothesis-
+conditioned refinement on DIS5K using a common S3OD
+generator. The modular two-stage formulation offers a natural
+basis for investigating transfer to alternative hypothesis gener-
+ators and segmentation datasets. Extending the evaluation to
+these settings would characterize the generality of the proposed
+approach beyond the current generator and benchmark.
+Further investigation of confidence thresholds, individual loss
+terms, architectural components, and variability across training
+runs would provide additional insight into the sources and
+robustness of the observed improvements. The reported experi-
+ments use a selected checkpoint without additional random-seed
+trials or confidence intervals. Literature comparisons provide
+benchmark context, while matched evaluation and profiling
+would be needed to establish broader accuracy and efficiency
+rankings across different model families. The integrated GPU
+profiling characterizes pipeline-level cost; measurements on
+real image workloads, including input/output operations and
+host–device transfers, would complement these results for
+deployment-oriented settings.
+
+
+9
+VII. CONCLUSION
+We introduced MHFNet, a two-stage framework for dichoto-
+mous image segmentation that reformulates multi-hypothesis
+prediction as a confidence-guided reconstruction problem. By
+jointly conditioning on the RGB image and three candidate
+masks from a frozen S3OD generator, MHFNet integrates
+hierarchical transformer features, cross-scale attention, and
+coarse-to-fine reconstruction to produce a refined segmentation
+while preserving high-confidence assignments.
+Evaluation on DIS5K shows consistent improvements over
+predicted hypothesis selection across all five evaluation metrics
+and all four test subsets. On the combined 2,000-image
+benchmark, MHFNet increases weighted F-measure from
+0.8915 to 0.9054 and reduces MAE from 0.0277 to 0.0255,
+achieving a relative MAE reduction of approximately 7.9%.
+It also achieves the best aggregate values on all five metrics
+among the compared methods, using 2048 × 2048 generator
+input rather than the 1024 × 1024 input of the published
+baselines.
+The confidence-constraint analysis shows that these gains are
+obtained by permitting modifications within only 6.3% of the
+output grid, while integrated profiling demonstrates a latency
+increase of approximately 15.78% and a peak GPU memory
+increase of about 4.7%. Together, these findings indicate that
+learned hypothesis-conditioned refinement is an effective and
+computationally practical alternative to candidate selection in
+the evaluated setting, and provide a foundation for further
+research into selective, high-fidelity segmentation refinement.
+REFERENCES
+[1] X. Qin, H. Dai, X. Hu, D.-P. Fan, L. Shao, and L. Van Gool, “Highly
+accurate dichotomous image segmentation,” in Computer Vision – ECCV
+2022.
+Springer, 2022, pp. 38–56.
+[2] T. Kim, K. Kim, J. Lee, D. Cha, J. Lee, and D. Kim, “Revisiting
+image pyramid structure for high resolution salient object detection,”
+in Proceedings of the Asian Conference on Computer Vision (ACCV),
+December 2022, pp. 108–124.
+[3] P. Zheng, D. Gao, D.-P. Fan, L. Liu, J. Laaksonen, W. Ouyang, and
+N. Sebe, “Bilateral reference for high-resolution dichotomous image
+segmentation,” CAAI Artificial Intelligence Research, vol. 3, p. 9150038,
+2024.
+[4] Q. Yu, X. Zhao, Y. Pang, L. Zhang, and H. Lu, “Multi-view aggregation
+network for dichotomous image segmentation,” in Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), June 2024, pp. 3921–3930.
+[5] X. Liu, K. Fu, and Q. Zhao, “High-precision dichotomous image
+segmentation via depth integrity-prior and fine-grained patch strategy,”
+in Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), June 2026, pp. 6357–6366.
+[6] G. Xu, Y. Ge, M. Liu, C. Fan, K. Xie, Z. Zhao, H. Chen,
+and C. Shen, “What matters when repurposing diffusion models
+for general dense perception tasks?” in International Conference
+on Learning Representations (ICLR), 2025. [Online]. Available:
+https://openreview.net/forum?id=BgYbk6ZmeX
+[7] Q. Yu, P.-T. Jiang, H. Zhang, J. Chen, B. Li, L. Zhang, and H. Lu, “High-
+precision dichotomous image segmentation via probing diffusion capacity,”
+in International Conference on Learning Representations (ICLR), 2025.
+[Online]. Available: https://openreview.net/forum?id=vh1e2WJfZp
+[8] A. Guzmán-Rivera, D. Batra, and P. Kohli, “Multiple choice learning:
+Learning to produce multiple structured outputs,” in Advances in Neural
+Information Processing Systems, vol. 25, 2012, pp. 1799–1807.
+[9] C. Rupprecht, I. Laina, R. DiPietro, M. Baust, F. Tombari, N. Navab, and
+G. D. Hager, “Learning in an uncertain world: Representing ambiguity
+through multiple hypotheses,” in Proceedings of the IEEE International
+Conference on Computer Vision (ICCV), October 2017, pp. 3591–3600.
+[10] O. Kupyn, H. Kataoka, and C. Rupprecht, “S3OD: Towards generalizable
+salient object detection with synthetic data,” in International Conference
+on Learning Representations (ICLR), 2026. [Online]. Available:
+https://openreview.net/forum?id=QdCp9VTOlO
+[11] N. Xu, B. Price, S. Cohen, and T. Huang, “Deep image matting,” in
+Proceedings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), July 2017, pp. 2970–2979.
+[12] Q. Hou and F. Liu, “Context-aware image matting for simultaneous
+foreground and alpha estimation,” in Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), October 2019.
+[13] M. Meyer and J. Spruyt, “Ben: Using confidence-guided matting
+for dichotomous image segmentation,” 2025. [Online]. Available:
+https://arxiv.org/abs/2501.06230
+[14] Z. Liu, Y. Lin, Y. Cao, H. Hu, Y. Wei, Z. Zhang, S. Lin, and B. Guo,
+“Swin transformer: Hierarchical vision transformer using shifted windows,”
+in Proceedings of the IEEE/CVF International Conference on Computer
+Vision (ICCV), October 2021, pp. 10 012–10 022.
+[15] P. Charbonnier, L. Blanc-Féraud, G. Aubert, and M. Barlaud, “Two
+deterministic half-quadratic regularization algorithms for computed
+imaging,” in Proceedings of the IEEE International Conference on Image
+Processing (ICIP), vol. 2, 1994, pp. 168–172.
+[16] P. J. Burt and E. H. Adelson, “The laplacian pyramid as a compact
+image code,” IEEE Transactions on Communications, vol. 31, no. 4, pp.
+532–540, April 1983.
+[17] R. Margolin, L. Zelnik-Manor, and A. Tal, “How to evaluate foreground
+maps?” in Proceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), June 2014, pp. 248–255.
+[18] D.-P. Fan, M.-M. Cheng, Y. Liu, T. Li, and A. Borji, “Structure-measure:
+A new way to evaluate foreground maps,” in Proceedings of the IEEE
+International Conference on Computer Vision (ICCV), October 2017, pp.
+4548–4557.
+[19] D.-P. Fan, C. Gong, Y. Cao, B. Ren, M.-M. Cheng, and A. Borji,
+“Enhanced-alignment measure for binary foreground map evaluation,”
+in Proceedings of the Twenty-Seventh International Joint Conference on
+Artificial Intelligence (IJCAI), 2018, pp. 698–704.
+[20] R. Achanta, S. Hemami, F. Estrada, and S. Süsstrunk, “Frequency-tuned
+salient region detection,” in Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), 2009, pp. 1597–1604.
+[21] I. Loshchilov and F. Hutter, “Decoupled weight decay regularization,” in
+International Conference on Learning Representations (ICLR), 2019.
