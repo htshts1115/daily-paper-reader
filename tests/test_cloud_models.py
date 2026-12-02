@@ -50,10 +50,15 @@ class CloudModelTests(unittest.TestCase):
                 rank.LocalQwenReranker()
 
     def test_workflows_set_cloud_policy_and_smoke_check(self):
-        for name in ["daily-paper-reader", "conference-paper-retrieval", "topic-research"]:
+        workflow_jobs = {
+            "daily-paper-reader": "run",
+            "conference-paper-retrieval": "retrieve",
+            "topic-research": "research",
+        }
+        for name, job_id in workflow_jobs.items():
             path = ROOT / ".github/workflows" / f"{name}.yml"
             workflow = yaml.safe_load(path.read_text())
-            job = next(iter(workflow["jobs"].values()))
+            job = workflow["jobs"][job_id]
             self.assertEqual(job["env"]["DPR_MODELS_REMOTE_ONLY"], "1")
             self.assertEqual(job["env"]["DPR_EMBED_ALLOW_LOCAL_FALLBACK"], "0")
             self.assertNotIn("torch==", path.read_text())
