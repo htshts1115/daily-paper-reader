@@ -1,0 +1,855 @@
+Title: PG-MCPM: Physics-Guided Multi-Carrier Phase Matching with Learned Depth for Single-Shot 3D Profilometry
+
+URL Source: https://arxiv.org/pdf/2611.41609v1
+
+Published Time: Tue, 01 Dec 2026 06:50:46 GMT
+
+Number of Pages: 19
+
+Markdown Content:
+# PG-MCPM: Physics-Guided Multi-Carrier Phase Matching with Learned Depth for Single-Shot 3D Profilometry 
+
+Rhys G. Evans a,* , Siddhartha Mishra b, and Sam Van der Jeught a
+
+> a
+
+Industrial Vision Lab (InViLab), Faculty of Applied Engineering, University of Antwerp, Groenenborgerlaan 179, Antwerp, 2020, Belgium 
+
+> b
+
+Seminar for Applied Mathematics (SAM), Department of Mathematics, ETH Zurich, Rämistrasse 101, Zurich, 8092, Switzerland 
+
+> *
+
+Corresponding author: R. G. Evans, rhys.evans@uantwerpen.be 
+
+Abstract —Single-shot fringe projection profilometry (SS-FPP) must recover depth from a single image, despite fringe ambiguity and the limited accuracy of depth networks. These limitations are addressed by combining multi-frequency, multi-orientation fringe encoding with a fine-tuned Depth Anything V2 network. The resulting image contains four superimposed fringes (two orientations and two periods), from which the network predicts a coarse metric depth map and the wrapped phase of each carrier. Subsequently, ray-wise phase matching identifies, for each pixel, the depth closest to the coarse estimate that best explains all four phases through the calibrated camera–projector geometry. A neighbour-consistency test identifies reliably unwrapped pixels (the trusted mask), after which the remaining pixels are re-matched. The method is evaluated on illuminated pixels with available reference depth, at a working distance of about 0.35 m. On two unseen physical objects, 86.7% of pixels lie within 1 mm of the reference (0.3% of the working distance; 6.8% using coarse depth alone), while the mean absolute error (MAE) decreases from 9.3 to 2.5 mm (2.7% to 0.7% of the working distance). Of the reconstructed pixels, 91.2% are trusted, with 92.2% within 1 mm (median error: 0.03 mm), although 7.4% exceed 5 mm. New views of training objects achieve 95.8% accuracy within 1 mm. The matcher is tuned on four objects without retraining the network. A U-Net trained from scratch achieves comparable accuracy on the unseen objects (89.5%), whereas the pre-trained model performs better on three of the four held-out objects. 
+
+I. I NTRODUCTION 
+
+Fringe projection profilometry reconstructs depth from the deformation of a projected pattern [1], [2]. Conventional multi-shot methods project several phase-shifted patterns per frame; single-shot methods use one image, which suits moving objects and simple hardware but removes the redundancy that makes phase shifting accurate [3]–[8]. Networks that regress depth directly from one fringe image reach centimetre-level accuracy or better on their training distribution, but tend to rely on object shape and context rather than on the fringe measurement [9], [10]. Networks that output the wrapped phase keep the measurement physics, but a single wrapped phase is periodic, so the fringe order is unknown and must come from additional information [7], [11]. This paper treats the two outputs as complementary and combines them geometrically. The depth prediction is accurate to about 10 mm but coarse; the wrapped phases are precise to a fraction of a fringe but ambiguous. Their combination gives depth within a millimetre on most pixels, provided that the ambiguity period (66 mm in depth at 0.35 m, against 15 mm for the two 16-pixel carriers alone) exceeds the error of the coarse depth: the coarse depth then selects the fringe order, and the phases place the depth within it. The contributions are: (1) a single-shot pipeline in which one fine-tuned network (DA-V2 [12]) predicts coarse depth and the wrapped phases of four superimposed carriers, and a ray-wise matcher fuses them without unwrapping logic; (2) a neighbour-consistency test that marks reliable pixels without a reference and re-matches the others; (3) matcher settings (prior width, phase noise) selected from four labelled physical objects and evaluated, without retraining, on objects not used for training or tuning; (4) an oracle-input analysis of what limits the result: the wrapped-phase error, not the coarse depth; and (5) a comparison with a scratch-trained network, less robust when objects are left out. The method is device-specific: the network and the matcher are tuned to one scanner, and generalisation is sought across objects measured with it. A new scanner needs its calibration, rendered training data and labelled scans of a few objects. II. R ELATED WORK 
+
+Single-shot fringe profilometry with networks. Networks have been trained to regress depth from one fringe image [4], [6], [13], to predict the intermediate phase quantities of phase-shifting analysis [5], [7], or to use the projected pattern design as a lever on accuracy [14]. Studies with simulated sensors report that depth-regression networks fall back on shape priors in place of the fringe signal, and that predicting a phase quantity first reduces this [10], [11], [15]. The present pipeline takes the second route without image-domain unwrapping. Geometry-constrained unwrapping [16] resolves the fringe order from the calibrated geometry; the matcher does so for superimposed carriers with a learned depth prior. 
+
+Depth foundation models. Depth Anything and its successor [12], [17] build on DINOv2 features [18] with a dense-prediction decoder [19]. A U-Net and a ViT without pre-training arXiv:2611.41609v1 [cs.CV] 30 Nov 2026 are compared with it (Sec. V-A). Depth completion [20] needs sparse measured depth and is not comparable. III. M ETHOD 
+
+Fig. 1 gives the overview. The camera–projector rig is calibrated so that a camera ray with depth z maps to a projector coordinate 
+
+(u(z), v (z)) . The pattern contains four carriers c = 1 . . . 4:sinusoids along the projector x axis with periods 10.67 and 16 projector pixels and along the y axis with the same periods. Their sum is the single projected image. 
+
+A. Network 
+
+Backbone. The backbone is DA-V2 Base [12], a DINOv2 ViT-B encoder [18] with a DPT decoder [19] and a metric-depth head ( dmax = 1 .5 m), fine-tuned in full. A full-resolution CNN branch (140k parameters) feeds the first two decoder convolutions (Fig. 1). Its zero-initialised outputs leave the pretrained network’s behaviour unchanged at the start of training. 
+
+Heads. In addition to the depth head, a phase head predicts the sine and cosine of the four wrapped phases, from which the phase φc = atan2( sc, c c) and the modulation mc = ∥(sc, c c)∥
+
+follow. It combines the 32-channel features of the second decoder convolution with those of a dilated-CNN or small five-level U-Net (feature-base width 16, 48 output channels, 1.9M parameters) applied directly to the input image. This path bypasses the encoder, whose 14 px patches cannot resolve the 10.67 px fringe period. An auxiliary order head predicts the absolute projector coordinates (u, v ) from the same features, the image, the pixel position and the detached coarse depth. It is used in training only. 
+
+Training. Training proceeds in three stages: (1) train public DA-V2 weights on synthetic Blender data alone, 8 epochs; (2) train the whole pipeline on synthetic Blender data, 8 epochs; and (3) 200 epochs on real scans, with a masked L1 depth loss on the pixels that have a reference. The two training stages share one loss, 
+
+L = Ldepth + λφLphase + λoLorder , (1) with λφ = 2 and λo = 0 .5 in the real-data stage. All stages use AdamW, batch size 2 and a cosine schedule; the backbone learns at a tenth of the head rate ( 5×10 −5, 8 epochs, synthetic stage; 2×10 −5, 200 epochs, real stage). The checkpoint is chosen on the illuminated validation MAE (the figurine’s held-out positions). 
+
+B. Ray-wise phase matching 
+
+The network provides two cues: a coarse metric depth zc and four wrapped phases. The matcher searches each camera ray for the depth that agrees best with both. For a pixel with camera ray r, the expected phase of carrier c at depth z is 
+
+ˆφc(z) = 2 π qc(z) − 12
+
+Pc
+
+, (2) where qc(z) is the projector x or y coordinate (according to the carrier orientation) of the ray point at depth z, including projector lens distortion, and Pc is the carrier period. The matcher minimises 
+
+J(z) = Cσ2
+
+> φ
+
+X
+
+> c
+
+wc
+
+1 − cos( φc − ˆφc(z))  + 12
+
+ z − zc
+
+σc
+
+2
+
+, (3) with normalised weights wc and C = 4 . The first term is the wrapped-phase misfit of all carriers; the second is a Gaussian prior centred on the coarse depth with width σc. The search covers z ∈ [zc − R, z c + R] with R = min(4 σc, 0.1 m),sampled every 0.5 mm and then refined at 0.02 mm around the minimum. Pixels with a phase magnitude below 0.25 in any carrier are excluded. Wrapped phases alone cannot determine the fringe order, since all four carriers agree again at regular depth intervals and the phase term therefore has equally deep minima. At 0.35 m these minima are 66 mm apart with all four carriers, and 15 mm with the two 16 px carriers alone. The coarse depth must therefore be accurate to about half the four-carrier spacing ( ±33 mm), so that the prior makes the minimum nearest to zc the deepest. The coarse depth thus selects the fringe order, and the phases then place the depth within that order to a fraction of a millimetre. Selecting the wrong minimum shifts the depth by one spacing. The margin between the best and second-best minimum of J
+
+serves as a per-pixel confidence measure for the next step. 
+
+C. Consistency and fill 
+
+A matched depth is called trusted if it lies within 1 mm of the median of its 9×9 neighbourhood. Pixels that deviate by more than 3 mm from that median are re-matched, with the median as the centre of a narrower prior (4 mm, window ±20 mm), for up to three rounds. Pixels outside the matched set are filled with the coarse depth plus a correction field interpolated from trusted pixels by normalised convolution at three scales. 
+
+D. Matcher settings 
+
+The prior width σc and the phase noise σφ describe the scatter of the coarse depth and of the wrapped phase. The 
+
+default matcher (first version, fixed before any tuning) uses 
+
+σc = 25 mm, σφ = 0 .3 rad, and an edge dead zone that excludes pixels near depth edges from matching. The tuned 
+
+matcher, σc = 10 mm, σφ = 0 .6 rad, no dead zone, was selected from a 3×3×2 grid search ( σc ∈ { 10 , 15 , 25 } mm, 
+
+σφ ∈ { 0.3, 0.45 , 0.6} rad, dead zone on/off) on the four tuning objects (angel, restoration piece, bell, figurine). On unseen objects, it achieves 86.7% vs 82.4% for the default matcher; a 50 mm prior gives 83.1%. The prior width accounts for most of the gain (dilated-CNN model, prior 10 mm, phase noise 0.3 rad, dead zone on or off: 86.6–87.0%). Priors of 5 mm or less are narrower than the 9 mm coarse-depth error, override the phases and fail (63–78% at 0.6 rad). Scores on the tuning objects (80.6––91.0%) measure fit, not generalisation, and cannot rank the settings. IV. E XPERIMENTAL SETUP 
+
+Scanner and data. All data come from one camera–projector scanner. 15,000 synthetic images are rendered in Blender with fringe image          
+
+> 1×832 ×1024
+> 4 carriers patch embed 14 px, 1 ch DINOv2 ViT-B 12 blocks DPT neck 4 scales head conv1 head conv2 (32 ch) conv3 sigmoid
+> ×1.5mcoarse depth zc
+> fringe CNN, full res. 140k, zero-init. U-Net, 5 levels base width 16, 1.9M phase head conv 3×3,1×1
+> 8 ch: sin ,cos
+> of x10 .67 , x 16 ,y10 .67 , y 16
+> order head (auxiliary) 2 conv 3×3,1×1(u, v )/100
+> training only ray-wise matching (Sec. III-B) consistency + fill (Sec. III-C) sub-mm depth + trusted mask calibrated rig (camera, projector)
+
+Fig. 1. Pipeline from one fringe image to depth. DA-V2 predicts the coarse depth zc; a phase head, fed by the 32-channel decoder features and a small U-Net on the raw image, predicts the sine and cosine of the four wrapped phases; an order head shapes the features during training only. The ray-wise matcher combines both outputs with the calibrated geometry, and the consistency step marks trusted pixels and fills the rest. Solid blue: pretrained DA-V2 part, fine-tuned; dashed blue: new module; dashed grey: auxiliary or external. 
+
+the calibrated rig, using 3D-printed models [21] as objects. Real data are turntable scans of six objects (41 evaluated scans): angel, restoration piece, bell, figurine and fossil (8 each) and the benchmark (1). 
+
+Scenes and objects. A scene is one scan (an object at one turntable position), an object is the whole physical item. A test scan is an unseen scene if its object occurs in training at other positions and an unseen object if no scan of it is in training or in the matcher selection. Both are tested and are not pooled. 
+
+Seen scenes: the angel, restoration piece, bell, and figurine; scored seen scans are in training, so their numbers measure fit. Unseen scenes: the seen figurine, evaluated on 8 held-out positions. Unseen objects: the fossil and the benchmark. 
+
+Scope and reference. The target is depth in the illuminated region: only there does the image carry fringe information and a reference exist. It is 17% of the evaluation grid (20% on the unseen objects). The rest carries no phase information and is not scored. The evaluated pixels are the illuminated pixels with a valid reference (87% of the illuminated pixels on the unseen objects, 92% on all scans). The reference depth is computed from the three-step phase of each carrier and the calibration. It shares its phase source with the method; a CAD model of the benchmark orbs checks it (reference minus CAD: MAE 0.20 mm, 99.4% within 1 mm). 
+
+Metrics. All metrics are computed over the evaluated pixels. 
+
+Within denotes the share of pixels with an error below 1 mm. MAE90 is the mean error over the 90% of pixels with the smallest errors. It is reported because a few wrong-order pixels (errors above 5 mm) can dominate the MAE. The trusted pixels (Sec. III-C) are scored separately; the mask itself needs no reference. V. R ESULTS 
+
+A. The combination against each part alone 
+
+Table I and Fig. 2 compare the outputs on the unseen objects. The coarse depth has a MAE of 9.3 mm, with 6.8% of the evaluated pixels within 1 mm. A depth-only DA-V2 performs worse (12.1 mm, 2.1% trained on real data only; 10.5 mm, 12.8% with the synthetic stage), so the gain comes from the phases and the matcher rather than from a better coarse depth. With the matcher, FTP phases reach 58.2% within 1 mm and the U-Net network phases 82.4% (default settings) and 86.7%, with a MAE of 2.47 mm and a MAE90 of 0.26 mm. Of the evaluated pixels, 91.2% are trusted. On these trusted pixels, 92.2% are within 1 mm (MAE 1.62 mm, MAE90 0.04 mm), but 7.4% of them have errors above 5 mm, and 76% of those lie in coherent patches of at least 25 pixels, which the trust test cannot detect. On the figurine (an unseen scene, Table II) the matcher gives 0.58 mm MAE and 95.8% within 1 mm, against 1.6 mm and 45% for a depth-only network. 
+
+Network. A U-Net of the same design trained from scratch with the same heads, data and recipe (Table I) achieves a higher share within 1 mm (89.5% vs 86.7%; 89.1–89.8% over three seeds), a lower MAE90 (0.06 vs 0.26 mm), and a larger trusted share (93.1% vs 91.2%). Its MAE is not lower (2.82 mm, and 2.8–5.1 mm over its seeds, against 2.47 mm), because its failures are larger. Table II splits this by object: the U-Net is better on the fossil (90.9% against 87.2%) but worse on the single benchmark scan (72.8% against 80.6%; MAE 15.3 mm, 15.3–46.9 mm over its seeds, against 2.0 mm). A ViT backbone without pre-training fails (9.3% within 1 mm, MAE 25.8 mm on the unseen objects). Replacing the U-Net phase branch of the DA-V2 with a dilated CNN performs worse overall, see Table I. 
+
+Leave-one-object-out. The lower block of Table II retrains both networks, using the dilated phase-branch variant for DA-V2. One of the four tuning objects is excluded from training and tested on both networks using its 8 scans. The matcher settings remain unchanged. With the DA-V2, the share within 1 mm falls to 49–55% on the angel, bell and restoration piece, and to 89.1% on the figurine (94.7% when it is in training, same variant). DA-V2 outperforms the scratch U-Net on three of the four held-out objects (angel, bell, figurine), with 3–5 times lower MAE; the scratch U-Net performs better on the restoration piece (69.1% vs 54.3%). The pre-trained backbone is thus not needed for typical pixels on unseen objects in Table I, but it breaks down less on new objects. 
+
+B. Which parts of the combination matter 
+
+With the network outputs fixed, removing the consistency re-matching gives a smaller but more accurate trusted subset (86.4% trusted, 94.4% within 1 mm) and fewer pixels within 1 mm overall. Fig. 2. Results on the first evaluation scan of each unseen object (fossil above, benchmark below), using the tuned matcher. Left to right: input, coarse-depth error, final depth, final error and trust mask; units and colour scales are given above each column. On the fossil, most remaining errors are wrong-order pixels on the body; this scan has 73% within 1 mm (87.2% over all fossil scans). TABLE I DEPTH ACCURACY ON EVALUATED PIXELS OF THE UNSEEN OBJECTS 
+
+(FOSSIL AND BENCHMARK ; 9 SCANS ). MAE AND MAE90 ARE REPORTED IN MM . FTP: F OURIER -TRANSFORM PHASES WITH THE SAME MATCHER .“U-N ET BRANCH ” DENOTES THE PHASE BRANCH OF DA-V2; “U-N ET 
+
+(SCRATCH )” DENOTES A SEPARATELY TRAINED NETWORK .
+
+Output Within MAE MAE90 Trusted Depth-only, real data only 2.1% 12.08 – –Depth-only, + synthetic stage 12.8% 10.49 – –DA-V2 coarse depth 6.8% 9.31 – –FTP phases + matcher 58.2% 5.19 2.81 –U-Net branch, default matcher 82.4% 5.07 1.10 87.5% 
+
+U-Net (scratch), same recipe 89.5% 2.82 0.06 93.1% 
+
+trusted pixels only 93.7% 1.76 0.04 –DA-V2, CNN branch (ours) 85.9% 2.53 0.33 89.3% 
+
+DA-V2, U-Net branch (ours) 86.7% 2.47 0.26 91.2% 
+
+trusted pixels only 92.2% 1.62 0.04 –
+
+TABLE II ACCURACY WITHIN 1 MM AND MAE ( MM ) PER TEST SET FOR DA-V2 WITH THE U-N ET PHASE BRANCH AND A SCRATCH U-N ET . U PPER BLOCK : ALL TUNING OBJECTS INCLUDED IN TRAINING . L OWER BLOCK :
+
+> LEAVE
+
+-ONE -OBJECT -OUT EVALUATION (DA-V2 WITH THE DILATED PHASE -BRANCH VARIANT ), WITH EACH OBJECT TESTED ON ITS 8 SCANS .
+
+DA-V2 U-Net (scratch) Test set (scans) Within MAE Within MAE Figurine (8) 95.8% 0.58 96.7% 0.69 Fossil (8) 87.2% 2.51 90.9% 1.80 Benchmark (1) 80.6% 1.96 72.8% 15.29 
+
+Object left out of training 
+
+Angel (8) 49.3% 8.51 42.3% 24.85 Bell (8) 54.8% 9.14 30.2% 27.81 Restoration (8) 54.3% 13.13 69.1% 9.69 Figurine (8) 89.1% 2.18 67.4% 10.09 
+
+All four carriers are needed. Using the two 16-pixel carriers reduces the share within 1 mm on unseen objects from 86.7% to 58.9%. Using three carriers loses 10–19%, while the two 10.67-pixel carriers alone achieve 42.6%. 
+
+The carriers must be matched jointly. Unwrapping each carrier independently against the coarse depth, as in classical reference-based phase unwrapping, yields 10–20% within 1 mm, because a coarse error of 7–10 mm is too large to resolve a 10– 15 mm period; the four carriers together have a 66 mm period that it can resolve (85.2% within 1 mm before clean-up). 
+
+C. What limits the result 
+
+Wrong-order pixels dominate the remaining errors: with the de-fault matcher, 15.9% of evaluated pixels across all scans exceed 5 mm error, almost always by one fringe order. To isolate the source, each matcher input is separately replaced with reference data, while the other remains network-predicted. Ideal phases 
+
+are derived from reference depth and calibration. Reference coarse depth adds 5 mm Gaussian noise to the reference depth, within the ±33 mm tolerance. The network remains unchanged, isolating error sources rather than retraining potential. 
+
+Ideal phases (network coarse depth) remove about 80% of the wrong-order pixels, reducing their share from 15.9% to 2.9%. 
+
+Reference coarse depth (network phases) lowers the share from 15.9% to 14.4%; with 15 mm noise it rises to 18.0%. Replacing both leaves 1.8%. The network’s coarse depth (MAE 5.7 mm over all scans) is well within tolerance, so the phase error is the main source of wrong orders. Wrong orders are frequent at low-modulation pixels (3.9% of pixels, 60% wrong) and depth edges (1.7%, 37%), but these hold about 15% and 4% of all wrong-order pixels; most occur at ordinary pixels with moderate phase error. A contrast-weighted phase loss and a refinement stage did not help the dilated-CNN variant. Network inference takes 0.15 s and matching with consistency and fill 0.27 s per image (RTX 4080), so the benefit of single-shot acquisition is the absence of motion between frames, not speed. VI. D ISCUSSION AND CONCLUSION 
+
+We combined a fine-tuned depth network with ray-wise multi-carrier phase matching, so that a single fringe image gives both a depth map and a trust mask. The network supplies a coarse depth and the wrapped phases of four superimposed carriers. The coarse depth is too inaccurate on its own (MAE 9.3 mm), but it is accurate enough to jointly select the fringe order of the four carriers. On the two unseen objects, 86.7% of the evaluated pixels are within 1 mm of the reference, 91.2% are trusted, and 92.2% of the trusted pixels are within 1 mm. A U-Net trained from scratch reaches a slightly higher share on these objects (89.5%), but its errors on a new object are larger, and it is worse than the pre-trained model on three of the four objects left out of training (Table II). The pre-trained model is therefore the more reliable choice for new objects. REFERENCES [1] S. S. Gorthi and P. Rastogi, “Fringe projection techniques: Whither we are?” Optics and Lasers in Engineering , vol. 48, no. 2, pp. 133–140, 2010. [2] S. Zhang, “High-speed 3D shape measurement with structured light methods: A review,” Optics and Lasers in Engineering , vol. 106, pp. 119–131, 2018. [3] M. Takeda and K. Mutoh, “Fourier transform profilometry for the automatic measurement of 3-D object shapes,” Applied Optics , vol. 22, no. 24, pp. 3977–3982, 1983. [4] S. Van der Jeught and J. J. J. Dirckx, “Deep neural networks for single shot structured light profilometry,” Optics Express , vol. 27, no. 12, pp. 17 091–17 101, 2019. [5] J. Qian, S. Feng, Y. Li, T. Tao, J. Han, Q. Chen, and C. Zuo, “Single-shot absolute 3D shape measurement with deep-learning-based color fringe projection profilometry,” Optics Letters , vol. 45, no. 7, pp. 1842–1845, 2020. [6] H. Nguyen, Y. Wang, and Z. Wang, “Single-shot 3D shape reconstruction using structured light and deep convolutional neural networks,” Sensors ,vol. 20, no. 13, p. 3718, 2020. [7] S. Feng, Q. Chen, G. Gu, T. Tao, L. Zhang, Y. Hu, W. Yin, and C. Zuo, “Fringe pattern analysis using deep learning,” Advanced Photonics , vol. 1, no. 2, p. 025001, 2019. [8] C. Zuo, J. Qian, S. Feng, W. Yin, Y. Li, P. Fan, J. Han, K. Qian, and Q. Chen, “Deep learning in optical metrology: a review,” Light: Science & Applications , vol. 11, p. 39, 2022. [9] R. G. Evans, E. Devlieghere, R. Keijzer, J. J. J. Dirckx, and S. Van der Jeught, “Deep learning for single-shot structured light profilometry: A comprehensive dataset and performance analysis,” Journal of Imaging ,vol. 10, no. 8, p. 179, 2024. [10] A. Haroon, A. Lakshman, C. Fleming, and B. Li, “Diagnosing shape-prior shortcuts in long-range single-shot fringe projection profilometry,” 2026, arXiv:2606.17093. [11] A. Haroon, C. Fleming, and B. Li, “Repairing shape-prior short-cuts in long-range single-shot fringe projection profilometry,” 2026, arXiv:2607.11928. [12] L. Yang, B. Kang, Z. Huang, Z. Zhao, X. Xu, J. Feng, and H. Zhao, “Depth Anything V2,” in Advances in Neural Information Processing Systems (NeurIPS) , 2024. [13] Y. Cai, M. Guo, C. Wang, X. Lu, X. Zeng, Y. Sun, Y. Ai, S. Xu, and J. Li, “TTFDNet: Precise depth estimation from single-frame fringe patterns,” 
+
+Sensors , vol. 24, no. 14, p. 4733, 2024. [14] R. G. Evans, S. Bordo, J. J. J. Dirckx, and S. Van der Jeught, “Pattern matters: The impact of projection patterns on deep learning 3-D profilometry,” IEEE Transactions on Instrumentation and Measurement ,vol. 74, pp. 1–18, 2025. [15] A. Haroon, A. Lakshman, B. Balasubramaniam, and B. Li, “VIRTUS-FPP: Virtual sensor modeling for fringe projection profilometry in NVIDIA isaac sim,” IEEE Sensors Journal , 2026, preprint arXiv:2509.22685; IEEE Xplore article number 11554253. [16] Y. An, J.-S. Hyun, and S. Zhang, “Pixel-wise absolute phase unwrapping using geometric constraints of structured light system,” Optics Express ,vol. 24, no. 16, pp. 18 445–18 459, 2016. [17] L. Yang, B. Kang, Z. Huang, X. Xu, J. Feng, and H. Zhao, “Depth Anything: Unleashing the power of large-scale unlabeled data,” in 
+
+Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2024. [18] M. Oquab, T. Darcet, T. Moutakanni et al. , “DINOv2: Learning robust visual features without supervision,” Transactions on Machine Learning Research , 2024. [19] R. Ranftl, A. Bochkovskiy, and V. Koltun, “Vision transformers for dense prediction,” in Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , 2021, pp. 12 179–12 188. [20] B. Balasubramaniam, V. Suresh, Y. Cheng, J. Li, and B. Li, “Application-driven multi-modal depth completion in fringe projection profilometry,” 
+
+Optics and Lasers in Engineering , vol. 200, p. 109587, 2026. [21] Q. Zhou and A. Jacobson, “Thingi10K: A dataset of 10,000 3D-printing models,” 2016, arXiv:1605.04797. Supplementary Material for PG-MCPM: Physics-Guided Multi-Carrier Phase Matching with Learned Depth for Single-Shot 3D Profilometry 
+
+Rhys G. Evans a,* , Siddhartha Mishra b, and Sam Van der Jeught a
+
+> a
+
+Industrial Vision Lab (InViLab), Faculty of Applied Engineering, University of Antwerp, Groenenborgerlaan 179, Antwerp, 2020, Belgium 
+
+> b
+
+Seminar for Applied Mathematics (SAM), Department of Mathematics, ETH Zurich, Rämistrasse 101, Zurich, 8092, Switzerland 
+
+> *
+
+Corresponding author: R. G. Evans, rhys.evans@uantwerpen.be The main paper is self-contained. This document provides the evidence behind its statements: how the network is adapted and trained, how the matcher is set up, how it compares with other networks and classical methods, and how it behaves under noise and incorrect calibration. Each section starts with a one-line summary, and Table S1 links the main paper’s statements to the sections that support them. S1. R EADING GUIDE 
+
+S1.1 Conventions 
+
+All tables follow the main paper’s conventions.  
+
+> •
+
+Evaluated pixels. The illuminated pixels with a valid refer-ence depth. The reference is computed from the three-step phase of each carrier and the calibration (Section S2).  
+
+> •
+
+Metrics. Within is the share of evaluated pixels with an error below 1 mm. MAE is in mm. MAE90 is the mean error over the 90% of pixels with the smallest errors. Wrong order 
+
+is an error above 5 mm. Trusted pixels lie within 1 mm of the median of their 9×9 neighbourhood; Trusted within is Within among the trusted pixels.  
+
+> •
+
+Scan sets. All is the 41 evaluated scans, Unseen is the fossil and the benchmark (9 scans). Section S2 defines seen scenes, unseen scenes and unseen objects.  
+
+> •
+
+Matcher. Tuned : prior σc = 10 mm, phase noise σφ =0.6 rad, no dead zone. Default : 25 mm, 0.3 rad, dead zone on. Values are tuned unless the caption says “default”.  
+
+> •
+
+Shaded rows. In tables that compare variants, a shaded row marks the setting or model that the main paper uses, so that the alternatives can be read against it.  
+
+> •
+
+Intervals and seeds. Intervals are 95% bootstrap intervals over scans (2000 draws). Results are for one network seed unless a table shows several. 
+
+S1.2 Networks 
+
+This document includes four networks. The first two share the DA-V2 Base backbone and the 140k-parameter full-resolution fringe branch of the main paper. They differ in the small convolutional path that feeds the phase head (the phase CNN ,defined in Section S4.1).  
+
+> •
+
+DA-V2 is the final network of the main paper, with a five-level U-Net as phase CNN (1.9M parameters).  
+
+> •
+
+Dilated is the variant with a dilated stack as phase CNN (132k parameters). Most training ablations were run on it, so it is marked “dilated” wherever it is used. Both give similar results (Table S21).  
+
+> •
+
+U-Net (scratch) (69.8M) and ViT (scratch) (40.6M) are the networks without pre-training of Section S7.2.  
+
+> •
+
+The U-Net (124M) and ViT (89M) of Section S3 are earlier baselines for a different task (depth from one fringe) and are not the networks of Section S7.2. 
+
+S1.3 Where to find what 
+
+Table S1 lists where the main paper’s statements are supported. S2. E VALUATION SETS AND ERROR STATISTICS 
+
+Seen scenes measure fit; only the unseen objects and the leave-one-object-out runs measure generalisation to new objects. 91% of the evaluated pixels on the unseen objects are trusted. S2.1 Scenes and objects 
+
+A scene is one scan: an object at one turntable position. An 
+
+object is the physical item. A test scan is an unseen scene if its object occurs in training at other positions, and an unseen object if no scan of it is in training or was used to select the matcher settings. Both kinds are tested and not pooled. The four tuning objects are the angel, restoration piece, bell and figurine. Table S2 lists the sets.  
+
+> •
+
+Seen scenes (angel, restoration piece, bell): all scans are in training, so the numbers measure fit.  
+
+> •
+
+Unseen scene (figurine): trained on the other turntable positions, evaluated on eight held-out ones. It tests new views of a known object. These positions also serve as validation scans for checkpoint selection (Section S4), so the result is slightly optimistic. TABLE S1 STATEMENTS OF THE MAIN PAPER AND THE SECTIONS THAT SUPPORT THEM .
+
+Statement in the main paper Evidence Unseen vs seen scenes and objects; pixel counts Section S2 Tail of the trusted error; 76% in coherent patches Section S2, Table S6 Adaptation of DA-V2 to fringe images Section S3 Contribution of the training stages; depth-only baselines Section S4 Minima 66 mm and 15 mm apart; coarse depth within ±33 mm Section S5, Fig. S3 Tuned vs default matcher; the 18-point grid Section S5.2 Single carriers cannot unwrap; carrier sub-sets; carrier design Section S5.3, Sec-tion S5.4 Trust rule, clean-up, edge dead zone Section S6 Seeds; leave-one-object-out; U-Net and ViT Section S7 and Sec-tion S7.2 FTP phases; wrong-order pixels; oracle swaps Sections S8.1 and S8.3 Calibration, new rig, noise, CAD check, run time Section S9 
+
+TABLE S2 REAL -SCAN EVALUATION SETS (DA-V2, TUNED MATCHER ): SHARE WITHIN 1 MM WITH ITS 95% INTERVAL OVER SCANS , MAE ( MM ) AND TRUSTED SHARE . T HE BENCHMARK IS A SINGLE SCAN AND HAS NO INTERVAL .Category Set (scans) Within [95%] MAE Trusted Seen scenes Angel (8) 85.5% [79.1, 90.9] 1.28 82.9% Restoration (8) 93.8% [92.5, 95.1] 0.62 91.3% Bell (8) 92.7% [90.8, 94.9] 0.77 89.7% Unseen scene Figurine, held-out (8) 95.8% [95.1, 96.4] 0.58 93.5% Unseen objects Fossil (8) 87.2% [80.1, 93.5] 2.51 92.0% Benchmark (1) 80.6% – 1.96 81.8% Fossil + benchmark (9) 86.7% [79.8, 92.5] 2.47 91.2% Mixed All (41) 91.7% [89.4, 93.5] 1.15 90.9%  
+
+> •
+
+Unseen objects (fossil, benchmark): the main result.  
+
+> •
+
+Leave-one-object-out (LOOO) removes a tuning object from training and turns it into an unseen object (Section S7). Claims about new objects use only unseen objects and LOOO runs. The 41-scan row mixes all kinds. The categories are not ordered by difficulty. The angel, a seen scene, scores below the unseen fossil because the objects differ in shape and surface. The figurine scores higher as an unseen scene (95.8%) than as an unseen object (89.1%, Table S23). The reference shares its phase source with the method, so Section S9.4 checks it against a CAD model. 
+
+S2.2 Pixel accounting 
+
+Table S3 gives the pixel counts. The evaluated pixels are 92% of the illuminated pixels on all scans and 87% on the unseen objects; pixels without a reference are not scored. Table S4 counts pixels within 1 mm against three denominators: pixels with a reference, illuminated pixels, and all pixels in the evaluation grid. Of the 8.7 million grid pixels across the 41 
+
+TABLE S3 PIXEL COUNTS OF THE EVALUATION SETS .
+
+Scans Grid Illuminated With reference All (41) 8,732,672 1,444,239 1,329,160 Unseen (9) 1,916,928 378,932 330,605 
+
+TABLE S4 PIXELS WITHIN 1 MM (DA-V2, TUNED MATCHER ). R EF . = PIXELS WITH A REFERENCE ; I LLUM . = ILLUMINATED PIXELS ; G RID = ALL PIXELS OF THE EVALUATION GRID (T ABLE S3). C OUNTS IN THOUSANDS .
+
+Scans Depth Pixels <1 mm of ref. of illum. of grid All (41) Coarse 1329 181 13.6% 12.5% 2.1% Final 1329 1219 91.7% 84.4% 14.0% Final, trusted 1208 1166 87.7% 80.7% 13.3% Unseen (9) Coarse 331 22 6.8% 5.9% 1.2% Final 331 287 86.7% 75.6% 15.0% Final, trusted 302 278 84.1% 73.4% 14.5% 
+
+TABLE S5 ERROR STATISTICS (MM ) OF THE PIXEL SETS OF TABLE S4 (DA-V2, 
+
+> TUNED MATCHER
+
+). T AIL 10 = SHARE OF THE SUMMED ERROR FROM THE WORST 10% OF THE PIXELS .                                                   
+
+> Scans Pixel set MAE RMSE MAE90 RMSE90 Median <1 mm Tail10 All Coarse 5.73 7.99 4.31 5.37 4.14 13.6% 32.2% Final 1.15 4.84 0.06 0.09 0.04 91.7% 95.6% Trusted 0.65 3.74 0.04 0.06 0.03 96.5% 94.2% Not trusted 6.06 10.84 3.64 5.79 2.31 43.6% 46.0% Unseen Coarse 9.31 11.88 7.54 8.99 7.87 6.8% 27.2% Final 2.47 7.77 0.26 1.20 0.03 86.7% 90.5% Trusted 1.62 6.33 0.04 0.07 0.03 92.2% 97.5% Not trusted 11.29 16.48 8.45 12.07 7.84 29.6% 32.7%
+
+scans, 14.0% are final-depth pixels within 1 mm, compared with 2.1% for the coarse depth. For unseen objects, this is 15.0% versus 1.2%. The trusted pixels carry 96% of the sub-millimetre pixels (1.17 of 1.22 million) and make up 90.9% of the evaluated pixels. Table S5 gives the error statistics of the same pixel sets. Tail10 is the share of the summed error from the worst 10% of pixels. For the final depth, it is 96%, which is why the MAE (1.15 mm) is about twenty times the MAE90 (0.06 mm) and the two are reported together. 
+
+S2.3 Tail of the trusted error 
+
+Table S6 gives percentiles of the absolute error and the spatial layout of the trusted pixels above 5 mm. The trusted pixels are precise up to the 90th percentile (0.30 mm on the unseen objects) and then have a tail of wrong-order pixels. Of the trusted pixels above 5 mm, 76% (unseen) and 73% (all scans) lie in connected patches of at least 25 pixels, and 58% and 57% in patches of at least 100 pixels. Most of them are coherent regions that a neighbourhood test cannot reject. S3. A DAPTING DA-V2 TO FRINGE DEPTH REGRESSION 
+
+The training recipe matters far more than the choice of adapter or fringe module. A depth-only network does not use the fringe TABLE S6 ABSOLUTE ERROR PERCENTILES (MM ) OF THE EVALUATED AND THE TRUSTED PIXELS (UPPER BLOCK ), AND THE TRUSTED PIXELS ABOVE          
+
+> 5MM ,THEIR SHARE OF THE TRUSTED PIXELS AND THE SHARE LYING IN CONNECTED PATCHES (8-NEIGHBOURHOOD )OF AT LEAST 25 AND 100
+> PIXELS (LOWER BLOCK ). DA-V2, TUNED MATCHER .
+
+Scans Pixels p50 p90 p95 p99 Mean Unseen Evaluated 0.03 9.50 22.06 34.97 2.47 Trusted 0.03 0.30 14.94 33.20 1.62 All Evaluated 0.04 0.39 8.28 25.93 1.15 Trusted 0.03 0.18 0.36 22.59 0.65 Scans Pixels >5 mm Share Patch ≥ 25 Patch ≥ 100 
+
+Unseen 22,388 7.42% 76.1% 58.2% All 39,865 3.30% 72.8% 57.0%           
+
+> TABLE S7 SYNTHETIC TEST MAE ( MM ), FULL TEST SET ,THREE -SEED MEANS .U-N ET AND VITARE THE EARLY BASELINES ,NOT THE NETWORKS OF
+> SECTION S7.2. 1024 PX :1024 ×832 INPUT .
+
+Model Trainable GPU-h MAE U-Net, from scratch 124M 20 9.91 ViT, from scratch 89M 12 13.78 DA-V2-S, QLoRA 2.8M 1.5 8.05 DA-V2-S, full + branch 25M 3.0 7.07 DA-V2-B, QLoRA 5.6M 2.6 6.89 DA-V2-B, full + branch 97M 4.8 6.10 DA-V2-B, full + branch, 1024 px 97M 20.5 5.03 
+
+as a measurement, which motivates the main paper’s phase outputs. 
+
+Question. Which adaptation choices matter when DA-V2 regresses depth from a single fringe image? 
+
+Setting.  
+
+> •
+
+Data. 15,000 Blender renders of the calibrated rig (three scene groups, 80/10/10 split per image), one sinusoidal fringe of period 4–7 projector pixels, depth labels in a 0– 1.5 m window.  
+
+> •
+
+Models. DA-V2 Small (S) and Base (B) [1], adapted frozen, with QLoRA (rank 32, 4-bit) [2], [3], or in full. The fringe-specific additions follow adapter designs for dense prediction [4]. Baselines are a U-Net [5] and a plain ViT [6]. Models are built with timm [7], and the gradient-mixed loss follows [8].  
+
+> •
+
+Metrics. MAE in mm over all pixels, and the shape error left after a per-image scale and offset. Values are three-seed means with 95% bootstrap intervals over test images.  
+
+> •
+
+Caveat. The split is per image, so this is a controlled benchmark and not a test of unseen objects. Table S7 reports the full test set. The percentages in the text below are computed on the test images of scene groups 2 and 3, as in Fig. S1, so they do not follow directly from Table S7. 
+
+The training recipe dominates. Compared with the legacy loop (constant rate, no schedule or EMA, last-epoch weights), the recipe reduces the test MAE of QLoRA-S by 40% (15.0 to 9.1 mm) and of full fine-tuning of S by 50% (15.5 to 7.8 mm). The recipe includes normalised input, a cosine schedule, EMA, separate rates for the head and backbone, and checkpoint se-lection on validation data. 96–97% of the test images improve. 
+
+Capacity and mode matter. Base beats Small by 16% (full) and 17% (QLoRA). Base with QLoRA and 5.6M trainable parameters matches Small with full fine-tuning. A frozen backbone gives 127 mm with the legacy recipe, and the CNN branch removes 68% of that error. Both the U-Net and the ViT are clearly worse (Table S7). The 512-pixel Base model runs in 13.5 ms per frame (58 ms at 1024 ×832 ). 
+
+Fringe modules add little once the backbone is trained. The full-resolution CNN branch changes the full-S error by −1.2% 
+
+[−2.0, −0.4], encoder feature injection by +0 .9% [+0 .1,
+
++1 .7] and a final 5×5 refinement convolution by −0.1% 
+
+[−0.7, +0 .5]. All are below 2%, against 40–50% for the recipe. Stronger regularisation (drop-path 0.1, weight decay 0.05) raises the error by 27%. 
+
+A scanner-aware loss trades global for working-range er-ror. Weighting by depth range (0.30–0.60 m) and illumination raises the plain MAE (7.41 against 6.10 mm) and lowers it within the working range by 15%. 
+
+A depth network alone relies on shape. A per-image scale and offset removes 46% of the MAE (6.10 to 3.30 mm), and lit pixels are not more accurate than unlit ones (lit/unlit ratio 1.0–1.15). A depth-only network does not use the fringe as a measurement. This motivates the phase outputs of the main paper. S4. T RAINING ON REAL SCANS 
+
+The real-data stage is essential; the synthetic stages mainly improve the coarse depth, and the gain over a depth-only network comes from the phases and the matcher. Separate training of phase and depth does not beat joint training. S4.1 Phase head and phase CNN 
+
+Two small convolutional paths operate on the raw image alongside the pre-trained network (Fig. S2). The fringe branch 
+
+(135k parameters) is part of both networks. It consists of a two-convolution stem at full resolution (32 channels), a stride-2 stage of three convolutions (64 channels) and afusion convolution (32 channels), each with 3×3 kernels, group normalisation and ReLU. Its features are added to the DA-V2 head through zero-initialised 1×1 projections, before head.conv1 (64 channels, half resolution) and before 
+
+head.conv2 (32 channels, full resolution). At initialisation, the network therefore equals the plain DA-V2. The phase CNN reads the input image (one channel) and produces 48 channels at full resolution. These are concatenated with the 32-channel features of head.conv2 and with the image itself (81 channels in total) and passed to the phase head: a 3×3 convolution with 64 channels and ReLU, a second one, and a 1×1 convolution to the eight outputs 
+
+(sin φc, cos φc), c ∈ { x10 .67 , x 16 , y 10 .67 , y 16 }. The two phase-CNN variants differ as follows. 5 10 20 50 100 Test MAE (mm) U-Net, constant LR U-Net, recipe ViT, recipe Frozen-S Frozen-S + CNN branch legacy (constant LR) + eval fixes + input norm + cosine + EMA legacy (constant LR) + eval fixes + norm, split LRs, cosine, EMA + CNN branch QLoRA-B Full-B + CNN branch + encoder injection + final 5×5 conv + stronger regularisation trained on scenes 2+3 only 1024×832 input (other renders) SL loss, 512×512 SL loss, 1024×832 (other renders)       
+
+> 38.3 11.49 16.18 127.3 40.9 15.17 14.99 13.78 9.06 16.73 15.54 7.84 7.75 7.50 6.52 6.57 6.51 8.27 6.41 4.99 8.40 6.16
+> Trained from scratch Frozen backbone (legacy recipe) Recipe ladder, QLoRA-S Recipe ladder, Full-S Backbone size (recipe) Fringe components (each added to Full-B + CNN branch) Regularisation and data (Full-B + CNN branch) Resolution and loss (Full-B + CNN branch)
+> −10 −10110 Seed deviation (%)
+> 0.50 0.75 1.00 Lit / unlit MAE
+
+Fig. S1. Three-seed mean test MAE for the adaptation choices (left), per-seed deviation (middle) and the lit/unlit MAE ratio (right). Grey: legacy or from scratch; dark blue: recipe; green: backbone size; pink: fringe components; amber: regularisation and data; light blue: resolution and loss.  
+
+> •
+
+U-Net (final network, 1.94M parameters). Five levels with channel widths 16, 32, 64, 128 and 256. Each level is two 3×3 convolutions without bias, each followed by batch normalisation and ReLU. The encoder halves the resolution by 2×2 max-pooling. The decoder doubles it with a 2×2 transposed convolution that halves the channels, concatenates the skip connection of the same level and applies the double convolution. A final 1×1 convolution gives the 48 output channels, without activation. No pre-padding and no coordinate channels. This is the design of the scratch U-Net of Section S7.2, with base width 16 instead of 64 and the heads removed.  
+
+> •
+
+Dilated stack (dilated variant, 104k parameters). Six 
+
+3×3 convolutions with ReLU and 48 channels each, at full resolution, with dilations 1, 1, 2, 4, 8 and 1, and without normalisation. The receptive field is 35 px, a few fringe periods, so the local phase can be read from the image, which the encoder’s 14 px patches cannot resolve. With the wider input of the phase head it adds 132k parameters to the network. The depth head, the order head, the data and the training are identical. The two give similar results (Table S21): 86.7% within 1 mm on the unseen objects for the U-Net path and 85.9% for the dilated stack. Most ablations of this section use the dilated variant, with the default matcher unless stated. 
+
+S4.2 Training stages 
+
+The training chain has four stages, each starting from the previous stage’s weights.  
+
+> •
+
+Stage 0. The public Depth Anything V2 Base weights (DINOv2 ViT-B encoder with DPT decoder), which contain no fringe knowledge.  
+
+> •
+
+Stage 1. Synthetic renders of the calibrated rig with a crossed fringe pattern, 8 epochs. The from-scratch networks of Section S7.2 do not have this stage.  
+
+> •
+
+Stage 2. Synthetic renders with the four-carrier pattern, 8 epochs, learning rate 5×10 −5 for the head and a tenth of that for the backbone, phase and order weights 0.5, EMA 0.999. The network predicts depth, the four wrapped phases and the projector coordinates.  
+
+> •
+
+Stage 3. Real scans, 200 epochs, masked L1 depth loss on pixels with a reference, phase weight 2.0, order weight 0.5, learning rate 2×10 −5 (backbone factor 0.1). The checkpoint is selected on the illuminated MAE of the validation scans, which are the held-out positions of the figurine. Table S8 leaves out one stage at a time and always keeps the real stage: 0–2–3 (no crossed-fringe stage), 0–1–3 (no four-carrier stage) and 0–3 (real data only, from the public weights). “Coarse MAE” is the error of the network depth before the matching. A synthetic-only chain (0–1–2) evaluated zero-shot on the real scans has no pixel within 1 mm and a coarse error of (a) Phase head      
+
+> image 1 ch phase CNN, (b) or (c) 48 ch decoder (conv2) features 32 ch image (skip) 1 ch concat 81 ch conv 3×3
+> 64 ch, ReLU conv 3×3
+> 64 ch, ReLU conv 1×1
+> 8 ch
+> (sin ,cos) of 4 carriers
+
+(b) U-Net phase CNN (final network), 1.94M parameters    
+
+> 16 32 64 128 256 128 64 32 16 pool up 1 ch 48 ch
+> 1×1
+> Blue box: two 3×3convolutions (no bias), each with batch norm and ReLU; the number is the output width. Dashed: skip connection (concatenation).
+
+(c) Dilated phase CNN (variant), 104k parameters               
+
+> image 1 ch conv 3×3
+> d= 1
+> conv 3×3
+> d= 1
+> conv 3×3
+> d= 2
+> conv 3×3
+> d= 4
+> conv 3×3
+> d= 8
+> conv 3×3
+> d= 1 48 ch 48 channels in every layer, ReLU, no normalisation, dilation d; receptive field 35 px
+
+Fig. S2. Structure of the phase head and of the two phase CNNs. (a) The phase CNN output, the 32-channel features of the second decoder convolution and the image are concatenated and mapped to the eight phase outputs. (b) Five-level U-Net with base width 16, used in the final network. (c) Dilated stack of the dilated variant. TABLE S8 TRAINING STAGES (DILATED , DEFAULT MATCHER , ALL 41 SCANS ). 
+
+Stages Trusted Within MAE Coarse MAE Full chain, seed 0 82.7% 81.0% 5.29 6.57 Full chain, seed 1 82.9% 81.1% 5.25 6.43 Without crossed stage 80.0% 78.9% 6.30 7.91 Without four-carrier stage 77.1% 75.4% 6.13 7.33 Real data only (public DA-V2) 68.5% 69.2% 10.61 13.19 
+
+about 207 mm, which shows the gap between the real scanner and the renders. The synthetic stages mainly improve the coarse depth. Real data alone gives a coarse MAE of 13.2 mm, twice that of the full chain (6.6 mm), and the lowest trusted share (68.5% against 82.7%). Of the two synthetic stages, the four-carrier stage matters more: leaving it out reduces the share within 1 mm by 5.6% (81.0% to 75.4%), against 2.1% (to 78.9%) for the crossed-fringe stage. The MAE does not separate them (6.13 and 6.30 mm). The second seed of the full chain differs by 0.04 mm in MAE and 0.1% in Within, so these differences exceed seed variation. The crossed-fringe stage was trained for only 8 synthetic epochs, so its small contribution may partly reflect the short training. 
+
+S4.3 Depth-only baselines 
+
+DA-V2 trained for depth only, with the same real data, epochs and recipe, is close to the reference on the objects it was tuned on (angel 0.92 mm, bell 1.27 mm, restoration piece 1.09 mm; memorisation is a possible reason) but fails on unseen objects (Table S9). Plain is DA-V2 alone, branch adds the CNN branch; neither has a phase or order head. On all scans the coarse depth of the combined network is worse than the plain baseline (5.73 against 3.96 mm) and on the unseen objects it is better (9.31 against 12.08 mm). The phase heads therefore do not improve the coarse depth, and the gain of the combination comes from the matcher. A depth-only network starting from the synthetic model reaches a coarse MAE of 10.49 mm and 12.8% within 1 mm on unseen objects (Table S11, P+D separate), the second depth-only baseline in the main paper. 
+
+S4.4 Components and loss terms 
+
+Table S10 changes one component of the real stage (default matcher; all scans / unseen objects). The first row is the final network. TABLE S9 DEPTH -ONLY BASELINES : MAE ( MM ) / SHARE WITHIN 1 MM . O URS :DA-V2, DEFAULT MATCHER , 41 SCANS .
+
+Group Plain Branch Coarse (ours) Final (ours) All scans 3.96/42.1 5.04/16.5 5.73/13.6 5.17/82.7 Unseen 12.08/2.1 12.30/1.8 9.31/6.8 5.07/82.4 Figurine held-out 1.60/45.2 1.48/47.7 3.74/20.1 2.53/90.5         
+
+> TABLE S10 COMPONENT ABLATIONS OF THE REAL STAGE (DEFAULT MATCHER ;ALL
+> 41 SCANS /UNSEEN OBJECTS ). W ITHIN 1MM AND MAE ( MM ). A LL ROWS EXCEPT THE FIRST ARE DILATED VARIANTS .
+
+Variant Within MAE Trusted DA-V2, U-Net phase CNN (final) 82.7/82.4 5.17/5.07 86.1% Dilated variant (reference) 81.0/82.0 5.29/4.93 82.7% No phase CNN 80.8/81.5 5.36/4.93 82.4% No fringe branch 80.8/81.0 5.98/5.66 83.4% Order loss off 83.4/80.8 5.14/5.84 87.2% Phase weight 0.5 (default 2) 79.7/82.2 4.77/4.44 81.4% 80 real epochs (default 200) 75.4/80.2 6.43/5.43 75.6%  
+
+> •
+
+Phase CNN. Removing the 132k-parameter dilated phase CNN, so that the phase head reads only the decoder features, costs 0.2% within 1 mm (80.8% against 81.0%) and leaves the MAE on the unseen objects unchanged (4.93 mm).  
+
+> •
+
+Fringe branch. Removing it costs 0.2% within 1 mm and 0.7 mm MAE on all scans (1.0% and 0.7 mm on the unseen objects). This is at the limit of what the test set resolves.  
+
+> •
+
+Order loss. The auxiliary absolute-coordinate loss trades trusted share for trusted precision. Without it 87.2% of the pixels are trusted (82.7% with it), but on the unseen objects the trusted pixels have an RMSE90 of 0.83 mm instead of 0.08 mm, and the final result there is slightly worse (80.8% against 82.0%).  
+
+> •
+
+Phase weight. 0.5 or 2 gives no clear difference.  
+
+> •
+
+Epochs. 80 epochs are clearly worse than 200 (75.4% against 81.0%). 
+
+S4.5 Separate, then joint training 
+
+A test was done to determine whether the phase and depth parts gain from being trained separately first and then together. All runs use the dilated variant, start from the same synthetic four-carrier model and use the same real data, with 200 epochs in total (tuned matcher, one seed per variant; Table S11).  
+
+> •
+
+P and D: 100 epochs with phase and order losses only, or depth loss only.  
+
+> •
+
+P+D : phases from P and coarse depth from D, two networks and no joint training.  
+
+> •
+
+J1 , J2 : P or D followed by 100 joint epochs at a rate of 
+
+10 −5. 
+
+> •
+
+C: the main model plus 100 joint epochs (300 in total), as a control for training length. No staged variant beats the joint model with the same number of epochs. J1 is equal on the unseen objects (+0.3%) and    
+
+> TABLE S11 SEPARATE AND JOINT TRAINING (DILATED ,TUNED MATCHER ). W ITHIN ;MAE/MAE90 IN MM .
+
+All 41 scans Unseen Variant Within MAE/MAE90 Within MAE/MAE90 Main (joint, 200 ep.) 89.7% 1.30/0.07 85.9% 2.53/0.33 P+D separate 88.3% 1.61/0.11 82.1% 4.38/1.13 J1 (P then joint) 88.4% 1.61/0.11 86.2% 2.34/0.28 J2 (D then joint) 83.5% 2.00/0.35 81.6% 3.81/0.94 C (control, 300 ep.) 90.9% 1.21/0.06 85.8% 2.60/0.35 
+
+1.3% worse on all scans, J2 is worse on both. Keeping the networks separate is worse on the unseen objects. The depth-only network has much better coarse depth on the 41 scans, most of which are training objects (MAE 3.94 vs 6.57 mm), but not on unseen ones (10.49 vs 9.72 mm). The phase-only network has a slightly larger phase error than the joint model (median 0.203 against 0.187 rad for the x10 .67 carrier), but it had half the epochs. The control is the best variant on all scans (+1.2%) and equal on the unseen objects. Joint training from the start is therefore retained, and a longer schedule may yield a small gain. S5. R AY -WISE PHASE MATCHING 
+
+The four carriers together fix the fringe order only if the coarse depth is within about ±33 mm. The tuned settings gain about 4% over the default on unseen objects, and no single carrier or carrier subset reaches the joint result. S5.1 Cost along a ray 
+
+Fig. S3 shows the cost J(z) of Eq. (3) of the main paper along one real camera ray of the calibrated rig, computed with ideal phases, equal carrier weights, phase noise 0.6 rad and a 10 mm prior centred on the true depth. The phase term alone has near-minima wherever all four carriers nearly agree again; they are not exactly periodic. On this ray the nearest are at −46 and 
+
++66 mm and cost 0.37 and 0.34, below the cost of a single carrier being one phase-noise unit off (0.49). The Gaussian prior around the coarse depth zc makes the nearest minimum the deepest. The margin to the second-best minimum is the alternative trust measure of Table S18. 
+
+Spacing of the minima. The 66 and 15 mm of the main paper are medians of the distance from the true depth to the nearest depth at which all carriers agree within 0.1 period, measured on the real scanner (angel scans, median depth 0.35 m). They are 66.0 mm for the four carriers (10th percentile 29.5 mm) and 15.0 mm for the two 16-pixel carriers alone (10th percentile 10.0 mm). The ray of Fig. S3 was chosen to have exactly these two values; over 300 random pixels at 0.30–0.40 m the medians are 74.5 and 13.8 mm. Both are therefore typical, not guaranteed, spacings: a coarse error of about half the spacing is tolerated at a typical pixel, and less at pixels with a nearer alias. cost total cost J(z): phase term plus prior phase term alone (four carriers, ideal phases) Gaussian prior around zc (σc = 10 mm) alias −46 alias +66 
+
+-50 0 50 
+
+zc ± σc 
+
+depth offset from the true depth (mm) 
+
+Fig. S3. Cost J(z) along one real camera ray of the calibrated rig, computed with ideal phases (pixel 418, 366 of the 1024 ×832 view, true depth 0.349 m; pinhole projector model, phase noise 0.6 rad, prior 10 mm centred on the true depth zc). The horizontal axis is the depth offset from the true depth; the vertical axis is cost in the units of Eq. (3), clipped at 26. Blue: phase term of the four carriers alone. It is a sum of four fast oscillations (depth periods of roughly 4–7 mm per carrier), so it has many shallow minima; it reaches 0 at the true depth and almost 0 at the two aliases ( −46 and +66 mm, cost 0.37 and 0.34), where all four carriers nearly agree again. Dashed grey: Gaussian prior around the coarse depth. Black: their sum. The prior adds about 22 at the +66 mm alias, so the true minimum is the deepest by a wide margin as long as the coarse depth is within roughly half the alias spacing; a coarse error of ±σc (blue bar) does not change that. The aliases are not exactly periodic and differ between rays. 
+
+S5.2 Matcher settings 
+
+Grid. The tuned settings were selected on the four tuning objects only, from the 3×3×2 grid of Table S12 (dilated variant). The prior width gives most of the gain: with a prior of 10 mm and the other two settings at default, the unseen objects already reach 86.6–87.0%. A narrow prior needs a coarse depth that is correct within a few centimetres and does not help where it is far off (vase, Section S9.2). On the tuning objects the rows differ by up to 10% and the selected row is the best of them. On the unseen objects, which were not used for the selection, nine rows lie between 86.4% and 87.0%, and the selected row (85.9%) is 1.1% below the best of them, well inside the interval over scans (Table S2). With the final network the selected setting gives 86.7% and the default 82.4% within 1 mm on the unseen objects. 
+
+Wider grid. Table S13 separates the prior width from the search window and adds phase noise 0.9 and 1.2 rad (dead 
+
+TABLE S12 MATCHER GRID (DILATED VARIANT ). W ITHIN = SHARE WITHIN 1 MM ;MAE IN MM ; T RUSTED = TRUSTED SHARE OF THE EVALUATED PIXELS ;DZ = EDGE DEAD ZONE . T UNING = THE FOUR TUNING OBJECTS ; U NSEEN 
+
+= FOSSIL AND BENCHMARK . S HADED : THE DEFAULT (FIRST VERSION )
+
+> AND THE SELECTED SETTING
+
+.Tuning Unseen Prior (mm) Phase (rad) DZ Within MAE Within MAE Trusted 10 0.3 off 89.5% 1.32 87.0% 2.37 89.0% 10 0.3 on 88.6% 1.64 86.6% 2.59 88.2% 10 0.45 off 90.7% 0.96 86.8% 2.33 89.3% 10 0.45 on 89.7% 1.24 86.4% 2.54 88.4% 10 0.6 off 91.0% 0.89 85.9% 2.53 89.3% 10 0.6 on 89.9% 1.17 85.5% 2.72 88.3% 15 0.3 off 87.9% 2.00 85.9% 2.81 88.4% 15 0.3 on 86.5% 2.51 85.4% 3.13 87.4% 15 0.45 off 89.8% 1.30 86.9% 2.33 89.4% 15 0.45 on 88.7% 1.65 86.5% 2.57 88.4% 15 0.6 off 90.7% 1.00 86.8% 2.32 89.5% 15 0.6 on 89.7% 1.29 86.4% 2.54 88.5% 25 0.3 off 82.6% 4.47 82.9% 4.28 87.3% 25 0.3 on 80.6% 5.41 82.0% 4.93 85.8% 25 0.45 off 87.4% 2.29 85.3% 3.08 88.5% 25 0.45 on 85.8% 2.92 84.7% 3.48 87.3% 25 0.6 off 89.1% 1.57 86.5% 2.45 89.3% 25 0.6 on 87.8% 2.01 86.1% 2.75 88.2% TABLE S13 WIDER MATCHER GRID (DILATED VARIANT , WINDOW 40 MM , DEAD ZONE OFF ). W ITHIN 1 MM / MAE ( MM ) ON THE TUNING AND THE UNSEEN OBJECTS .
+
+Prior (mm) Phase (rad) Tuning Unseen 3 0.6 89.9% / 1.05 62.9% / 6.04 5 0.6 90.7% / 0.93 77.5% / 4.03 8 0.6 91.0% / 0.88 84.7% / 2.78 10 0.6 91.0% / 0.89 85.9% / 2.53 10 1.2 90.8% / 0.91 75.3% / 4.29 15 0.6 90.7% / 1.00 86.8% / 2.32 15 0.9 91.1% / 0.87 85.7% / 2.55 15 1.2 (selected) 91.2% / 0.86 84.1% / 2.91 
+
+zone off, window 40 mm). The window is min(4 σc, window ),so it matters only for σc > 5 mm. Selected on the tuning objects only: prior 15 mm, window 40 mm, phase noise 1.2 rad. The tuning objects stay within 0.6% of each other (90.7– 91.2%) for every prior of 8 mm or more, so they do not rank these settings. On the unseen objects the selected values reach 84.1% and the original selection 85.9%, a difference inside the interval over scans (Table S2). Priors of 3 and 5 mm fail on the unseen objects (63–78%) because the coarse depth error (standard deviation 7.4 mm, robust 6.2 mm) is larger than the prior. A window of 60 or 100 mm gives the same result as 40 mm. 
+
+Closed-form estimates. The two noise parameters can be read from the labelled tuning scans without a search (Table S14). The scatter of the coarse depth error is 7.4 mm (standard deviation) or 6.2 mm (robust, 1.4826 times the median absolute deviation). That of the network phase against the ideal phase is 0.47 rad, or 0.26 rad robust, averaged over the carriers (per TABLE S14 MATCHER SETTINGS FROM THE CLOSED -FORM ESTIMATES AGAINST THE SELECTED ONES (DILATED VARIANT , UNSEEN OBJECTS ). 
+
+Setting Prior (mm) Phase (rad) Within MAE robust estimate 6.2 0.26 86.7% 2.38 estimate ×0.5 3.1 0.13 81.3% 3.53 estimate ×2 12.5 0.53 86.8% 2.32 selected 10.0 0.60 85.9% 2.53        
+
+> TABLE S15 SINGLE -CARRIER UNWRAPPING AGAINST THE JOINT MATCHING (DA-V2,
+> TUNED SETTINGS ). W ITHIN 1MM / MAE ( MM ) / ERROR ABOVE 5MM .
+
+Method Unseen All 41 scans network coarse depth 6.8% / 9.31 / 67% 13.6% / 5.73 / 43% carrier x10 alone 9.9% / 9.45 / 69% 18.0% / 6.02 / 46% carrier x16 alone 15.0% / 9.35 / 64% 28.1% / 5.79 / 44% carrier y10 alone 13.1% / 9.38 / 64% 24.5% / 5.88 / 44% carrier y16 alone 19.6% / 9.28 / 76% 37.0% / 5.63 / 54% median of the four 12.0% / 9.28 / 68% 23.1% / 5.65 / 46% four carriers, no clean-up 85.2% / 3.18 / 14% 90.0% / 1.63 / 8.5% four carriers, full 86.7% / 2.47 / 11.9% 91.7% / 1.15 / 6.4%   
+
+> TABLE S16 CARRIER SUBSETS IN THE JOINT MATCHING (UNSEEN OBJECTS , DA-V2,
+> TUNED SETTINGS ). T RUSTED WITHIN = W ITHIN AMONG THE TRUSTED PIXELS .
+
+Carriers Within MAE Trusted Trusted within 
+
+x10 +x16 +y10 +y16 (used) 86.7% 2.47 91.2% 92.2% 
+
+x16 +y10 +y16 76.6% 4.44 92.9% 79.9% 
+
+x10 +x16 +y16 68.0% 5.87 89.3% 72.9% 
+
+x16 +y16 58.9% 7.24 90.2% 62.5% 
+
+x10 +y10 42.6% 8.05 83.6% 48.2% 
+
+carrier, robust: x10 0.29, x16 0.20, y10 0.34, y16 0.22 rad; the 16-pixel carriers are cleaner). The robust estimates, used as prior width and phase noise with a window of 25 mm, are as good as the selected settings on unseen objects. Halving them loses 5% and doubling them changes nothing. The estimates are therefore a usable starting point on a new scanner, with a tendency to the wide side. 
+
+S5.3 Joint matching against single carriers 
+
+Table S15 gives the comparison of the main text in full. A single carrier with the coarse depth does not recover the fringe order: the share within 1 mm rises only from 6.8% to 10–20% on the unseen objects, and the share above 5 mm stays at 64– 76% (67% for the coarse depth). The joint matching without clean-up already gives 85.2%. 
+
+Carrier subsets. Table S16 removes carriers from the joint matching (unseen objects). Every subset is worse than the four carriers: the two 16-pixel carriers alone lose 28%, three carriers lose 10 to 19%, and the two short-period carriers alone lose 44%.        
+
+> TABLE S17 CARRIER DESIGN (SYNTHETIC TEST IMAGES ,ILLUMINATED PIXELS ). PERIODS IN PROJECTOR PIXELS ;WRONG =ERROR ABOVE 5MM .
+
+Carriers Coarse MAE Within MAE MAE90 Wrong 
+
+x, y at 12/20 22.24 68.3% 8.97 2.10 19.9% 
+
+x10 .67 +x16 +y16 23.31 66.2% 12.36 3.85 23.6% 
+
+x, y at 10.67/16 (used) 23.69 59.4% 11.15 4.18 27.6% 
+
+x, y at 8/12 22.75 51.7% 13.15 5.79 36.6% 
+
+x at 10.67/16 only 21.90 50.6% 16.82 9.45 42.3% 
+
+S5.4 Carrier design 
+
+Five carrier sets are compared on synthetic data. Each set has its own rendering of the training scenes (150 images per scene source, about 900 images), its own number of phase channels, and 8 epochs of training from the crossed-fringe model. The matcher (prior 15 mm, phase noise 0.6 rad) runs on the 72 synthetic test images, illuminated pixels. The training is short, so only the order of the designs is meaningful, not the absolute values (Table S17).  
+
+> •
+
+Longer periods are better. 12/20 projector pixels gives the lowest MAE90 (2.10 mm) and the fewest wrong-order pixels, 10.67/16 is in the middle and 8/12 is clearly worse (MAE90 5.79 mm).  
+
+> •
+
+The y carriers add information. Using only the x carriers is the worst (MAE90 9.45 mm), although the baseline lies mainly along x. 
+
+> •
+
+Three carriers lie between the reference and the best four-carrier design in the share within 1 mm, but have the higher MAE. The pattern in the experiments uses 10.67/16. A longer pair was not tested on real hardware. S6. C ONSISTENCY , TRUST AND FILL 
+
+The trust test needs only a threshold in millimetres and is insensitive to it. The edge dead zone of the first pipeline version is switched off because it blocked corrections where no depth step exists. S6.1 Trust rule 
+
+Table S18 varies the rule that defines the trusted mask (dilated variant; for the final network the rule “within 1 mm of the median of the 9×9 neighbourhood” gives 91.2% trusted pixels on the unseen objects, 92.2% of them within 1 mm and 7.4% above 5 mm). The neighbour rule is insensitive to its threshold: from 0.25 to 4 mm the trusted share goes from 71.7% to 92.6% and the share within 1 mm of the trusted pixels from 94.5% to 92.2%. Ranking the pixels by the matcher margin (gap to the second-best minimum) gives a steeper trade-off: the best 9.4% of the pixels are 98.6% within 1 mm. The margin rule needs a share chosen per scan, while the neighbour rule needs only a threshold in millimetres. TABLE S18 TRUST RULES ON UNSEEN OBJECTS (DILATED VARIANT , TUNED SETTINGS ). T RUSTED SHARE , WITHIN 1 MM AND MAE90 ( MM ) OF THE TRUSTED PIXELS , AND TRUSTED PIXELS ABOVE 5 MM .
+
+Rule Trusted Within MAE90 >5 mm within 0.25 mm of the median 71.7% 94.5% 0.04 5.4% within 1 mm of the median (used) 89.3% 93.2% 0.05 6.6% within 4 mm of the median 92.6% 92.2% 0.05 7.5% margin, best 47% 47.0% 97.8% 0.03 2.2% margin, best 28% 28.2% 98.3% 0.03 1.7% margin, best 9.4% 9.4% 98.6% 0.03 1.4% 
+
+> xz
+> (a) wrong order, 66 mm off the neighbours, re-matched near their median
+> xz
+> (b) edge dead zone (first version): 95 % of it had no step; switched off
+> xz
+> (c) gap without usable phase: coarse depth (dashed) plus a smooth correction (dotted)
+
+Fig. S4. Clean-up stages after the matching (schematic depth profiles along a row; thick: matched depth). 
+
+S6.2 Clean-up and the edge dead zone 
+
+Fig. S4 sketches the three clean-up cases. Wrong-order pixels are re-matched near the median of their neighbours; the gaps without usable phase are filled from the coarse depth plus a smooth correction. 
+
+Edge dead zone. The first version of the pipeline blocked re-matching and fill inside a zone around the edges of the network coarse depth. It covers 16.2% of the illuminated pixels, 94.3% of which have no depth step in the reference, and it misses 46% of the real steps (dilated variant, default matcher, 41 scans). The error inside the zone is 12.4 mm with the dead zone and 7.1 mm without; outside the zone it is unchanged (3.92 and 3.91 mm). Raising the edge threshold shrinks the zone but never improves on switching it off. 
+
+Un-illuminated region. The dead zone also limits the fill across edges in the un-illuminated region, which the real scans cannot score. Table S19 compares the fill with the dead zone on and off on the 72 synthetic test images, where the ground truth covers the un-illuminated pixels (here the pixels that are not within 4 camera pixels of the illuminated region). For the DA-V2 the dead zone helps in the dark and hurts in the light. With it, 17.7% of the un-illuminated pixels are within 1 mm against 7.4% without it, but on the illuminated pixels the result is 70.9% against 73.1%. The tuned matcher uses no dead zone because the tuning objects are scored on the illuminated pixels. Sub-millimetre accuracy is not reached in the dark in either case (MAE 21.7 and 23.6 mm). The synthetic-stage U-Net (the real-stage U-Net does not work on synthetic images) has a much worse coarse depth before the real stage, and the fill cannot repair this: 0.5% within 1 mm in the un-illuminated region. The ranking on the illuminated pixels is the same (off 53.8%, on 50.0%). The U-Net result says how much the real-data stage contributes, not how the final U-Net behaves in the dark. 
+
+TABLE S19 EDGE DEAD ZONE OF THE FILL ON SYNTHETIC TEST IMAGES (TUNED MATCHER , SYNTHETIC -STAGE MODELS ). W ITHIN = SHARE WITHIN 1 MM ;MAE IN MM .
+
+Network Fill Illuminated Un-illuminated Within MAE Within MAE DA-V2 none (coarse) 4.1% 18.57 16.0% 24.39 dead zone on 70.9% 8.96 17.7% 21.72 dead zone off 73.1% 7.89 7.4% 23.57 U-Net none (coarse) 2.0% 53.30 0.5% 204.20 dead zone on 50.0% 45.88 0.5% 204.19 dead zone off 53.8% 41.91 0.6% 202.93 
+
+TABLE S20 SEEDS AND TRAINING LENGTH (TUNED MATCHER , 2000 BOOTSTRAP DRAWS OVER SCANS ; DA-V2 = U-N ET PHASE CNN). U NSEEN AND ALL 
+
+= SHARE WITHIN 1 MM ON THE UNSEEN OBJECTS AND ON ALL SCANS , 
+
+> EACH FOLLOWED BY ITS
+
+MAE ( MM ). 
+
+Run Unseen [95%] MAE All MAE DA-V2, seed 0 (main) 86.7% [79.8, 92.5] 2.47 91.7% 1.15 DA-V2, seed 1 86.7% [79.9, 92.3] 2.46 91.6% 1.14 DA-V2, seed 2 87.0% [80.4, 92.6] 2.40 91.7% 1.14 Dilated, seed 0, 200 ep 85.9% [79.0, 91.5] 2.53 89.7% 1.30 Dilated, seed 1, 200 ep 86.2% [79.3, 91.8] 2.38 89.7% 1.28 Dilated, seed 2, 200 ep 86.1% [79.2, 91.9] 2.42 89.8% 1.28 Dilated, seed 0, 300 ep 86.0% [79.3, 91.5] 2.55 91.5% 1.16 
+
+S7. S EEDS , NETWORKS AND HELD -OUT OBJECTS 
+
+Seed variation is far inside the interval over scans. A U-Net without pre-training matches the DA-V2 on typical pixels of the unseen objects, but both networks fail on a new object when the training set contains only three others. S7.1 Seeds and training length 
+
+Table S20 repeats the real-data stage with two more seeds for DA-V2 and for the dilated variant, and once with 300 epochs for the dilated variant. The three DA-V2 seeds agree within 0.3% on the unseen objects (86.7–87.0%) and on all 41 scans (91.6–91.7%), far inside the bootstrap interval of ±6%. The dilated variant behaves alike (85.9–86.2% on the unseen objects). 300 epochs of the dilated variant gain 1.8% on all scans, which include the training objects, and nothing on the unseen objects (86.0%). 
+
+S7.2 Networks without pre-training 
+
+Two networks without pre-training replace the DA-V2. They have the same outputs (depth, four wrapped phases, projector coordinates), the same data and the same real stage of 200 epochs, and use the tuned matcher. The U-Net (69.8M param-eters) trains 16 synthetic epochs, twice the DA-V2 budget, because it has no pre-trained weights and no crossed-fringe stage. The ViT (40.6M parameters, 12 layers of width 512, patch 32 at stride 16, a convolutional head that also sees the input image) uses the same schedule. TABLE S21 NETWORK COMPARISON (TUNED MATCHER , 95% INTERVALS OVER SCANS ). B OTH DA-V2 ROWS ARE PRE -TRAINED . U NSEEN AND ALL = 
+
+> SHARE WITHIN
+
+1 MM ON THE UNSEEN OBJECTS AND ON ALL 41 SCANS , 
+
+> EACH FOLLOWED BY ITS
+
+MAE ( MM ); T RUSTED = TRUSTED SHARE ON THE UNSEEN OBJECTS .Network Unseen [95%] MAE Trusted All MAE DA-V2, U-Net phase CNN 86.7% [79.8, 92.5] 2.47 91.2% 91.7% 1.15 DA-V2, dilated phase CNN 85.9% [79.0, 91.5] 2.53 89.3% 89.7% 1.30 U-Net (scratch) 89.5% [83.9, 93.9] 2.82 93.1% 94.2% 1.16 ViT (scratch) 9.3% [3.6, 15.2] 25.77 15.1% 18.4% 18.19 TABLE S22 U-N ET SEEDS (TUNED MATCHER , 95% INTERVALS OVER SCANS ). U NSEEN AND ALL = SHARE WITHIN 1 MM , FOLLOWED BY THE MAE ( MM ). 
+
+Run Unseen [95%] MAE All MAE Seed 0 89.5% [83.9, 93.9] 2.82 94.2% 1.16 Seed 1 89.8% [84.2, 93.9] 5.13 94.2% 1.73 Seed 2 89.1% [83.3, 93.5] 3.73 94.0% 1.39 
+
+The U-Net matches the DA-V2. The U-Net reaches 89.5% within 1 mm on the unseen objects, against 86.7% for the DA-V2. The intervals overlap, so the nine unseen scans do not resolve this difference. Its coarse depth is no better (MAE 10.4 mm against 9.3 mm) and its MAE is not lower (2.82 against 2.47 mm). The sub-millimetre share therefore comes from the phases and the matcher, not from the pre-trained backbone. Table S22 gives three seeds. The share within 1 mm varies by 0.7%, but the MAE varies from 2.8 to 5.1 mm on the unseen objects (DA-V2 seeds: 2.4 to 2.5 mm), because a few wrong-order pixels dominate it. 
+
+The ViT underfits. It reaches 9.3% within 1 mm on the unseen objects and 18.4% on all scans. It also fails on the objects it trained on (8.6% for the angel, 17.5% for the bell), and its coarse depth is poor (MAE 28.4 mm on the unseen objects). Its real-stage training loss stays at 7.4, against 0.45 for the U-Net at the same stage. The schedule (16 synthetic and 200 real epochs, U-Net learning rates) was not tuned for a transformer without pre-training. The result shows that the pipeline needs a network that fits the phases, and that a from-scratch transformer with this schedule does not. It is not evidence about transformers in general. 
+
+S7.3 Leave-one-object-out 
+
+Table S23 removes one tuning object from the real training set (dilated variant) and tests it on its 8 scans, with the matcher settings unchanged. The angel, restoration piece and bell fall from 80–91% to 49–55% within 1 mm, and their MAE rises from 1–2 mm to 9–13 mm. The figurine falls only from 94.7% to 89.1%. The unseen fossil and benchmark change little (82.6–85.5% against 85.9%), so no single tuning object carries the unseen result. The held-out tuning objects are much worse than the unseen ones; the experiment does not separate the difficulty of these objects from the missing training scans. The figurine run has no validation scans left, because its validation 
+
+TABLE S23 LEAVE -ONE -OBJECT -OUT (DILATED VARIANT , TUNED MATCHER ). E ACH ROW IS A MODEL TRAINED WITHOUT THE NAMED OBJECT . W ITHIN AND 
+
+MAE ( MM ) ARE THOSE OF THE LEFT -OUT OBJECT ; M AIN IS THE SHARE WITHIN 1 MM OF THE DILATED MODEL THAT TRAINED ON IT (THE FIGURINE ON ITS OTHER POSITIONS ); U NSEEN AND ITS MAE ARE FOR FOSSIL AND BENCHMARK .
+
+Left out Within MAE Main Unseen MAE Angel 49.3% 8.51 80.5% 83.8% 3.51 Restoration 54.3% 13.13 90.8% 85.5% 2.53 Bell 54.8% 9.14 91.4% 84.8% 2.78 Figurine 89.1% 2.18 94.7% 82.6% 3.42 
+
+TABLE S24 LEAVE -ONE -OBJECT -OUT , U-N ET AGAINST DA-V2 ( DILATED VARIANT ;
+
+> TUNED MATCHER
+
+). L EFT OUT = WITHIN -1 MM SHARE AND MAE ( MM ) OF THE REMOVED OBJECT ; U NSEEN = FOSSIL AND BENCHMARK .
+
+Left out Network Left out MAE Unseen within Unseen MAE Angel U-Net 42.3% 24.85 83.4% 8.86 DA-V2 49.3% 8.51 83.8% 3.51 Restoration U-Net 69.1% 9.69 87.0% 6.31 DA-V2 54.3% 13.13 85.5% 2.53 Bell U-Net 30.2% 27.81 85.5% 3.91 DA-V2 54.8% 9.14 84.8% 2.78 Figurine U-Net 67.4% 10.09 54.7% 20.12 DA-V2 89.1% 2.18 82.6% 3.42 
+
+positions are the evaluation scans. It uses the last checkpoint instead of the best one, and the other three runs select the best checkpoint as usual. 
+
+Scratch U-Net. Table S24 repeats the test for the U-Net. On the objects in the training set the U-Net is more accurate than the DA-V2: it reaches 93.9%, 95.6%, 95.2% and 96.7% within 1 mm for angel, restoration piece, bell and figurine, against 85.5%, 93.8%, 92.7% and 95.8% for the DA-V2 (dilated: 80.5%, 90.8%, 91.4% and 94.7%). When the object is removed, both networks fall. The U-Net falls further on three of four objects (the bell to 30% with an MAE of 27.8 mm) and is better on one (restoration piece, 69% against 54%). Averaged over the four objects, the left-out share is 52% for the U-Net and 62% for the dilated DA-V2. With the figurine removed, the U-Net also loses accuracy on the unseen objects (54.7%, interval 27.6–81.6%); that run keeps its last checkpoint. The pre-trained model generalises somewhat more reliably, but neither network generalises to a new object. The limit is the training set, not one architecture. S8. N ETWORK PHASES AND WHERE THEY FAIL 
+
+Classical Fourier-transform phases lose about 30%, the wrapped phase is wrong over the whole image rather than at particular pixels, and ideal phases would remove four fifths of the wrong-order pixels. S8.1 Classical phases instead of network phases 
+
+The network phases are replaced by classical Fourier-transform profilometry (FTP) on the same image. The rec-tified single-shot image is demodulated at the four carrier TABLE S25 PHASE SOURCE OF THE MATCHER (DA-V2, TUNED MATCHER , SAME COARSE DEPTH ). W RONG = FINAL ERROR ABOVE 5 MM .
+
+Scans Phase source Within MAE MAE90 Wrong Unseen Network 86.7% 2.47 0.26 11.9% FTP 58.2% 5.19 2.81 28.1% FTP, no consistency or fill 51.6% 7.22 4.70 39.4% All (41) Network 91.7% 1.15 0.06 6.4% FTP 57.0% 3.41 1.81 22.6% FTP, no consistency or fill 49.0% 5.36 3.37 34.8%                                 
+
+> TABLE S26 CHANGES TO THE PHASE TRAINING (DILATED VARIANT ,TUNED MATCHER ). U NSEEN AND ALL =SHARE WITHIN 1MM ON THE UNSEEN OBJECTS AND ON ALL SCANS ,EACH FOLLOWED BY ITS MAE ( MM ). EDGE ,DARK =SHARE OF THE DEPTH -EDGE AND THE DARK PIXELS WITH A PHASE ERROR ABOVE 0.5 RAD ON AT LEAST ONE CARRIER (ALL SCANS ). Run Unseen MAE All MAE Wrong Edge, dark Main (dilated) 85.9% 2.53 89.7% 1.30 7.6% 82%, 33% Contrast weight 85.7% 2.49 89.8% 1.27 7.4% 82%, 34% Refinement stage 85.9% 2.50 90.3% 1.25 7.3% 81%, 33%
+
+frequencies, which are the median gradient of the projector coordinate over the first six angel scans divided by the period, after removing a 20 px Gaussian background. The low-pass width is 4 px, chosen from a sweep of 12, 7, 4 and 2.5 px (32, 44, 50 and 39% on three angel scans). The offset of every carrier is fitted on the same angel scans as for the network. The coarse depth, the matcher, the consistency step and the fill are those of the method. Table S25 shows that the FTP phases give far fewer pixels within 1 mm. The median phase error on the angel scans is 0.45–0.90 rad for FTP against 0.13–0.29 rad for the network. With 4.7 to 7 camera pixels per carrier period, a linear filter cannot separate the carriers well, which is the case the network phases are trained for. 
+
+S8.2 Training changes for the wrapped phase 
+
+Two changes target the wrapped phase, the main source of wrong-order pixels, with a real stage from the same synthetic model as the main run (dilated variant). The first weights the phase loss by the local fringe contrast (local standard deviation of the input, relative to its median, at most 1). The second adds a residual refinement stage after the phase head (three convolutions of width 32, the last one initialised to zero). Table S26 shows that neither changes the result. The shares within 1 mm differ by at most 0.6% on all scans and 0.2% on the unseen objects, inside the intervals. The phase error does not move either: the pixels with the largest error (depth edges, dark pixels) stay at the same level. The limit on the wrapped phase is therefore not the loss weighting and not the capacity of the head. 
+
+S8.3 Where the wrapped phase fails 
+
+The phase error is the wrapped difference between the network phase (offset-corrected) and the ideal phase computed from      
+
+> TABLE S27 MEDIAN PHASE ERROR (RAD )PER CARRIER AND WRONG -ORDER SHARE ,
+> PER PIXEL GROUP (DA-V2, DEFAULT MATCHER , 41 SCANS ).
+
+Group Share x10 x16 y10 y16 Wrong All illuminated 100% 0.18 0.12 0.21 0.13 15.9% Low modulation 3.9% 1.17 0.47 0.61 0.43 60.3% Depth edge 1.7% 0.51 0.35 0.48 0.35 37.4% Steep ( > 50 ◦) 27.5% 0.16 0.11 0.21 0.13 15.0% Flat ( < 20 ◦) 1.4% 0.18 0.13 0.17 0.11 9.5% Darkest 15% 15.0% 0.19 0.13 0.21 0.13 15.4% Brightest 10% 10.0% 0.22 0.15 0.25 0.16 22.5%         
+
+> TABLE S28 ORACLE SWAPS (DA-V2, ALL 41 SCANS ,DEFAULT MATCHER ). W RONG ORDER :FINAL ERROR ABOVE 5MM .
+
+Matcher input Wrong order Within MAE Network phases, network coarse depth 15.9% 82.7% 5.17 Ideal phases 2.9% 95.5% 0.62 Reference coarse depth (5 mm noise) 14.4% 83.8% 4.54 Reference coarse depth (15 mm noise) 18.0% 81.0% 6.09 Both (5 mm noise) 1.8% 96.1% 0.34 
+
+the reference and the calibration. Table S27 gives it per pixel group (DA-V2, default matcher; groups overlap).  
+
+> •
+
+The error is spread over the whole image. The median is 0.12–0.21 rad and one pixel in four is above 0.5 rad in at least one carrier.  
+
+> •
+
+Few wrong-order pixels sit at special places. Low-modulation pixels (phase magnitude below 0.25 in any carrier, not matched) hold about 15% of all wrong-order pixels and depth edges about 4%. About 81% lie in normal pixels with a moderate phase error.  
+
+> •
+
+Surface slope is not a cause. Steep pixels ( > 50 ◦, 27.5% of the pixels) have the same phase error as all pixels.  
+
+> •
+
+Dark and bright pixels are bad on some objects only. 
+
+Dark pixels on the benchmark (0.43 rad, 32% wrong order), bright pixels on the fossil (0.34 rad, 28%) and the bell (0.33 rad, 39%). The cause is probably material and shine.  
+
+> •
+
+The 16-pixel carriers are better than the 10.67-pixel ones, as expected for a finer pattern. 
+
+S8.4 Oracle swaps 
+
+One input of the matcher is replaced with the reference (Ta-ble S28). Ideal phases remove about 80% of the wrong-order pixels (15.9% to 2.9%). A reference coarse depth with 5 mm noise lowers the share by only 1.5%, and with 15 mm noise it rises to 18.0%. With both ideal phases and the reference coarse depth, 1.8% remain. The phases, not the coarse depth, are the main limit. S9. R OBUSTNESS AND VALIDATION 
+
+The calibration must be accurate to about one projector pixel, and the pipeline fails when the coarse depth is off by more than the alias spacing, as on a new rig. The network is sensitive TABLE S29 CALIBRATION SENSITIVITY : SHARE WITHIN 1 MM (%) FOR PERTURBATIONS OF THE MATCHING RIG (11 SCANS , DILATED VARIANT ,                          
+
+> TUNED MATCHER ;UNPERTURBED 87.6%). P AIRS ARE NEGATIVE /POSITIVE PERTURBATION ;ROTATIONS ARE POSITIVE ONLY .Perturbation Amount: within 1 mm Projector principal point u
+> (px)
+> ±1: 88.3/85.7; ±2: 87.1/81.5; ±4: 40.5/42.1;
+> ±8: 2.8/4.8 Projector principal point v
+> (px)
+> ±1: 88.0/84.9; ±2: 82.3/76.1; ±4: 13.1/8.8;
+> ±8: 0.5/0.9 Projector focal length (rela-tive)
+> ±0.1% : 86.5/87.3; ±0.3% : 72.2/68.7; ±1% :14.1/12.5 Baseline length (relative) ±0.3% :18.8/24.8; ±1% :0.7/0.8; ±3% :1.2/0.7 Camera principal point (px) ±1: 32.3/31.7; ±2: 0.8/1.0; ±4: 0.4/0.4 Projector rotation about x
+> (◦)0.05: 65.2; 0.1: 1.0; 0.25: 27.6; 0.5: 1.1; 1: 5.2 Projector rotation about y
+> (◦)0.05: 76.5; 0.1: 6.6; 0.25: 7.0; 0.5: 3.1; 1: 7.1 Projector rotation about z
+> (◦)0.05: 86.5; 0.1: 84.3; 0.25: 61.5; 0.5: 23.4; 1: 7.1 Projector distortion ignored 37.3
+
+to input noise in the range of its synthetic training, which noise-aware retraining largely removes. S9.1 Calibration sensitivity 
+
+The reference is computed with the correct rig and the matching with a perturbed one (11 scans, dilated variant, tuned matcher; Table S29). Unperturbed, 87.6% of the pixels are within 1 mm. The trusted share barely changes (79–88%) while the accuracy falls, so the trust mask does not detect a wrong calibration.  
+
+> •
+
+Projector principal point. Tolerant to 1–2 px ( u: 87.1% and 81.5% at ±2 px), and lost at 4 px (40% for u, 9–13% for v).  
+
+> •
+
+Projector focal length. An error of 0.1% costs at most 1.1%, 0.3% costs 15–19%.  
+
+> •
+
+Baseline length and camera principal point. The most sensitive: a baseline error of 0.3% leaves 19–25%, and 1 px at the camera leaves 32%.  
+
+> •
+
+Projector rotation. 0.05 ◦ about x or y costs 11–22%, about 
+
+z it costs 1 point.  
+
+> •
+
+Projector distortion. Ignoring it leaves 37.3%. The calibration must therefore be correct to about one pro-jector pixel at the principal point and to better than 0.3% in baseline and focal length. 
+
+S9.2 A new rig: the vase 
+
+The vase was scanned with a changed rig geometry (8 scans, median depth 0.44 m against 0.35 m for the training objects). Table S30 shows that all three networks fail. The coarse depth is 73–82 mm too near, far outside the ±33 mm that the four carriers tolerate (Section S5), and the network phases are worse as well (median error 0.52, 0.37, 0.52 and 0.35 rad against 0.15, 0.11, 0.19 and 0.12 rad on the training scans). The final result has at most 0.2% of the pixels within 1 mm, whether the matching uses the calibration of the vase or that                                
+
+> TABLE S30 SCANS OF THE VASE ON A NEW RIG (TUNED MATCHER ,MATCHING WITH THE CALIBRATION OF THE VASE ). C OARSE AND FINAL MAE IN MM ,WITHIN =SHARE WITHIN 1MM . M ATCHING WITH THE CALIBRATION OF THE TRAINING RIG CHANGES THE FINAL MAE BY AT MOST 1.2 MM AND
+> WITHIN BY AT MOST 0.1%. T RAINING RIG :THE 18 SCANS WITH THE TRAINING CONFIGURATION .Vase Training rig Network Coarse Final Within Coarse Within DA-V2, U-Net phase CNN 73.17 74.17 0.0% 5.95 91.1% DA-V2, dilated 74.41 75.28 0.0% 6.67 89.5% U-Net (scratch) 82.13 83.23 0.2% 5.82 93.1%
+
+of the training rig. The trusted share stays at 59–71%, so the trust mask does not warn here. A different calibration alone does not cause the failure, which is the coarse depth; no architecture recovers where the coarse depth is off by more than the ambiguity period. The U-Net also shows the same sensitivity to the calibration as the DA-V2 (principal point error of 2 projector pixels: 0.3 to 7% lost; 4 pixels: 47 to 50; 8 pixels: 2% left), which follows from the matcher and not from the network. 
+
+S9.3 Input noise 
+
+We test the response of the pipeline to input noise. Gaussian noise is added to the network input of all 41 scans and the pipeline is scored again (dilated variant, tuned matcher). The levels are multiples of 0.028 of the 0–1 range, the noise standard deviation of one exposure; the frame noise measured on the scans is 0.032 (10th to 90th percentile over carriers and scans: 0.009–0.070).  
+
+> •
+
+White noise (Table S31). A quarter of level 1 costs 2% within 1 mm on the unseen objects, half of it 11%, and the full level 48%. The trusted share falls with it, and the trusted pixels stay about as precise as before only while the trusted share holds.  
+
+> •
+
+Noise of the synthetic stage (Table S32). The synthetic stage already adds Poisson-Gaussian noise to 80% of its images (150 to 900 photo-electrons at full scale, plus 0.3 to 1.5 grey levels). At the brightness of the real scans this is a standard deviation of about 0.01 to 0.026, of the order of level 1. The same noise model is added here on top of the real inputs, which carry their own noise, so the combined noise is larger than the added one. The accuracy falls inside this range too (unseen objects 79% and 70% at the two weakest settings, 40% at 150) and collapses outside it.  
+
+> •
+
+Cause. The model that is trained last, on the real images, is therefore not robust to noise in the range of its own synthetic stage. A likely reason is that the real stage used only low-noise inputs; this was not tested directly.  
+
+> •
+
+Noise-aware retraining (Table S33). The real stage is retrained with the same Poisson-Gaussian noise on 80% of its training inputs (gain 150 to 900, 0.3 to 1.5 grey levels; one run, seed 0, otherwise the same synthetic start and settings). On clean input the accuracy is about the same on the unseen objects (84.8% against 85.9%, MAE 2.90 TABLE S31 EXTRA GAUSSIAN NOISE ON THE NETWORK INPUT (DILATED VARIANT ; 
+
+> STANDARD DEVIATION IN THE
+
+0–1 RANGE ; LEVEL 1 = 0.028). W ITHIN = 
+
+> SHARE WITHIN
+
+1 MM ; MAE IN MM ; T RUSTED = TRUSTED SHARE .
+
+Unseen objects All 41 scans Level Noise Within MAE Trusted Within MAE Trusted 0 0 85.9% 2.53 89.3% 89.7% 1.30 88.3% 0.1 0.003 85.6% 2.58 89.2% 89.5% 1.33 88.2% 0.25 0.007 83.9% 2.95 88.3% 88.3% 1.50 87.3% 0.5 0.014 74.4% 5.10 82.0% 82.1% 2.53 82.7% 1 0.028 38.3% 10.38 42.2% 60.1% 5.03 60.4% 2 0.056 13.9% 20.65 27.9% 25.9% 13.11 34.3% 4 0.111 8.0% 24.40 21.5% 9.0% 19.70 21.1% 
+
+TABLE S32 POISSON -G AUSSIAN NOISE OF THE SYNTHETIC AUGMENTATION ADDED TO THE REAL NETWORK INPUT (DILATED VARIANT ; GAIN =
+
+> PHOTO
+
+-ELECTRONS AT FULL SCALE ; G AUSSIAN PART 0.9 GREY LEVELS ). WITHIN = SHARE WITHIN 1 MM ; MAE IN MM ; T RUSTED = TRUSTED SHARE .
+
+Unseen objects All 41 scans Gain Within MAE Trusted Within MAE Trusted none 85.9% 2.53 89.3% 89.7% 1.30 88.3% 900 79.2% 3.95 84.9% 83.4% 2.05 83.0% 400 69.6% 5.10 74.9% 74.5% 2.92 74.5% 150 40.2% 8.33 41.4% 51.2% 5.45 51.5% 75 24.7% 11.29 28.2% 32.7% 8.27 35.9% 
+
+TABLE S33 REAL STAGE RETRAINED WITH POISSON -G AUSSIAN NOISE ON ITS TRAINING INPUTS (DILATED VARIANT , ONE SEED ), TESTED WITH THE NOISE OF TABLES S31 AND S32. W HITE : LEVEL IN MULTIPLES OF 0.028; 
+
+> GAIN
+
+: PHOTO -ELECTRONS AT FULL SCALE . W ITHIN = SHARE WITHIN 
+
+1 MM ; MAE IN MM ; T RUSTED = TRUSTED SHARE .
+
+Unseen objects All 41 scans Test noise Within MAE Trusted Within MAE Trusted clean 84.8% 2.90 88.8% 88.1% 1.51 86.8% white 0.25 84.1% 3.05 88.3% 87.5% 1.58 86.3% white 0.5 82.7% 3.34 87.0% 86.2% 1.73 84.9% white 1 76.2% 4.06 79.0% 80.6% 2.23 78.8% white 2 27.9% 10.26 28.3% 49.5% 5.77 47.2% white 4 13.4% 17.46 20.5% 16.4% 12.81 20.2% gain 900 83.8% 3.08 87.9% 86.7% 1.64 85.4% gain 400 83.1% 3.10 86.8% 85.2% 1.75 83.7% gain 150 79.0% 3.45 81.5% 80.0% 2.15 78.0% gain 75 65.1% 4.38 64.8% 69.0% 2.94 65.9% 
+
+against 2.53 mm, inside the intervals) and 1.6% lower on all scans (88.1% against 89.7%). At level 1 of white noise, a noise type not used in training, the unseen result is 76% instead of 38%, and at synthetic noise gains of 400 and 150 it is 83% and 79% instead of 70% and 40%. Beyond this range it still collapses (28% at level 2). Noise-aware training therefore removes most of the loss at level 1, at a small cost on clean input. 
+
+S9.4 Independent check against CAD 
+
+The reference shares its phase source with the method. The benchmark (one position) is therefore compared with the CAD model of its orbs and plate after rigid alignment (68,070 reference pixels with a CAD hit within 10 mm, 68% of all reference pixels).  
+
+> •
+
+Reference against CAD. On the orbs the MAE is 0.20 mm (median 0.16 mm, 99.4% within 1 mm). On the plate top the reference and the CAD differ by a median of 2.1 mm (27% within 1 mm). It is not known whether the CAD plate height or the reference is wrong.  
+
+> •
+
+Method against CAD (tuned). On the orbs, 55% of the pixels are within 1 mm and the median error is 0.39 mm; the rest are mostly wrong-order pixels (90th percentile 58 mm). On the plate top, 4% are within 1 mm and the median error is 13.7 mm, because most of the plate has a wrong fringe order (coarse error about 20 mm there). Over all CAD pixels the median error is 7.3 mm, and 0.33 mm on the trusted pixels (58% within 1 mm). Where the fringe order is right, the method is within about a millimetre of the CAD (median 0.39 mm on the orbs against 0.16 mm for the reference). The plate, a large flat surface, shows the failure mode of a wrong fringe order. 
+
+S9.5 Un-illuminated region and run time 
+
+Un-illuminated region. On synthetic scans the field correction lowers the un-illuminated MAE by 7% (22.97 to 21.43 mm); a scale correction makes it worse. Scene 1 is better (12.46 to 8.93 mm). 
+
+Run time. The network takes 0.15 s, and matching, consis-tency and fill take 0.27 s per image (median over 6 scans with a median of 38k matched pixels per image; input 832 ×1024 ;RTX 4080). The network needs 1.55 GB of memory. S10. T RAINING SETTINGS 
+
+Optimiser AdamW; cosine schedule with one warm-up epoch; gradient clipping 1.0; batch size 2; EMA decay 0.999; input 
+
+832 ×1024 . Synthetic stage 2: head learning rate 5×10 −5,backbone one tenth of that. Real stage: 2×10 −5, backbone factor 0.1, 200 epochs, masked L1 on pixels with a reference, phase weight 2.0, order weight 0.5, checkpoint selected on the illuminated MAE of the validation scans. The phase offset of every carrier is fitted on 6 scans of the angel, the first tuning object. 
+
+Release. The synthetic data generator, the trained models and the evaluation code will be released upon acceptance. REFERENCES [1] L. Yang, B. Kang, Z. Huang, Z. Zhao, X. Xu, J. Feng, and H. Zhao, “Depth Anything V2,” in Advances in Neural Information Processing Systems (NeurIPS) , 2024. [2] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen, “LoRA: Low-rank adaptation of large language models,” in International Conference on Learning Representations (ICLR) , 2022. [3] T. Dettmers, A. Pagnoni, A. Holtzman, and L. Zettlemoyer, “QLoRA: Ef-ficient finetuning of quantized LLMs,” in Advances in Neural Information Processing Systems (NeurIPS) , 2023. [4] Z. Chen, Y. Duan, W. Wang, J. He, T. Lu, J. Dai, and Y. Qiao, “Vision transformer adapter for dense predictions,” in International Conference on Learning Representations (ICLR) , 2023. [5] O. Ronneberger, P. Fischer, and T. Brox, “U-Net: Convolutional networks for biomedical image segmentation,” in Medical Image Computing and Computer-Assisted Intervention (MICCAI) , 2015, pp. 234–241. [6] A. Dosovitskiy, L. Beyer, A. Kolesnikov, D. Weissenborn, X. Zhai, T. Un-terthiner, M. Dehghani, M. Minderer, G. Heigold, S. Gelly, J. Uszkoreit, and N. Houlsby, “An image is worth 16 ×16 words: Transformers for image recognition at scale,” in International Conference on Learning Representations (ICLR) , 2021. [7] R. Wightman, “PyTorch Image Models,” 2019, GitHub repository: huggingface/pytorch-image-models. [8] S. Van der Jeught, P. G. G. Muyshondt, and I. Lobato, “Optimized loss function in deep learning profilometry for improved prediction performance,” Journal of Physics: Photonics , vol. 3, no. 2, p. 024014, 2021.
