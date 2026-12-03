@@ -1,0 +1,3312 @@
+D4: Dense Depth from Differential Defocus
+Tianao Li1,5, Mairui Li2, Hongyu Wen3, Praneeth Chakravarthula2, Qi Guo4, Emma Alexander1,5
+1Department of Computer Science, Northwestern University
+2Department of Computer Science, University of North Carolina at Chapel Hill
+3Department of Computer Science, Princeton University
+4Elmore Family School of Electrical and Computer Engineering, Purdue University
+5NSF-Simons AI Institute for the Sky (SkAI)
+https://nubivlab.github.io/D4/
+Figure 1. D4 generates dense depth from differential defocus. (a) Our method combines the advantages of physics- and data-driven
+depth prediction, outperforming SOTA dense metric depth estimation methods across several categories: network-free (Focal Split [26]),
+defocus-based networks (FOSSA [57]), depth refinement networks (LingBot-Depth [42]), and monocular prediction networks (DA3 [23]).
+(b) D4 shows strong zero-shot generalization to the real-world ZEDD dataset [57], with SOTA accuracy and high computational efficiency.
+Abstract
+Depth from differential defocus (DfDD) is a physics-based
+depth estimation technique featuring high efficiency and
+simple optics. However, depth from defocus relies on scene
+texture, and existing DfDD methods produce sparse, noisy
+metric depth maps that lead to low accuracy when directly
+combined with existing depth refinement methods. In this
+work, we present Dense Depth from Differential Defo-
+cus (D4), a novel framework producing SOTA dense met-
+ric depth from a physics-based initialization and a data-
+driven depth prior. We combine an improved DfDD con-
+fidence equation with a physics-augmented lightweight net-
+work. Specifically, our network embeds DfDD’s confidence-
+weighted depth map, augments a compressed ViT encoder
+with optics-conditioned frame-pair attention, and decodes
+depth with a DfDD-prompted head. We train for robust-
+ness to novel optics via on-the-fly approximate rendering
+and demonstrate zero-shot generalization across simulated
+and real-world datasets, including top-ranked performance
+on the real-world ZEDD benchmark.
+1. Introduction
+Depth from differential defocus (DfDD) [1] is a physics-
+based depth estimation method inspired by the highly ef-
+ficient visual system of jumping spiders [28]. By collect-
+ing a pair of differentially defocused images using simple
+optics, DfDD systems can cheaply compute metric depth
+using image derivatives.
+DfDD’s simplicity in hardware
+and efficiency in computation make it promising for embed-
+ded systems and edge devices like wearables and robotics.
+However, like all triangulation methods, DfDD relies on
+scene texture and fails in textureless and partially occluded
+regions of the scene, leading to high depth errors. Exist-
+ing DfDD methods mitigate this issue by thresholding out-
+puts using confidence metrics [13, 15, 26], which results in
+sparse and still-noisy depth maps.
+On the other hand, a variety of deep learning models
+have been trained to produce data-driven depth estimation.
+Many commonly used models [19, 20, 23, 44, 45, 51, 52]
+predict relative depth maps, rather than producing metric
+depth in physical units. Some methods directly predict met-
+ric depth from single images [23, 32, 33, 44, 45, 52] but
+1
+arXiv:2612.02375v1  [cs.CV]  1 Dec 2026
+
+
+often suffer from scale ambiguity, while others [21, 22, 42,
+43, 46, 56] take an approach of depth refinement (e.g., depth
+completion, depth alignment) using an image in combina-
+tion with secondary depth cues from a source like LiDAR.
+DfDD provides noisy metric depth anchors and leads to
+poor performance when directly included in these methods.
+To address the challenges discussed above, we introduce
+Dense Depth from Differential Defocus (D4), a novel
+framework based on DfDD that produces dense and accu-
+rate metric depth with strong generalization abilities. Our
+novel design robustly combines the efficiency of DfDD’s
+physics-based measurements with the strengths of learned
+priors. We first compute coarse metric depth using DfDD
+along with a novel confidence metric, which correlates bet-
+ter with depth estimation errors than existing approaches.
+We then inject this physical information from DfDD into a
+monocular depth backbone network with several novel de-
+signs. Specifically, we exchange blur information across the
+image pair using frame-pair attention modules, which are
+also conditioned on the DfDD depth, embedded from the
+expected circle-of-confusion sizes in pixels. We also embed
+the optical parameters of the DfDD systems into the token
+space using an MLP to enable generalization across camera
+settings. We prompt the decoder head (DPT from [52]) with
+DfDD depth predictions to anchor the outputs to the metric
+scale. To increase the network’s robustness to DfDD’s noisy
+depth, we use confidence-weighted convolution via normal-
+ized convolution (NConv) layers to suppress the contribu-
+tion of the noisy pixels every time we encode the DfDD
+depth. We train this model for robust prediction by ran-
+domly assigning camera parameters to blur training images
+on-the-fly.
+Our method produces SOTA zero-shot accuracy on both
+synthetic and real-world benchmarks, showing strong gen-
+eralization ability. Although only using a ViT-Tiny back-
+bone, our method outperforms previous methods using
+larger networks, showing a Pareto-optimal time–accuracy
+trade-off (see Fig. 1b). Our code, weights, and synthetic
+datasets will be available for reproduction.
+2. Related Work
+Monocular metric depth estimation
+aims to recover
+metric depth maps from a single image. As this is an under-
+constrained problem because of scale ambiguity, many
+methods [4, 5, 17, 23, 32, 44, 45, 51, 52] combine pretrained
+visual encoders such as DINO [6, 29, 40] with metric su-
+pervision to learn priors on object size and scene layout.
+One common strategy is to train a model to predict rela-
+tive depth and then fine-tune it on metric depth labels, as
+in Depth Anything V2 [52]. More recent methods explic-
+itly model camera geometry by incorporating focal length
+into metric reconstruction, such as Depth Anything 3 [23]
+and MoGe-3 [20], or by estimating per-pixel viewing rays
+to guide depth prediction, such as UniDepthV2 [34] and
+UniK3D [33].
+While these methods can produce high-
+quality depth maps from a single image, our method lever-
+ages a second capture to produce significantly higher accu-
+racy (compare the triangles in Fig. 1b). We note that the
+physics-based differential defocus cues provided by DfDD
+resolve scale ambiguity.
+Depth refinement
+uses a guide RGB image and an in-
+complete or degraded depth measurement to recover a
+dense and detailed depth map.
+One line of work treats
+this as a depth completion problem, using available mea-
+surements to constrain metric scale and the correspond-
+ing RGB image to infer depth in unobserved regions [55],
+such as OMNI-DC [56], Marigold-DC [43], and LingBot-
+Depth [42]. Learned priors can also be used to improve
+the quality of an initial depth map. Pretrained monocular
+depth models supply geometric cues that help recover miss-
+ing measurements in PromptDA [22] and PriorDA [46],
+while diffusion priors help sharpen local details in a coarse
+depth prediction [31, 54]. In our method, spatial patterns
+of high-quality depth samples are scene-dependent, and we
+account for them with novel confidence-weighted condi-
+tioning, for higher accuracy and lower cost (compare the
+squares in Fig. 1b).
+Depth from defocus (DfD) networks
+estimate metric
+depth from a focal stack. Methods such as [27, 50] directly
+predict depth maps. Other approaches use the stack to align
+a monocular depth prediction to metric scale [14] or learn
+depth by reconstructing the blur at each focus setting [39].
+The cited methods have recently been shown to generalize
+poorly to new datasets, in notable contrast to FOSSA [57],
+which addresses zero-shot generalization by adapting a pre-
+trained monocular depth backbone on 5-image focal stacks
+synthesized from RGB-D data. For our comparisons, we
+also fine-tune the FOSSA model on image pairs.
+Blurry-Edges [49] combines the DfDD cue with a local
+structural estimation mechanism. It specializes in sparse
+depth estimation along edge structures for photon-limited
+images. Despite the ability to generate dense depth maps,
+including with a U-Net post-processing step that we include
+for comparison, its capability is not fully reflected in our
+well-lit evaluation settings.
+Other works such as [3, 18, 48] explore the joint design
+of optics and DfD networks, which rely on custom point
+spread functions coupled with the computation. Our work
+instead assumes a Gaussian PSF in theory and a disk PSF
+in training, which we find serves empirically as an effective
+approximation for general-purpose optics.
+Depth from differential defocus (DfDD)
+is an efficient
+depth estimation method inspired by the visual systems of
+jumping spiders [1]. Its differential extension of DfD [30]
+2
+
+
+Figure 2. Assumed optical setup. A small displacement of the
+sensor creates the defocus signal.
+enables lightweight computation similar to classical meth-
+ods such as [12, 41, 47].
+Existing DfDD systems gen-
+erate defocus signals from scene motion [2], oscillations
+in the lens’ optical power (e.g., Focal Track [15], Blurry-
+Edges [49]), a small displacement of the image sensor (e.g.,
+SpiderCam [13], Focal Split [26]), or more sophisticated
+optics [16, 25], and can estimate scene depth from simple
+equations using image derivatives. However, defocus cues
+require scene texture and can be sensitive to image noise,
+often leading to very noisy DfDD depth maps. Tradition-
+ally, this has been mitigated by filtering out bad pixels using
+confidence metrics [13, 15, 26, 49], resulting in less noisy
+but highly sparse depth maps. By leveraging a better confi-
+dence and a pretrained depth prior, our method can generate
+accurate and dense depth from initial DfDD estimates.
+3. Method
+3.1. Depth from differential defocus
+We assume a Focal Split optical setup [26], where the de-
+focus image pair I0, I1 is collected by applying a small
+displacement to the sensor plane (lens-to-sensor distances
+s0, s1, corresponding to focal distances u0, u1) along the
+optical axis (see Fig. 2). The theory of DfDD [1, 13, 26]
+recovers depth from the difference image I∆= (I1 −I0)/2
+and spatial derivatives of the mean image ¯I = (I0 + I1)/2,
+of the form
+V (i) = a∇2I(i),
+W (i) = ab∇2I(i) −I(i)
+∆,
+(1)
+where I(i) are N filtered and/or downsampled versions of ¯I
+and a = A2,
+b = 1
+f −1
+s are optical constants that are re-
+lated to optical parameters: lens focal length f, aperture di-
+ameter A, and lens-to-sensor distance s = 2(s−1
+0
++s−1
+1 )−1.
+We use N = 3 and {I} = {¯I, ∂x ¯I, ∂y ¯I}, with RGB
+frames first converted to grayscale; empirically this channel
+set serves our method well. Applying these filters at differ-
+ent scales gives us a set of N linear equations with learned
+weights {ω(i)}i=0,...,N−1 that encode depth z:
+V = Wz,
+(2)
+Figure 3. Normalized residual serves as a better confidence
+metric for DfDD. Our novel confidence metric (C = 1/r, purple)
+produces the lowest depth error when used for sparsification.
+where V
+=
+[
+√
+ω(0)V (0), . . . ,
+√
+ω(N−1)V (N−1)]⊤and
+W = [
+√
+ω(0)W (0), . . . ,
+√
+ω(N−1)W (N−1)]⊤. This can be
+solved via the least-squares method
+ˆz = W⊤V
+W⊤W =
+PN−1
+i=0 ω(i)W (i)V (i)
+PN−1
+i=0 ω(i)W (i)2
+.
+(3)
+Existing confidence metrics
+Because spatiotemporal
+contrast is sparse in natural scenes, Eq. (3) is uninformative
+at most pixels, and a confidence metric is typically used to
+remove poorly supported estimates, leading to sparse depth
+maps (see Sec. S1.1). We refer to the fraction of pixels
+kept as the density ρ. Previous confidence metrics include
+C = PN−1
+i=0 ω(i)(I(i)
+∆)2 (Focal Split [26]) and C = |W⊤V|
+(SpiderCam [13]), based on the observation that stronger
+image textures yield higher SNR for the defocus signal. Fo-
+cal Track [15] relies on a first-order estimate of error propa-
+gation. These confidence metrics produce high values when
+derivatives are large, which enables them to effectively ex-
+clude texture-free image regions. However, they also report
+inappropriately high confidence when image noise leads
+to high derivatives or when image contrast co-occurs with
+depth discontinuities, because they fail to capture whether
+the N equations in Eq. (2) agree with each other. As a re-
+sult, large depth errors in inconsistent regions, e.g., object
+boundaries, are not effectively removed (see Sec. S1.1).
+Normalized residual as confidence
+We impose consis-
+tency by leveraging the least-squares residual of Eq. (3):
+R = ∥V −Wˆz∥2
+2 =
+N−1
+X
+i=0
+ω(i)∥V (i) −W (i)ˆz∥2
+2.
+(4)
+Because R still scales with the image contrast, we normal-
+ize it by the energy of the image Laplacian V:
+r =
+R
+∥V∥2
+2
+= 1 −
+
+W⊤V
+∥V∥2 ∥W∥2
+2
+= 1 −cos2 ϕ,
+(5)
+3
+
+
+Figure 4. Overall pipeline of D4. We first feed the RAW image pair into DfDD to compute depth ˆz (Eq. (3)) and confidence C (Eq. (6)).
+We fine-tune a pretrained DAv2-Tiny backbone (green) with several new modules (purple) that are tailored to encode DfDD’s physical
+information and trained from scratch. The network first takes in the defocused image pair and converts them into tokens, which are fed
+into the ViT encoder blocks (B0–B7) and averaged into a single branch after B2. The frame-pair attention blocks (FP0, FP1) apply self-
+attention to the image tokens at corresponding locations to exchange blur information across the pair. We condition FP0 and FP1 by
+converting DfDD’s depth into blur sizes σ0, σ1 for each image and encoding them into the token space, normalized by confidence. We
+prompt the depth decoder with confidence-weighted metric depth from DfDD. See details on the architectures in Sec. S1.2.
+where ϕ is the angle between V and W and cos ϕ =
+W⊤V
+∥V∥2 ∥W∥2 .
+Note that the computations in Eq. (3) are
+element-wise; thus ϕ is also a 2D array where every pixel
+gets its own angle. This provides a geometric interpretation
+of the confidence: for every pixel, when the depth signals
+from different channels agree, V and W are nearly parallel,
+leading to a small r and high confidence for this pixel. The
+normalized residual r ∈[0, 1] is invariant to the image con-
+trast and vanishes when all N equations agree on the same
+depth. We use
+C = 1
+r =
+1
+1 −cos2 ϕ ∈[1, +∞)
+(6)
+as the confidence of DfDD. In practice, the sums over the
+channels are also aggregated over a local 9 × 9 window be-
+fore computing ˆz and r, following [13, 26]. Compared with
+previous confidence metrics, ours produces higher accuracy
+during sparsification (see Fig. 3 and Sec. S1.1) and enables
+better downstream densification.
+3.2. Architecture
+We inject physics-based cues into an augmented monoc-
+ular depth backbone, with modifications shown in Fig. 4.
+Our network uses the pretrained DAv2-Tiny [11, 52] as the
+backbone (green) for the ViT encoder and depth decoder,
+with novel modules (purple) designed to inject information
+from DfDD. We encode confidence-weighted DfDD depth
+predictions and optical parameters, which condition frame-
+pair self-attention that correlates local image tokens in par-
+allel ViT layers before the two branches are averaged.
+Frame-pair
+attention
+The
+previous
+SOTA
+method
+FOSSA [57] extracts depth from image features across a
+5-frame focal stack.
+Key to this method is the incorpo-
+ration of temporal layers from [7], as stack attention lay-
+ers that apply self-attention to location-aligned image token
+sequences to compare local blur levels, before combining
+frame branches. DfDD estimates allow us to adapt a sim-
+ilar approach, but with significant resource savings. First,
+we replace the focal stack with an image pair, reducing the
+sequence length L from 5 to 2, for an advantage in the
+O(L2) time and memory cost of self-attention.
+Second,
+we use fewer and shallower frame-pair modules, reducing
+FOSSA’s 8 self-attention blocks to 2. Intuitively, FOSSA
+requires the expensive repeated attention blocks to fully re-
+cover depth from image features, while we only need them
+to improve our efficient physics-based estimates.
+ViT conditioning
+Because our physics-based initializa-
+tion significantly reduces the difficulty of depth map pre-
+diction, we augment ViT-Tiny [11], the smallest pretrained
+ViT backbone in monocular depth models, with the frame-
+pair attention discussed above. We condition our frame-pair
+attention modules with DfDD estimates, first converting
+depth to expected blur kernel sizes in pixels (see Sec. S1.3).
+Intuitively, defocus is linear in inverse depth, so the blur
+sizes may improve the mathematical accessibility of depth
+cues to learned computations (see Sec. 4.5). These values
+are encoded in the confidence-aware way described below.
+The optical parameters of each image, i.e., its canonical
+focal distance kui, its blur radius per unit canonical dispar-
+ity Al/2, and fpx/l, are embedded by a two-layer MLP. We
+4
+
+
+add both embeddings to the image tokens before the frame-
+pair attention computation rather than concatenating them,
+which keeps the attention sequence length at 2.
+Prompted depth decoder
+To further anchor the predicted
+depth to DfDD’s physics-based measurements, we prompt
+the depth decoder (DPT head in DAv2) with the DfDD
+depth, following [22]. We convert DfDD’s metric depth into
+canonical space to be consistent with the model output, and
+embed its estimates with confidence C.
+Confidence-aware depth encoding
+Instead of discarding
+the low-confidence pixels with sparsification, we encode the
+full DfDD depth ˆz and confidence C into the ViT and DPT
+using normalized convolution (NConv) layers [10] as input
+layers to the encoder networks (see Fig. 4). The NConv
+layers propagate the confidence along with the depth and
+perform confidence-weighted convolution:
+ˆzout = Γ ∗(Cinˆzin)
+Γ ∗Cin
++ b,
+Cout = Γ ∗Cin
+P Γ ,
+(7)
+where Γ is a non-negative kernel and b is the bias. The
+NConv layers naturally down-weight less confident pixels
+using our confidence metric so that the encoder is more
+robust to noise in ˆz. This is necessary for the DfDD in-
+puts because, unlike other depth signals such as LiDAR, the
+pixel locations of high-quality estimates are non-uniform
+and scene-dependent. Our ablation studies in Sec. 4.5 show
+the effectiveness of our confidence-aware encoding strategy.
+4. Experiments
+4.1. Datasets and simulations
+We train on the synthetic RGB-D dataset Hypersim [37]
+(see Sec. 4.2) and evaluate on 200 Hypersim [37] images
+not seen during training, 100 synthetic images simulated
+using Infinigen [35], and 50 real-world images from the
+ZEDD [57] validation set with LiDAR ground-truth depth.
+We use absolute relative error (AbsRel), δ1, and mean ab-
+solute error (MAE) as depth metrics. We also report model
+size and inference time as efficiency metrics. All methods
+are evaluated and timed on 672× 504 images using a single
+NVIDIA A6000 GPU.
+4.2. Training
+We train our model using scenes from Hypersim [37] and
+leverage the efficient CUDA kernel in [57] to render the de-
+focused image pair on the fly during training. Note that our
+spatially varying convolution approach is computationally
+cheaper but less accurate than full ray tracing, particularly
+at depth edges; we demonstrate empirically that its fidelity
+is sufficient for good real-world performance. For more de-
+tails on training data rendering, see Sec. S1.4.
+To increase the model’s ability to generalize across dif-
+ferent optical settings, we render training frame pairs ac-
+cording to 24 optical setups by varying the focal length f,
+aperture diameter A, and focal distances u0, u1. These pa-
+rameters are selected to produce different working ranges
+that are larger than 7 m. For each optical setup, Focal Split
+parameters in Eqs. (1) and (3) are calibrated using synthetic
+textured planes. Randomizing across optical setups means
+that image pairs change from epoch to epoch. See Sec. S1.1
+for full details.
+We initialize all modules inherited from DAv2 (green
+in Fig. 4) with pretrained weights and zero-initialize the last
+layer of all new modules (purple), so that at initialization
+the network is the pretrained DAv2-Tiny applied to the pair.
+We supervise the model with a combination of the scale-
+invariant log loss [9] and a multi-scale gradient matching
+loss [36]:
+L = 0.1 LSiLog + Lgrad.
+(8)
+We train for 40 epochs with the AdamW optimizer [24], a
+batch size of 32, a base learning rate of 1 × 10−5 (0.5× for
+the ViT and the frame-pair attention modules, 10× for the
+encoders and the optics MLP), and a weight decay of 0.01.
+4.3. Baselines
+We compare D4 with three types of methods: monocu-
+lar methods [20, 23, 33, 34, 52], depth-refinement meth-
+ods that use the metric depth from Focal Split as an an-
+chor [22, 42, 43, 46, 56], and defocus-based methods [26,
+49, 57]. All methods are evaluated with their officially re-
+leased pretrained weights, with two exceptions. Because
+Blurry-Edges [49] is originally trained for photon-limited
+settings, we fine-tune it on our data, along with its U-Net
+for post-processed dense depth (details in Sec. S1.5). Al-
+though FOSSA [57] is originally trained on 5-image focal
+stacks, we also fine-tune a variant to predict depth from
+the defocused image pair for a more direct comparison
+(FOSSA (2-stack)). We also report sparsified depth from
+Focal Split [26] and Blurry-Edges [49], and compute their
+metrics only on pixels with depth predictions.
+4.4. Results
+Results on simulated data
+Many methods, including
+ours, include Hypersim as training data, so Hypersim can
+be broadly interpreted as an in-domain test, while Infinigen
+is an out-of-domain generalization test for all methods. We
+show in Tab. 1 that our method produces SOTA results on
+both synthetic datasets with high efficiency, with more de-
+tailed results in Figs. 5 and 6 and Sec. S3. In Fig. 5a,b,
+we quantify performance across the depth range for rep-
+resentative methods selected in Fig. 1, and show that our
+method produces the lowest depth error across the tested
+depth range, with 98.47% of pixels within 10% relative
+error. Fig. 6 shows qualitative examples across the three
+5
+
+
+Figure 5. Quantitative results across depth range on synthetic Infinigen rooms [35] (100 images, see Sec. S3.3 for related results). (a)
+Our method (purple) has the lowest depth error among all types of methods. The gray bar chart shows the pixel depth distribution in
+this test set. (b) A histogram of depth predictions shows that most pixels fall within the 10% relative error range (white dashed line). (c)
+Ablation studies. The ViT conditioning and frame-pair attention provide the largest gains.
+Table 1. Quantitative results on Hypersim [37], Infinigen [35], and ZEDD [57] (validation set).
+Method
+Hypersim (200)
+Infinigen (100)
+ZEDD (50)
+Model
+size (M)
+Inference
+time (ms)
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+Monocular
+DAv2 metric [52] (ViT-S)
+0.413
+0.132
+2.419
+0.394
+0.060
+1.584
+0.314
+0.325
+1.255
+24.8
+19.4
+UniDepthV2 [34] (ViT-L)
+0.314
+0.542
+1.538
+0.168
+0.796
+0.630
+0.328
+0.381
+1.025
+353.8
+42.5
+UniK3D [33] (ViT-L)
+0.329
+0.571
+1.629
+0.231
+0.643
+0.856
+0.328
+0.470
+1.032
+358.8
+44.1
+DA3 metric [23] (ViT-L)
+0.217
+0.636
+1.164
+0.097
+0.910
+0.363
+0.221
+0.695
+0.731
+334.2
+36.6
+MoGe-3 [20] (ViT-L)
+0.269
+0.246
+1.439
+0.286
+0.200
+1.116
+0.327
+0.314
+1.117
+370.3
+537.0
+Depth
+refinement
+OMNI-DC [56] (v1.1)
+0.255
+0.772
+1.016
+0.090
+0.899
+0.394
+0.167
+0.804
+0.698
+420.7
+380.0
+Marigold-DC [43]
+0.258
+0.774
+0.977
+0.093
+0.881
+0.395
+0.156
+0.820
+0.668
+1290.0
+14168.7
+PromptDA [22] (ViT-S)
+0.279
+0.680
+1.305
+0.147
+0.774
+0.652
+0.213
+0.691
+0.980
+25.1
+38.4
+PriorDA [46] (ViT-S)
+0.237
+0.796
+0.930
+0.085
+0.889
+0.381
+0.139
+0.837
+0.613
+49.6
+778.8
+LingBot-Depth [42]
+0.126
+0.865
+0.683
+0.066
+0.919
+0.268
+0.135
+0.836
+0.669
+321.2
+107.7
+Defocus-based
+Focal Split [26] (ρ = 0.2)
+0.089
+0.933
+0.410
+0.042
+0.988
+0.161
+0.113
+0.900
+0.381
+N/A
+3.3
+Focal Split [26] (ρ = 1.0)
+0.306
+0.686
+1.320
+0.163
+0.762
+0.682
+0.228
+0.674
+0.956
+N/A
+3.3
+Blurry-Edges [49] (sparse)
+0.159
+0.851
+0.750
+0.081
+0.925
+0.381
+0.118
+0.845
+0.551
+8.3
+61815.7
+Blurry-Edges [49] (dense)
+0.343
+0.701
+1.181
+0.176
+0.789
+0.632
+0.276
+0.677
+0.833
+39.4
+62445.6
+FOSSA [57] (ViT-S)
+0.091
+0.924
+0.572
+0.057
+0.982
+0.260
+0.103
+0.881
+0.496
+42.5
+63.1
+FOSSA [57] (ViT-B)
+0.085
+0.948
+0.544
+0.062
+0.986
+0.292
+0.102
+0.906
+0.489
+168.4
+168.1
+FOSSA [57] (2-stack, ViT-S)
+0.063
+0.957
+0.431
+0.030
+0.998
+0.130
+0.102
+0.903
+0.426
+42.5
+35.3
+Ours (ViT-S)
+0.046
+0.969
+0.271
+0.022
+0.998
+0.089
+0.052
+0.975
+0.215
+32.0
+32.4
+Ours (ViT-Tiny)
+0.038
+0.972
+0.198
+0.022
+0.996
+0.090
+0.058
+0.970
+0.229
+23.6
+27.3
+datasets. Monocular depth models like DA3 produce fine
+details but suffer from scale ambiguity, which leads to high
+depth errors. Depth refinement methods estimate the cor-
+rect metric scale but lose details and produce artifacts due
+to their inability to handle DfDD’s noisy depth maps. Fo-
+cal Split is fully analytical and efficient but has large depth
+errors, especially in textureless regions. FOSSA also pro-
+duces competitive results but is more computationally ex-
+pensive due to its heavy use of temporal modules, and it
+still loses fine details. Perhaps surprisingly, we find that the
+fine-tuned 2-image FOSSA slightly outperforms the default
+5-image version with both ViT-S and ViT-B backbones, on
+nearly all metrics. In contrast to the baselines, D4 preserves
+fine details such as plants and furniture, is robust to poorly
+illuminated scenes, and shows very high accuracy both in-
+and out-of-domain. This evidence shows that our method
+effectively integrates DfDD’s physics-based measurements
+with a lightweight depth prior, achieving high fidelity while
+maintaining efficiency.
+Results on ZEDD
+Our SOTA accuracy holds when ap-
+plied to real-world data (Fig. 1b, Tab. 1, Fig. 6). ZEDD
+provides 45 images per scene (9 focal distances × 5 F-
+numbers), with 50 validation scenes and 50 test scenes with
+held-out ground truth. We provide the monocular methods
+with a single all-in-focus image (3.16 m, F16), the depth re-
+finement methods with the same image and the Focal Split
+output sparsified to 20% density, and FOSSA with 5 images
+as reported in [57]. Focal Split, Blurry-Edges, fine-tuned
+FOSSA (2-stack), and D4 all receive the image pair with
+focal distances 2.29 m and 4.88 m at F2.8. Note that ZEDD
+6
+
+
+Figure 6. Qualitative results on Hypersim [37], Infinigen [35], and ZEDD [57]. Our method shows accurate depth in challenging cases
+such as small plants (Hypersim), dim regions with low contrast (Infinigen), and real-world data (ZEDD).
+only provides ISP-processed images, while our DfDD depth
+needs RAW images. We undo the nonlinear tone mapping
+via the inverse sRGB function to obtain linear light inten-
+sity values of the ZEDD images before feeding them into
+the DfDD computations (see details in Sec. S2.3).
+We report metrics on the 50 ZEDD validation images
+with ground truth and include the current ZEDD leader-
+board in Sec. S3.1, showing that our method achieves top
+performance. Note that because the depth refinement meth-
+ods were not designed to handle the low-quality Focal Split
+inputs, we have refrained from submitting these results to a
+public leaderboard. As on the synthetic data and the ZEDD
+validation set, the ZEDD test set shows that we outperform
+all other entries [5, 14, 17, 23, 34, 39, 45, 50, 52, 57].
+Fig. 7 shows a particularly informative qualitative result,
+using a scene with a very deep hallway (3–20 m) across
+three selections of focal distances. The physics-only Fo-
+cal Split is accurate only near the focal distances, which our
+network is able to extend through the scene, outperforming
+the existing SOTA (FOSSA) for near focal distances.
+Resource–performance trade-offs
+Fig. 1b places D4
+alone in the lower-left corner of the AbsRel–time plane on
+7
+
+
+Figure 7.
+Depth errors with varying optical parameters on
+a ZEDD [57] validation scene.
+Our method is more robust to
+variations in per-capture in-focus distances and F-numbers (listed
+above each column). See the extended version in Sec. S3.4.
+ZEDD. Using a DAv2-Tiny backbone, it is faster than every
+learned baseline except the smallest monocular networks
+(AbsRel at least 5.4× worse), while the depth-refinement
+methods are up to 500× slower and far less accurate, and
+FOSSA takes longer on two images than our ViT-S does
+with half the AbsRel. Only the network-free Focal Split is
+faster, at a fraction of our accuracy and density. Inference
+time and model sizes of all methods are listed in Tab. 1.
+4.5. Ablation studies
+Network modules
+Tab. 2 and Fig. 5 show that ViT condi-
+tioning and frame-pair attention make the largest contribu-
+tions to real-world accuracy among the network modules.
+The frame-pair attention blocks exchange local blur infor-
+mation between the image pair, with DfDD-derived signed
+blur radii and optical embeddings conditioning these in-
+teractions (Fig. 4). Omitting blur-size conversion also in-
+creases AbsRel by 9%, supporting the use of an image-
+specific representation of the defocus signal. Prompting the
+depth decoder has a smaller effect. Fig. 8 illustrates these
+differences, particularly the pronounced depth bias when
+ViT conditioning is removed. See more results in Sec. S3.4.
+Confidence conditioning
+Confidence conditioning en-
+ables the network to use dense DfDD measurements while
+reducing the influence of unreliable pixels. In both the blur-
+size encoder and the DPT prompt encoder, normalized con-
+volutions weight measurements by confidence and propa-
+gate that confidence through the encoding layers (Fig. 4).
+In Tab. 2 and Fig. 8, we show that removing confidence
+leads to increased error, particularly on flat surfaces where
+DfDD is not accurate. The proposed normalized-residual
+Table 2. Ablation studies, retrained on Hypersim and tested on
+50 ZEDD [57] validation images. See Sec. S3.4 in the supplement
+for the ablation results on all three datasets.
+Method
+ZEDD (50)
+Size
+(M)
+Time
+(ms)
+AbsRel ↓δ1 ↑MAE (m) ↓
+Ours (w/o frame-pair attention)
+0.068
+0.954
+0.254
+18.4
+22.7
+Ours (w/o ViT conditioning)
+0.080
+0.934
+0.373
+22.8
+24.5
+Ours (w/o DPT prompts)
+0.059
+0.961
+0.226
+23.3
+26.4
+Ours (w/o blur size conversion)
+0.063
+0.963
+0.255
+23.6
+27.3
+Ours (w/o confidence)
+0.062
+0.947
+0.313
+23.6
+27.4
+Ours (w/o 1/r confidence)
+0.058
+0.954
+0.288
+23.6
+26.3
+Ours (w/o randomized optics)
+0.716
+0.025
+2.111
+23.6
+27.5
+Ours (ViT-Tiny)
+0.058
+0.970
+0.229
+23.6
+27.3
+Figure 8. Visual samples for the ablation studies, on the scene
+from Fig. 1. All variations are shown in Sec. S3.4; note that train-
+ing on a single optical setup causes significantly larger errors than
+all other ablations.
+confidence further improves performance: compared with
+the variant that uses SpiderCam’s C = |W⊤V| (ours w/o
+1/r confidence), it reduces MAE by 20%.
+Randomized DfDD optics
+We find that training with a
+single optical setup and testing on out-of-distribution cam-
+eras leads to far larger errors than any other ablation. ZEDD
+AbsRel grows twelvefold (Tab. 2). AbsRel also grows 5.6×
+on Hypersim and 12× on Infinigen (Sec. S3.4). Moreover,
+the scene in Fig. 7 collapses because the network overfits
+to a single blur-to-depth mapping. Randomizing the optics
+during training (Sec. 4.2) resolves this failure, yielding con-
+sistent reconstructions across varying focal distances and F-
+numbers, whereas Focal Split and FOSSA degrade as the
+aperture narrows (Fig. 7; extended in Sec. S3.4).
+5. Conclusion
+We introduce D4, a novel two-frame depth prediction
+method that produces accurate and dense metric depth by
+leveraging a highly efficient physics-based initialization and
+a lightweight depth prior network. Our method introduces
+a novel sparsification metric and densification architecture,
+shows strong zero-shot generalization to real data, and is
+Pareto optimal in the resource–performance trade-off space.
+Our method can also be interpreted from an inverse problem
+perspective [53], where DfDD serves as a cheap, physics-
+8
+
+
+based pseudo-inverse and the network post-processes the
+physics-based outputs using a pretrained prior.
+Despite its SOTA performance and high efficiency, we
+note that our method relies on defocus cues, which limits
+its performance in scenes lacking any texture cues or with
+large depth ranges. Such a physical limitation could po-
+tentially be addressed by projecting texture onto the scene
+or by optical systems with adjustable focal distances (e.g.,
+a tunable lens as in [15]). Other future directions include
+extending our framework to incorporate recent progress in
+video streaming depth prediction [8], latency reduction with
+pruning and quantization [38], and edge-capable DfDD sys-
+tems [13].
+Acknowledgements
+We gratefully acknowledge the support of the NSF-Simons
+AI-Institute for the Sky (SkAI) via grants NSF AST-
+2421845
+and
+Simons
+Foundation
+MPS-AI-00010513.
+Praneeth Chakravarthula is supported by a DARPA
+Disruptive Idea Award seed grant on neuro-symbolic
+systems.
+Qi Guo is supported by the National Science
+Foundation (NSF) under grants No. 2431505 and 2544069.
+The authors would like to thank Yiming Zuo for help
+with the ZEDD data, Wei Xu for help with the Blurry-
+Edges evaluation, and Haiqian Han for helpful discussions.
+References
+[1] Emma Alexander. A Theory of Depth from Differential De-
+focus. PhD thesis, Harvard University, 2019. 1, 2, 3
+[2] Emma Alexander, Qi Guo, Sanjeev Koppal, Steven Gortler,
+and Todd Zickler. Focal Flow: Measuring distance and ve-
+locity with defocus and differential motion. In ECCV, pages
+667–682, 2016. 3
+[3] Seung-Hwan Baek, Hayato Ikoma, Daniel S Jeon, Yuqi
+Li, Wolfgang Heidrich, Gordon Wetzstein, and Min H
+Kim. Single-shot hyperspectral-depth imaging with learned
+diffractive optics. In 2021 IEEE/CVF International Confer-
+ence on Computer Vision (ICCV), pages 2631–2640. IEEE,
+2021. 2
+[4] Shariq Farooq Bhat, Reiner Birkl, Diana Wofk, Peter
+Wonka, and Matthias M¨uller. ZoeDepth: Zero-shot trans-
+fer by combining relative and metric depth. arXiv preprint
+arXiv:2302.12288, 2023. 2
+[5] Aleksei Bochkovskii, Ama¨el Delaunoy, Hugo Germain,
+Marcel Santos, Yichao Zhou, Stephan R. Richter, and
+Vladlen Koltun. Depth Pro: Sharp monocular metric depth
+in less than a second. In ICLR, 2025. 2, 7
+[6] Mathilde Caron, Hugo Touvron, Ishan Misra, Herv´e J´egou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing properties in self-supervised vision transformers.
+In
+ICCV, pages 9650–9660, 2021. 2
+[7] Sili Chen, Hengkai Guo, Shengnan Zhu, Feihu Zhang, Zi-
+long Huang, Jiashi Feng, and Bingyi Kang.
+Video depth
+anything: Consistent depth estimation for super-long videos.
+In 2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 22831–22840. IEEE, 2025.
+4
+[8] Gene Chou, Wenqi Xian, Guandao Yang, Mohamed Ab-
+delfattah, Bharath Hariharan, Noah Snavely, Ning Yu, and
+Paul Debevec. Flashdepth: Real-time streaming video depth
+estimation at 2k resolution. In 2025 IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 9638–9648.
+IEEE, 2025. 9
+[9] David Eigen, Christian Puhrsch, and Rob Fergus. Depth map
+prediction from a single image using a multi-scale deep net-
+work. In NeurIPS, pages 2366–2374, 2014. 5, 18, 25
+[10] Abdelrahman Eldesokey, Michael Felsberg, and Fahad Shah-
+baz Khan. Confidence propagation through CNNs for guided
+sparse depth regression. IEEE TPAMI, 42(10):2423–2436,
+2020. 5, 1
+[11] Petros Fanioudakis. Depth Anything V2 Tiny. https://
+huggingface.co/Petrouil/Depth-Anything-
+V2-Tiny-hf, 2026. Hugging Face model repository. 4
+[12] Hany Farid and Eero P. Simoncelli. Range estimation by op-
+tical differentiation. Journal of the Optical Society of Amer-
+ica A, 15(7):1777–1786, 1998. 3
+[13] Marcos A. Ferreira, Tianao Li, John Mamish, Josiah Hes-
+ter, Yaman Sangar, Qi Guo, and Emma Alexander. Spider-
+Cam: Low-power snapshot depth from differential defocus.
+In CVPR, pages 41699–41709, 2026. 1, 3, 4, 9, 18, 20
+[14] Ashkan Ganj, Hang Su, and Tian Guo. HybridDepth: Ro-
+bust metric depth fusion by leveraging depth from focus and
+single-image priors. In IEEE/CVF Winter Conf. Appl. Com-
+put. Vis., pages 973–982, 2025. 2, 7
+[15] Qi Guo, Emma Alexander, and Todd Zickler. Focal Track:
+Depth and accommodation with oscillating lens deformation.
+In ICCV, pages 966–974, 2017. 1, 3, 9, 18, 20
+[16] Qi Guo, Zhujun Shi, Yao-Wei Huang, Emma Alexander,
+Cheng-Wei Qiu, Federico Capasso, and Todd Zickler. Com-
+pact single-shot metalens depth sensors inspired by eyes of
+jumping spiders. Proceedings of the National Academy of
+Sciences, 116(46):22959–22965, 2019. 3
+[17] Mu Hu, Wei Yin, Chi Zhang, Zhipeng Cai, Xiaoxiao Long,
+Hao Chen, Kaixuan Wang, Gang Yu, Chunhua Shen, and
+Shaojie Shen.
+Metric3D v2: A versatile monocular geo-
+metric foundation model for zero-shot metric depth and sur-
+face normal estimation. IEEE TPAMI, 46(12):10579–10596,
+2024. 2, 7
+[18] Hayato Ikoma, Cindy M Nguyen, Christopher A Metzler, Yi-
+fan Peng, and Gordon Wetzstein. Depth from defocus with
+learned optics for imaging and occlusion-aware depth esti-
+mation. In 2021 IEEE International Conference on Compu-
+tational Photography (ICCP), pages 1–12. IEEE, 2021. 2
+[19] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Met-
+zger, Rodrigo Caye Daudt, and Konrad Schindler. Repurpos-
+ing diffusion-based image generators for monocular depth
+estimation. In CVPR, pages 9492–9502, 2024. 1
+[20] Lingyu Kong, Ruicheng Li, Ruicheng Wang, Sicheng
+Xu, Chengtang Yao, Jianfeng Xiang, and Jiaolong Yang.
+MoGe-3: Fine-detail monocular geometry estimation with
+self-guided sparse volumetric refinement.
+arXiv preprint
+arXiv:2607.17967, 2026. 1, 2, 5, 6, 15
+9
+
+
+[21] Jiaheng Li, Qiyu Dai, Lihan Li, Praneeth Chakravarthula, He
+Sun, Baoquan Chen, and Wenzheng Chen. Robust single-
+shot structured light 3d imaging via neural feature decoding.
+In Proceedings of the SIGGRAPH Asia 2025 Conference Pa-
+pers, pages 1–11, 2025. 2
+[22] Haotong Lin, Sida Peng, Jingxiao Chen, Songyou Peng, Ji-
+aming Sun, Minghuan Liu, Hujun Bao, Jiashi Feng, Xiaowei
+Zhou, and Bingyi Kang. Prompting Depth Anything for 4K
+resolution accurate metric depth estimation. In CVPR, pages
+17070–17080, 2025. 2, 5, 6, 15, 22
+[23] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang.
+Depth
+Anything 3: Recovering the visual space from any views.
+In ICLR, 2026. 1, 2, 5, 6, 7, 15
+[24] Ilya Loshchilov and Frank Hutter. Decoupled weight decay
+regularization. In ICLR, 2019. 5
+[25] Junjie Luo, Yuxuan Liu, Emma Alexander, and Qi Guo.
+Depth from coupled optical differentiation. IJCV, 133(11):
+8109–8126, 2025. 3
+[26] Junjie Luo, John Mamish, Alan Fu, Thomas Concannon,
+Josiah Hester, Emma Alexander, and Qi Guo. Focal Split:
+Untethered snapshot depth from differential defocus.
+In
+CVPR, pages 26965–26974, 2025. 1, 3, 4, 5, 6, 2, 15, 18,
+20, 22
+[27] Maxim Maximov, Kevin Galim, and Laura Leal-Taix´e. Fo-
+cus on defocus: Bridging the synthetic to real domain gap
+for depth estimation. In CVPR, pages 1071–1080, 2020. 2
+[28] Takashi Nagata, Mitsumasa Koyanagi, Hisao Tsukamoto,
+Shinjiro Saeki, Kunio Isono, Yoshinori Shichida, Fumio
+Tokunaga, Michiyo Kinoshita, Kentaro Arikawa, and Aki-
+hisa Terakita.
+Depth perception from image defocus in a
+jumping spider. Science, 335(6067):469–471, 2012. 1
+[29] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, et al.
+DINOv2: Learning robust visual features without supervi-
+sion. Trans. Mach. Learn. Res., 2024. 2
+[30] Alex Paul Pentland. A new sense for depth of field. IEEE
+Transactions on Pattern Analysis and Machine Intelligence,
+PAMI-9(4):523–531, 1987. 2
+[31] Duc-Hai Pham, Tung Do, Phong Nguyen, Binh-Son Hua,
+Khoi Nguyen, and Rang Nguyen.
+SharpDepth: Sharpen-
+ing metric depth predictions using diffusion distillation. In
+CVPR, pages 17060–17069, 2025. 2
+[32] Luigi Piccinelli, Yung-Hsu Yang, Christos Sakaridis, Mattia
+Segu, Siyuan Li, Luc Van Gool, and Fisher Yu. UniDepth:
+Universal monocular metric depth estimation.
+In CVPR,
+pages 10106–10116, 2024. 1, 2
+[33] Luigi Piccinelli, Christos Sakaridis, Mattia Segu, Yung-
+Hsu Yang, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniK3D: Universal camera monocular 3D estimation.
+In
+CVPR, pages 1028–1039, 2025. 1, 2, 5, 6, 15
+[34] Luigi Piccinelli, Christos Sakaridis, Yung-Hsu Yang, Mat-
+tia Segu, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniDepthV2: Universal monocular metric depth estimation
+made simpler. IEEE TPAMI, 2025. 2, 5, 6, 7, 1, 15
+[35] Alexander Raistrick, Lingjie Mei, Karhan Kayan, David
+Yan, Yiming Zuo, Beining Han, Hongyu Wen, Meenal
+Parakh, Stamatis Alexandropoulos, Lahav Lipson, Zeyu Ma,
+and Jia Deng. Infinigen Indoors: Photorealistic indoor scenes
+using procedural generation. In CVPR, pages 21783–21794,
+2024. 5, 6, 7, 4, 9, 10, 11, 16, 19, 20, 25
+[36] Ren´e Ranftl,
+Katrin Lasinger,
+David Hafner,
+Konrad
+Schindler, and Vladlen Koltun. Towards robust monocular
+depth estimation: Mixing datasets for zero-shot cross-dataset
+transfer. IEEE TPAMI, 44(3):1623–1637, 2022. 5, 18, 25
+[37] Mike Roberts, Jason Ramapuram, Anurag Ranjan, Atulit
+Kumar, Miguel Angel Bautista, Nathan Paczan, Russ Webb,
+and Joshua M. Susskind. Hypersim: A photorealistic syn-
+thetic dataset for holistic indoor scene understanding.
+In
+ICCV, pages 10912–10922, 2021. 5, 6, 7, 1, 4, 8, 15, 16,
+17, 19, 20, 25
+[38] Xuan Shen, Weize Ma, Jing Liu, Changdi Yang, Rui Ding,
+Quanyi Wang, Henghui Ding, Wei Niu, Yanzhi Wang, Pu
+Zhao, et al. Quartdepth: Post-training quantization for real-
+time depth estimation on the edge.
+In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 11448–11460. IEEE, 2025. 9
+[39] Haozhe Si, Bin Zhao, Dong Wang, Yunpeng Gao, Mulin
+Chen, Zhigang Wang, and Xuelong Li. Fully self-supervised
+depth estimation from defocus clue. In CVPR, pages 9140–
+9149, 2023. 2, 7
+[40] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa,
+et al. DINOv3. arXiv preprint arXiv:2508.10104, 2025. 2
+[41] Murali Subbarao and Gopal Surya. Depth from defocus: a
+spatial domain approach. International Journal of Computer
+Vision, 13(3):271–294, 1994. 3
+[42] Bin Tan, Changjiang Sun, Xiage Qin, Hanat Adai, Zelin Fu,
+Tianxiang Zhou, Han Zhang, Yinghao Xu, Xing Zhu, Yujun
+Shen, et al. Masked depth modeling for spatial perception.
+In ECCV, pages 453–470, 2026. 1, 2, 5, 6, 15, 22
+[43] Massimiliano Viola, Kevin Qu, Nando Metzger, Bingxin Ke,
+Alexander Becker, Konrad Schindler, and Anton Obukhov.
+Marigold-DC: Zero-shot monocular depth completion with
+guided diffusion. In ICCV, pages 5359–5370, 2025. 2, 5, 6,
+15, 22
+[44] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang,
+Yu Deng, Xin Tong, and Jiaolong Yang. MoGe: Unlocking
+accurate monocular geometry estimation for open-domain
+images with optimal training supervision. In CVPR, pages
+5261–5271, 2025. 1, 2
+[45] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. MoGe-2: Accurate monocular geometry with metric
+scale and sharp details. In NeurIPS, pages 35928–35959,
+2025. 1, 2, 7
+[46] Zehan Wang, Siyu Chen, Lihe Yang, Jialei Wang, Ziang
+Zhang, Hengshuang Zhao, and Zhou Zhao. Depth Anything
+with any prior. In ICLR, 2026. 2, 5, 6, 15, 22
+[47] Masahiro Watanabe and Shree K Nayar. Rational filters for
+passive depth from defocus. International Journal of Com-
+puter Vision, 27(3):203–225, 1998. 3
+10
+
+
+[48] Yicheng Wu, Vivek Boominathan, Huaijin Chen, Aswin
+Sankaranarayanan, and Ashok Veeraraghavan.
+Phase-
+cam3d—learning phase masks for passive single view depth
+estimation. In 2019 IEEE International Conference on Com-
+putational Photography (ICCP), pages 1–12. IEEE, 2019. 2
+[49] Wei Xu, Charles James Wagner, Junjie Luo, and Qi Guo.
+Blurry-Edges: Photon-limited depth estimation from defo-
+cused boundaries. In CVPR, pages 432–441, 2025. 2, 3, 5,
+6, 15, 22
+[50] Fengting Yang, Xiaolei Huang, and Zihan Zhou. Deep depth
+from focus with differential focus volume. In CVPR, pages
+12642–12651, 2022. 2, 7
+[51] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth Anything: Unleashing
+the power of large-scale unlabeled data.
+In CVPR, pages
+10371–10381, 2024. 1, 2
+[52] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth Any-
+thing V2. In NeurIPS, pages 21875–21911, 2024. 1, 2, 4, 5,
+6, 7, 3, 15
+[53] Kyrollos Yanny, Kristina Monakhova, Richard W. Shuai, and
+Laura Waller. Deep learning for fast spatially varying decon-
+volution. Optica, 9(1):96–99, 2022. 8
+[54] Xiang Zhang, Bingxin Ke, Hayko Riemenschneider, Nando
+Metzger, Anton Obukhov, Markus Gross, Konrad Schindler,
+and Christopher Schroers. BetterDepth: Plug-and-play dif-
+fusion refiner for zero-shot monocular depth estimation. In
+NeurIPS, 2024. 2
+[55] Zhiyuan Zhou, Ruofeng Liu, Taichi Liu, Weijian Zuo, Shan-
+shan Wang, Zhiqing Hong, and Desheng Zhang.
+Any to
+full: Prompting Depth Anything for depth completion in one
+stage. arXiv preprint arXiv:2603.05711, 2026. 2
+[56] Yiming Zuo, Willow Yang, Zeyu Ma, and Jia Deng. OMNI-
+DC: Highly robust depth completion with multiresolution
+depth integration. In ICCV, pages 9287–9297, 2025. 2, 5,
+6, 15, 22
+[57] Yiming Zuo, Hongyu Wen, Venkat Subramanian, Patrick
+Chen, Karhan Kayan, Mario Bijelic, Felix Heide, and Jia
+Deng. Zero-shot depth from defocus. In ECCV, 2026. 1,
+2, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 25
+11
+
+
+D4: Dense Depth from Differential Defocus
+Supplementary Material
+S1. Implementation details
+S1.1. Calibration
+For an optical setup, we calibrate the DfDD parameters
+Θ = {a, b, ω(0), . . . , ω(N−1)} of Eqs. (1) and (3) on K sim-
+ulated frames of a fronto-parallel checkerboard plane. The
+frames are uniformly spaced with a 0.1 m depth interval and
+rendered as our training data (Sec. S1.4). Specifically, we
+solve
+min
+Θ
+K
+X
+k=1
+X
+x∈Ωk
+ˆzk(x; Θ) −zk(x)
+
+s.t.
+ω(i) ≥0,
+N−1
+X
+i=0
+ω(i) = 1,
+(S1)
+where ˆzk(x; Θ) is the DfDD depth (Eq. (3)) at pixel x of
+frame k, zk is the true depth of frame k, and Ωk holds
+its 20% most confident pixels under our confidence C
+(Eq. (6)). Figure S2 compares C with previous confidence
+metrics. We write the weights as a softmax to satisfy the
+constraints, initialize a and b from the thin-lens model, and
+optimize with AdamW for 400 epochs. See more details on
+DfDD calibration in [13, 15, 26].
+To increase the model’s generalizability across differ-
+ent optical setups, we calibrate 24 setups that vary in focal
+length, F-number, and focal distances (see Fig. S1) for train-
+ing. The working range of a setup is defined as the longest
+depth interval with less than 10% error.
+S1.2. Architecture
+We show D4’s network architecture in detail in Fig. S3, ex-
+tending Fig. 4. The two images pass through the ViT blocks
+B0–B2 as two parallel branches with shared weights, which
+exchange information only in the frame-pair attention mod-
+ules FP0 and FP1, and are then averaged into a single branch
+for B3–B7 and the depth decoder. All green modules are in-
+herited from the pretrained DAv2 [52] and purple modules
+are new and trained from scratch. The blur size and depth
+encoders use 3 normalized convolution layers [10] to en-
+code the blur sizes and depth with confidence.
+S1.3. ViT conditioning
+Like the stack attention of FOSSA [57], our frame-pair at-
+tention modules compare the local blur levels of the two im-
+ages. Inspired by this insight, we condition the ViT through
+the frame-pair attention by converting the DfDD depth ˆz
+into the signed blur radius it implies in each image Ii, in
+pixels,
+σi = Afpx
+2
+ 1
+ui
+−1
+ˆz
+
+,
+i = 0, 1,
+(S2)
+where A is the aperture diameter, ui the focal distance of
+Ii, and fpx the lens focal length f divided by the pixel pitch.
+With the image width l in pixels and k = l/fpx, Eq. (S2) is
+the circle of confusion in Fig. 4. Unlike depth, σi is directly
+comparable with the image blur, in the same units for ev-
+ery setup. Its sign indicates whether a point lies in front of
+(negative) or behind (positive) the focal plane. In Fig. 4, for
+example, most of the background lies between the two focal
+planes, so it is positive (green) in σ0 and negative (magenta)
+in σ1. We clip σi to ±56 pixels (4 patches). Each blur map
+and the confidence C are encoded down to the patch grid
+by normalized convolutions [10], strided convolutions, and
+residual blocks, and added to the inputs of FP0 and FP1
+with the optics embedding (Fig. S3).
+S1.4. Training
+Instead of a fixed set of defocus pairs, we render the training
+pairs on the fly on the GPU from the Hypersim [37] scenes
+(see Sec. S2.1). Each time a frame is read, we draw an op-
+tical setup and aggregation window (5 × 5 to 11 × 11, each
+calibrated separately) whose working range holds at least
+half of its depth, so the pairs change from epoch to epoch.
+At test time, DfDD uses the 9 × 9 window of Sec. 3.1. We
+resample the frame to the setup’s field of view and render
+the pair from its linear HDR radiance and depth with the
+efficient CUDA kernel of FOSSA [57]. Each pixel is a nor-
+malized average of its neighbors, each weighted by its own
+disk PSF, whose radius is its thin-lens circle of confusion.
+This spatially varying convolution is cheap but ignores oc-
+clusion, so it is less accurate than ray tracing at depth edges
+(Sec. 4.2). We add Gaussian noise with a standard deviation
+drawn log-uniformly from [0.001, 0.004] to obtain the RAW
+image pair, which DfDD runs on in grayscale. The network
+instead takes the sRGB curve of I1/κ, with κ drawn from
+[1, 1.4] to vary the tone mapping. We also flip the samples
+horizontally at random, and validate on 2,938 frames of the
+46 Hypersim validation scenes.
+S1.5. Baselines
+We give each class of baselines in Tab. 1 the inputs it was
+designed for. Monocular methods [20, 23, 33, 34, 52] take
+a single all-in-focus image, which is the noise-free ren-
+der on the synthetic data and the F16 image on ZEDD.
+DA3 metric [23] also takes the true focal length, while
+UniDepthV2 and UniK3D [33, 34] estimate their own cam-
+era. Note that none of the monocular methods get scale
+1
+
+
+Figure S1. Calibrated DfDD setups. For each of the 24 setups, the near (•) and far (♦) focal distances, and the working range of Focal
+Split [26] (depths with < 10% error), together with the focal length, sensor width, field of view, and F-number.
+alignment. Depth refinement methods [22, 42, 43, 46, 56]
+take the same all-in-focus image and perform depth com-
+pletion with Focal Split’s 20% most confident pixels (ρ =
+0.2).
+PromptDA [22] needs a dense prompt, so it takes
+Focal Split’s full depth (ρ = 1.0) at 192 × 256. Among
+the defocus-based methods, Focal Split [26] runs on the
+grayscale RAW pair with each setup’s calibration. The re-
+leased FOSSA models [57] (ViT-S and ViT-B) take the F2.8
+five-image focal stack they were trained on (0.82–8.10 m),
+which we render with a 50 mm lens on the synthetic data.
+All methods are evaluated using officially released pre-
+trained weights with two exceptions.
+Blurry-Edges [49]
+was trained for photon-limited images, so we fine-tune its
+local stage, global stage, and depth-completion U-Net for
+10 epochs each on 40k frames rendered with our setups.
+FOSSA (2-stack) keeps FOSSA’s ViT-S architecture, ini-
+tialized from DAv2 Metric Indoor [52] as in [57].
+It is
+trained like D4 (Sec. S1.4) on the same tone-mapped pair
+and optics, but without DfDD depth.
+2
+
+
+Figure S2. Visual comparison of confidence metrics. Our novel confidence metric yields the highest accuracy for sparsification, indicat-
+ing it is better calibrated to depth-prediction errors. At ρ = 0.2, previous metrics keep pixels along object boundaries, where the depth
+error is large, while ours removes them.
+Figure S3. Detailed architecture of D4. Green modules are inherited from a pretrained DAv2-Tiny [52] backbone, and purple modules
+are new modules that are trained from scratch.
+3
+
+
+S2. Dataset and simulation
+S2.1. Hypersim
+To train our model, we leverage the synthetic Hyper-
+sim dataset [37], which contains 461 photorealistic indoor
+scenes rendered at 1024 × 768 with linear HDR radiance
+and per-pixel ground-truth depth.
+Following the official
+split, we use 365 scenes for training, 46 scenes for val-
+idation, and 46 scenes for testing.
+We leave out frames
+whose 95th-percentile depth exceeds 15 m (about 24% of
+the frames), which leaves 45,191 training frames from 329
+scenes (Sec. S1.4). Because Hypersim’s depth is the dis-
+tance to the camera center, we convert it to planar depth
+along the optical axis. Each sample resamples a frame to
+the field of view of its optical setup and crops the 672×504
+window around the principal point. Our test set has 200
+frames, at most 6 per scene, rendered with optical setups
+drawn as in training (Sec. S1.4) and a fixed noise level of
+0.002.
+S2.2. Infinigen
+To test generalization to unseen scenes, we generate 25
+furnished rooms (bedrooms, living rooms, dining rooms,
+kitchens, and bathrooms) with Infinigen [35] and render 4
+views per room at true scale, 100 views in total. Cameras
+are placed at eye height (1.25–1.55 m) and aimed at furni-
+ture or in random directions, and a view is kept only if at
+least half of its depths lie within the setups’ working ranges
+and the ratio of its 95th- to 5th-percentile depth is at most
+4.5. Each view is then assigned one of our 24 calibrated
+setups (Fig. S1), drawn at random among the setups whose
+working range holds at least half of the view’s depths (or, if
+none does, among those that hold nearly the largest share),
+and is rendered with that setup’s focal length, sensor width,
+F-number, and focal distances. We simulate its defocus pair
+from the all-in-focus linear radiance rendered with Blender
+Cycles, using the same disk-PSF convolution and noise as
+for Hypersim, and DfDD applies the calibration of the as-
+signed setup.
+S2.3. ZEDD
+To evaluate on real data, we use ZEDD [57], a real-world
+benchmark for depth from defocus with focal stacks of 100
+indoor and outdoor scenes, captured with a 50 mm lens
+at 9 focal distances and 5 F-numbers.
+Its 50 validation
+scenes are provided with LiDAR ground-truth depth, while
+its 50 test scenes are held out for its leaderboard (Sec. S3.1)
+without publicly available ground truth. ZEDD provides
+only ISP-processed 8-bit sRGB JPEGs, while DfDD as-
+sumes RAW images that are linear in radiance. We approxi-
+mate the RAW images by undoing the nonlinear sRGB tone
+curve. Each color channel’s value IsRGB ∈[0, 1] (the 8-bit
+value divided by 255) is mapped through the inverse sRGB
+function
+Ilin =
+
+
+
+
+
+IsRGB/12.92,
+IsRGB ≤0.04045,
+IsRGB + 0.055
+1.055
+2.4
+,
+otherwise,
+(S3)
+which reproduces ZEDD’s defocus blur best among the tone
+curves we tested. The linearized images are then converted
+to grayscale for DfDD, while our network takes the ISP-
+processed JPEGs as they are. Both are resized and cropped
+to 672×504 before being fed to DfDD and the network. We
+calibrate Focal Split for ZEDD’s optics as in Sec. S1.1, on
+simulated checkerboard planes from 0.9 to 8.1 m rendered
+with ZEDD’s lens, focal distances, and F-number.
+4
+
+
+S3. Additional results
+S3.1. ZEDD leaderboard
+We submit our depth predictions for the ZEDD [57] test split with held-out ground truth to the ZEDD leaderboard1, where the
+server computes the metrics and ranks the methods. As shown in Fig. S4, the ViT-S and ViT-Tiny variants of D4 take the top
+two places on the leaderboard at the time of submission. The next-best published method on the leaderboard is FOSSA [57]
+with a ViT-B backbone, which is much larger yet has 65% higher relative error.
+Figure S4. Screenshot of the ZEDD leaderboard (https://zedd.cs.princeton.edu/leaderboard/) at the time of submis-
+sion. D4 outperforms all other methods on the leaderboard in every metric.
+1https://zedd.cs.princeton.edu/leaderboard/
+5
+
+
+S3.2. Qualitative results
+Figures S5 to S7 show additional qualitative results on Hypersim [37], S8 to S10 on Infinigen [35], and S11 to S13 on
+ZEDD [57].
+Figure S5. Additional results on synthetic Hypersim [37] data.
+6
+
+
+Figure S6. Additional results on synthetic Hypersim [37] data.
+7
+
+
+Figure S7. Additional results on synthetic Hypersim [37] data.
+8
+
+
+Figure S8. Additional results on synthetic Infinigen [35] rooms.
+9
+
+
+Figure S9. Additional results on synthetic Infinigen [35] rooms.
+10
+
+
+Figure S10. Additional results on synthetic Infinigen [35] rooms.
+11
+
+
+Figure S11. Additional results on real-world ZEDD [57] data.
+12
+
+
+Figure S12. Additional results on real-world ZEDD [57] data.
+13
+
+
+Figure S13. Additional results on real-world ZEDD [57] data.
+14
+
+
+S3.3. Quantitative results
+Table S1 extends Tab. 1 with more model variants and the standard deviations of the mean. Figure S14 plots accuracy against
+inference time and model size, extending Fig. 1b. Figures S15 and S16 replot Fig. 5 on Hypersim [37] and ZEDD [57].
+Figure S17 shows the histograms of predicted against true depth on all three datasets. Our method’s histograms concentrate
+most tightly along the diagonal, indicating the highest accuracy.
+Table S1. Extended version of Tab. 1 with errors: more model variants, and the mean ± standard deviation of the mean over the test
+samples, for the metrics and the inference time.
+Method
+Hypersim (200)
+Infinigen (100)
+ZEDD (50)
+Model
+size (M)
+Inference
+time (ms)
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+Monocular
+DAv2 metric [52] (ViT-S)
+0.413
+±0.014
+0.132
+±0.018
+2.419
+±0.112
+0.394
+±0.009
+0.060
+±0.017
+1.584
+±0.063
+0.314
+±0.023
+0.325
+±0.049
+1.255
+±0.200
+24.8
+19.4
+±0.0
+DAv2 metric [52] (ViT-B)
+0.393
+±0.011
+0.125
+±0.019
+2.322
+±0.110
+0.390
+±0.008
+0.048
+±0.015
+1.565
+±0.061
+0.324
+±0.019
+0.210
+±0.043
+1.251
+±0.185
+97.5
+42.4
+±0.0
+DAv2 metric [52] (ViT-L)
+0.388
+±0.010
+0.118
+±0.017
+2.292
+±0.103
+0.403
+±0.008
+0.022
+±0.010
+1.615
+±0.061
+0.334
+±0.017
+0.182
+±0.039
+1.233
+±0.167
+335.3
+120.2
+±0.1
+UniDepthV2 [34] (ViT-S)
+0.340
+±0.041
+0.437
+±0.027
+1.716
+±0.123
+0.204
+±0.013
+0.574
+±0.040
+0.775
+±0.053
+0.422
+±0.060
+0.328
+±0.053
+1.475
+±0.238
+34.2
+18.2
+±0.0
+UniDepthV2 [34] (ViT-L)
+0.314
+±0.023
+0.542
+±0.029
+1.538
+±0.118
+0.168
+±0.012
+0.796
+±0.032
+0.630
+±0.042
+0.328
+±0.049
+0.381
+±0.058
+1.025
+±0.148
+353.8
+42.5
+±0.0
+UniK3D [33] (ViT-S)
+0.325
+±0.032
+0.458
+±0.029
+1.664
+±0.099
+0.195
+±0.012
+0.614
+±0.040
+0.728
+±0.047
+0.381
+±0.040
+0.364
+±0.055
+1.325
+±0.169
+35.4
+18.8
+±0.0
+UniK3D [33] (ViT-L)
+0.329
+±0.027
+0.571
+±0.029
+1.629
+±0.137
+0.231
+±0.016
+0.643
+±0.041
+0.856
+±0.051
+0.328
+±0.049
+0.470
+±0.061
+1.032
+±0.159
+358.8
+44.1
+±0.0
+DA3 metric [23] (ViT-L)
+0.217
+±0.013
+0.636
+±0.028
+1.164
+±0.084
+0.097
+±0.007
+0.910
+±0.018
+0.363
+±0.024
+0.221
+±0.025
+0.695
+±0.050
+0.731
+±0.111
+334.2
+36.6
+±1.1
+DA3 nested [23] (ViT-G)
+0.291
+±0.013
+0.409
+±0.030
+1.763
+±0.107
+0.129
+±0.010
+0.824
+±0.031
+0.509
+±0.041
+0.235
+±0.021
+0.542
+±0.058
+0.838
+±0.114
+1689.8
+127.5
+±0.1
+MoGe-3 [20] (ViT-L)
+0.269
+±0.013
+0.246
+±0.023
+1.439
+±0.057
+0.286
+±0.009
+0.200
+±0.030
+1.116
+±0.048
+0.327
+±0.023
+0.314
+±0.056
+1.117
+±0.159
+370.3
+537.0
+±2.2
+Depth refinement
+OMNI-DC [56] (v1.0)
+0.272
+±0.042
+0.745
+±0.014
+1.094
+±0.064
+0.106
+±0.007
+0.858
+±0.014
+0.464
+±0.035
+0.178
+±0.021
+0.777
+±0.031
+0.775
+±0.159
+85.4
+240.7
+±3.1
+OMNI-DC [56] (v1.1)
+0.255
+±0.038
+0.772
+±0.014
+1.016
+±0.060
+0.090
+±0.006
+0.899
+±0.013
+0.394
+±0.032
+0.167
+±0.022
+0.804
+±0.032
+0.698
+±0.146
+420.7
+380.0
+±3.1
+Marigold-DC [43]
+0.258
+±0.038
+0.774
+±0.013
+0.977
+±0.056
+0.093
+±0.006
+0.881
+±0.014
+0.395
+±0.033
+0.156
+±0.019
+0.820
+±0.028
+0.668
+±0.138
+1290.0
+14168.7
+±3.0
+PromptDA [22] (ViT-S)
+0.279
+±0.035
+0.680
+±0.016
+1.305
+±0.076
+0.147
+±0.010
+0.774
+±0.018
+0.652
+±0.052
+0.213
+±0.021
+0.691
+±0.036
+0.980
+±0.205
+25.1
+38.4
+±0.1
+PromptDA [22] (ViT-L)
+0.266
+±0.034
+0.680
+±0.017
+1.298
+±0.079
+0.143
+±0.010
+0.777
+±0.019
+0.650
+±0.056
+0.220
+±0.022
+0.686
+±0.039
+1.025
+±0.219
+340.0
+168.7
+±0.1
+PriorDA [46] (ViT-S)
+0.237
+±0.033
+0.796
+±0.014
+0.930
+±0.056
+0.085
+±0.006
+0.889
+±0.015
+0.381
+±0.036
+0.139
+±0.018
+0.837
+±0.032
+0.613
+±0.124
+49.6
+778.8
+±7.7
+PriorDA [46] (ViT-B)
+0.244
+±0.037
+0.802
+±0.014
+0.894
+±0.053
+0.083
+±0.006
+0.903
+±0.014
+0.358
+±0.031
+0.153
+±0.019
+0.816
+±0.032
+0.646
+±0.140
+194.8
+774.8
+±0.8
+LingBot-Depth [42]
+0.126
+±0.013
+0.865
+±0.013
+0.683
+±0.046
+0.066
+±0.006
+0.919
+±0.017
+0.268
+±0.030
+0.135
+±0.016
+0.836
+±0.033
+0.669
+±0.180
+321.2
+107.7
+±0.3
+Defocus-based
+Focal Split [26] (ρ = 0.2)
+0.089
+±0.008
+0.933
+±0.008
+0.410
+±0.036
+0.042
+±0.002
+0.988
+±0.003
+0.161
+±0.010
+0.113
+±0.011
+0.900
+±0.018
+0.381
+±0.071
+N/A
+3.3
+±0.0
+Focal Split [26] (ρ = 1.0)
+0.306
+±0.037
+0.686
+±0.014
+1.320
+±0.070
+0.163
+±0.009
+0.762
+±0.015
+0.682
+±0.045
+0.228
+±0.020
+0.674
+±0.030
+0.956
+±0.181
+N/A
+3.3
+±0.0
+Blurry-Edges [49] (sparse)
+0.159
+±0.022
+0.851
+±0.011
+0.750
+±0.042
+0.081
+±0.004
+0.925
+±0.007
+0.381
+±0.026
+0.118
+±0.008
+0.845
+±0.022
+0.551
+±0.090
+8.3
+61815.7
+±585.9
+Blurry-Edges [49] (dense)
+0.343
+±0.048
+0.701
+±0.015
+1.181
+±0.062
+0.176
+±0.013
+0.789
+±0.012
+0.632
+±0.032
+0.276
+±0.030
+0.677
+±0.027
+0.833
+±0.120
+39.4
+62445.6
+±591.6
+FOSSA [57] (ViT-S)
+0.091
+±0.004
+0.924
+±0.009
+0.572
+±0.033
+0.057
+±0.002
+0.982
+±0.003
+0.260
+±0.015
+0.103
+±0.010
+0.881
+±0.026
+0.496
+±0.101
+42.5
+63.1
+±0.0
+FOSSA [57] (ViT-B)
+0.085
+±0.004
+0.948
+±0.007
+0.544
+±0.034
+0.062
+±0.003
+0.986
+±0.003
+0.292
+±0.019
+0.102
+±0.010
+0.906
+±0.023
+0.489
+±0.095
+168.4
+168.1
+±0.1
+FOSSA [57] (2-stack, ViT-S)
+0.063
+±0.004
+0.957
+±0.007
+0.431
+±0.032
+0.030
+±0.001
+0.998
+±0.000
+0.130
+±0.009
+0.102
+±0.010
+0.903
+±0.028
+0.426
+±0.116
+42.5
+35.3
+±0.0
+Ours (ViT-S)
+0.046
+±0.003
+0.969
+±0.006
+0.271
+±0.018
+0.022
+±0.001
+0.998
+±0.000
+0.089
+±0.004
+0.052
+±0.005
+0.975
+±0.007
+0.215
+±0.052
+32.0
+32.4
+±0.0
+Ours (ViT-Tiny)
+0.038
+±0.004
+0.972
+±0.006
+0.198
+±0.012
+0.022
+±0.001
+0.996
+±0.001
+0.090
+±0.005
+0.058
+±0.004
+0.970
+±0.005
+0.229
+±0.037
+23.6
+27.3
+±0.0
+15
+
+
+Figure S14. Accuracy vs. inference time (top) and model size (bottom) on (a) Hypersim [37], (b) Infinigen [35], and (c) ZEDD [57],
+extending Fig. 1b to all three datasets.
+16
+
+
+Figure S15. Quantitative analysis on Hypersim [37] (200 images), as in Fig. 5. (a) Relative depth error against the true depth; the gray
+bars show the pixel depth distribution in the test set. (b) Heat map of our estimated depth against the true depth. (c) Ablation studies.
+Figure S16. Quantitative analysis on ZEDD [57] (50 images), as in Fig. 5. (a) Relative depth error against the true depth; the gray bars
+show the pixel depth distribution in the test set. (b) Heat map of our estimated depth against the true depth. (c) Ablation studies.
+Figure S17. 2D error histograms on all three datasets. Vertical dashed lines for ZEDD show the focal distances (2.29 m and 4.88 m).
+17
+
+
+S3.4. Ablation studies
+Network modules
+In Tab. S2 and Fig. S18, we show an
+extended version of Tab. 2 and Fig. 8 for the full ablation
+study on the network modules. Every ablation except re-
+moving the DPT prompts increases the MAE on all three
+datasets. The DPT prompts have a smaller effect, mainly
+improving δ1 on ZEDD and the MAE on Hypersim.
+Confidence
+In Tab. S3 and Fig. S19, we provide abla-
+tion studies on the confidence metric.
+We compare our
+normalized residual confidence 1/r with Focal Track [15]
+((σ2
+z + 1)−1/2), Focal Split [26] (I2
+∆), SpiderCam [13]
+(|W⊤V|), and using no confidence. We retrain each variant
+and show that our novel confidence metric yields the lowest
+MAE on all three datasets.
+Randomized DfDD optics
+In Fig. S20, we visualize re-
+sults when the model is trained with a fixed DfDD setup
+and applied to a novel setup. We find that without such
+randomization, the model’s depth predictions suffer from
+severe scale errors. Note that the color bars have different
+ranges across columns in Fig. S20.
+Robustness to varying optical parameters
+In Tab. S4
+and Fig. S21, we pick six image pairs from ZEDD [57] with
+different focal distances and/or F-numbers, and evaluate all
+methods that need a defocused image pair. Each of the six
+optical setups is calibrated separately on synthetic textured
+planes (Sec. S1.1). We find that D4 is robust to varying
+optical setups and consistently outperforms existing meth-
+ods across the tested setups. We show an extended version
+of Fig. 7 in Fig. S22.
+Loss function
+In Tab. S5 and Fig. S23, we compare train-
+ing our model with different loss functions. We find that our
+hybrid loss yields the best results, followed by the SiLog
+loss [9]. The gradient matching loss [36] alone fails com-
+pletely.
+18
+
+
+Table S2. Ablation studies of Tab. 2 on Hypersim [37], Infinigen [35], and ZEDD [57]. The number of test samples is provided in
+parentheses for each dataset. Ours (ViT-Tiny) is our full model in Tab. 1. Errors are the standard deviation of the mean over the test
+samples.
+Method
+Hypersim (200)
+Infinigen (100)
+ZEDD (50)
+Model
+size (M)
+Inference
+time (ms)
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+Ours (w/o frame-pair attention)
+0.047
+±0.004
+0.963
+±0.006
+0.245
+±0.014
+0.027
+±0.001
+0.996
+±0.001
+0.115
+±0.006
+0.068
+±0.006
+0.954
+±0.010
+0.254
+±0.038
+18.4
+22.7
+±0.0
+Ours (w/o ViT conditioning)
+0.039
+±0.003
+0.973
+±0.005
+0.216
+±0.013
+0.025
+±0.001
+0.996
+±0.001
+0.105
+±0.005
+0.080
+±0.006
+0.934
+±0.020
+0.373
+±0.072
+22.8
+24.5
+±0.0
+Ours (w/o DPT prompts)
+0.037
+±0.003
+0.973
+±0.005
+0.204
+±0.013
+0.022
+±0.001
+0.996
+±0.001
+0.090
+±0.004
+0.059
+±0.005
+0.961
+±0.009
+0.226
+±0.030
+23.3
+26.4
+±0.0
+Ours (w/o blur size conversion)
+0.037
+±0.003
+0.976
+±0.005
+0.203
+±0.012
+0.023
+±0.001
+0.996
+±0.001
+0.094
+±0.005
+0.063
+±0.005
+0.963
+±0.008
+0.255
+±0.049
+23.6
+27.3
+±0.0
+Ours (w/o confidence)
+0.039
+±0.003
+0.974
+±0.005
+0.217
+±0.013
+0.023
+±0.001
+0.996
+±0.001
+0.099
+±0.005
+0.062
+±0.006
+0.947
+±0.019
+0.313
+±0.074
+23.6
+27.4
+±0.0
+Ours (w/o 1/r confidence)
+0.038
+±0.003
+0.972
+±0.005
+0.217
+±0.014
+0.023
+±0.001
+0.996
+±0.001
+0.098
+±0.005
+0.058
+±0.006
+0.954
+±0.017
+0.288
+±0.071
+23.6
+26.3
+±0.0
+Ours (w/o randomized optics)
+0.212
+±0.018
+0.703
+±0.028
+0.989
+±0.071
+0.264
+±0.029
+0.652
+±0.042
+1.049
+±0.125
+0.716
+±0.018
+0.025
+±0.013
+2.111
+±0.130
+23.6
+27.5
+±0.0
+Ours (ViT-Tiny)
+0.038
+±0.004
+0.972
+±0.006
+0.198
+±0.012
+0.022
+±0.001
+0.996
+±0.001
+0.090
+±0.005
+0.058
+±0.004
+0.970
+±0.005
+0.229
+±0.037
+23.6
+27.3
+±0.0
+Figure S18. Extended version of Fig. 8 on two ZEDD and two Infinigen scenes. For each ablated model, the predicted depth (with AbsRel
+and δ1) and the relative error are shown.
+19
+
+
+Table S3. Quantitative results of the confidence ablation on Hypersim [37], Infinigen [35], and ZEDD [57]. The number of test samples
+is provided in parentheses for each dataset. Each variant replaces our 1/r confidence, in Focal Split’s calibration and in the network’s input
+alike, with the confidence of SpiderCam [13], Focal Split [26], or Focal Track [15], or uses no confidence (None). All models use the
+ViT-Tiny backbone. Errors are the standard deviation of the mean over the test samples.
+Confidence
+Hypersim (200)
+Infinigen (100)
+ZEDD (50)
+Model
+size (M)
+Inference
+time (ms)
+AbsRel ↓δ1 ↑MAE (m) ↓AbsRel ↓δ1 ↑MAE (m) ↓AbsRel ↓δ1 ↑MAE (m) ↓
+None
+0.039
+±0.003
+0.974
+±0.005
+0.217
+±0.013
+0.023
+±0.001
+0.996
+±0.001
+0.099
+±0.005
+0.062
+±0.006
+0.947
+±0.019
+0.313
+±0.074
+23.6
+27.4
+±0.0
+Focal Track [15] ((σ2
+z + 1)−1/2)
+0.038
+±0.003
+0.972
+±0.005
+0.216
+±0.014
+0.023
+±0.001
+0.996
+±0.001
+0.097
+±0.005
+0.056
+±0.005
+0.964
+±0.010
+0.262
+±0.057
+23.6
+27.9
+±0.1
+Focal Split [26] (I2
+∆)
+0.039
+±0.003
+0.972
+±0.005
+0.221
+±0.014
+0.024
+±0.001
+0.996
+±0.001
+0.100
+±0.005
+0.057
+±0.006
+0.956
+±0.017
+0.276
+±0.065
+23.6
+26.7
+±0.0
+SpiderCam [13] (|W⊤V|)
+0.038
+±0.003
+0.972
+±0.005
+0.217
+±0.014
+0.023
+±0.001
+0.996
+±0.001
+0.098
+±0.005
+0.058
+±0.006
+0.954
+±0.017
+0.288
+±0.071
+23.6
+26.3
+±0.0
+Ours (1/r)
+0.038
+±0.004
+0.972
+±0.006
+0.198
+±0.012
+0.022
+±0.001
+0.996
+±0.001
+0.090
+±0.005
+0.058
+±0.004
+0.970
+±0.005
+0.229
+±0.037
+23.6
+27.3
+±0.0
+Figure S19. Qualitative results of the confidence ablation. Our novel confidence metric produces the lowest depth error, especially in
+the background.
+20
+
+
+Figure S20. Results without randomized optics. Training with a fixed optical setup leads to a significant scale bias when applied to a
+novel optical setup. Note that the color bars differ between columns.
+21
+
+
+Table S4. Focus-pair ablation for every method that reads the focus pair on ZEDD [57] validation (50). The header gives the near/far
+focal distances and the F-number. Mean ± standard deviation of the mean over the validation samples.
+Method
+4/7: 2.29–4.88 m, F2.8 (default)
+3/5: 1.67–3.08 m, F2.8
+4/6: 2.29–3.84 m, F2.0
+Model
+size (M)
+Inference
+time (ms)
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+Depth refinement
+OMNI-DC [56] (v1.0)
+0.178
+±0.021
+0.777
+±0.031
+0.775
+±0.159
+0.196
+±0.023
+0.713
+±0.039
+1.079
+±0.238
+0.218
+±0.031
+0.710
+±0.039
+0.896
+±0.203
+85.4
+240.7
+±3.1
+OMNI-DC [56] (v1.1)
+0.167
+±0.022
+0.804
+±0.032
+0.698
+±0.146
+0.186
+±0.023
+0.741
+±0.038
+1.020
+±0.237
+0.203
+±0.032
+0.743
+±0.040
+0.841
+±0.202
+420.7
+380.0
+±3.1
+Marigold-DC [43]
+0.156
+±0.019
+0.820
+±0.028
+0.668
+±0.138
+0.174
+±0.020
+0.738
+±0.035
+0.969
+±0.220
+0.187
+±0.027
+0.751
+±0.036
+0.788
+±0.185
+1290.0
+14168.7
+±3.0
+PromptDA [22] (ViT-S)
+0.213
+±0.021
+0.691
+±0.036
+0.980
+±0.205
+0.230
+±0.026
+0.646
+±0.045
+1.273
+±0.261
+0.258
+±0.029
+0.626
+±0.041
+1.087
+±0.229
+25.1
+38.4
+±0.1
+PromptDA [22] (ViT-L)
+0.220
+±0.022
+0.686
+±0.039
+1.025
+±0.219
+0.237
+±0.027
+0.633
+±0.047
+1.316
+±0.270
+0.253
+±0.028
+0.627
+±0.042
+1.110
+±0.237
+340.0
+168.7
+±0.1
+PriorDA [46] (ViT-S)
+0.139
+±0.018
+0.837
+±0.032
+0.613
+±0.124
+0.170
+±0.022
+0.746
+±0.040
+1.008
+±0.243
+0.182
+±0.029
+0.771
+±0.039
+0.825
+±0.201
+49.6
+778.8
+±7.7
+PriorDA [46] (ViT-B)
+0.153
+±0.019
+0.816
+±0.032
+0.646
+±0.140
+0.170
+±0.022
+0.740
+±0.040
+0.982
+±0.240
+0.192
+±0.029
+0.736
+±0.041
+0.823
+±0.195
+194.8
+774.8
+±0.8
+LingBot-Depth [42]
+0.135
+±0.016
+0.836
+±0.033
+0.669
+±0.180
+0.173
+±0.030
+0.779
+±0.046
+1.053
+±0.277
+0.140
+±0.022
+0.805
+±0.037
+0.720
+±0.214
+321.2
+107.7
+±0.3
+Defocus-based
+Focal Split [26] (ρ = 0.2)
+0.113
+±0.011
+0.900
+±0.018
+0.381
+±0.071
+0.105
+±0.015
+0.885
+±0.027
+0.492
+±0.136
+0.125
+±0.022
+0.871
+±0.029
+0.443
+±0.128
+N/A
+3.3
+±0.0
+Focal Split [26] (ρ = 1.0)
+0.228
+±0.020
+0.674
+±0.030
+0.956
+±0.181
+0.229
+±0.023
+0.655
+±0.038
+1.221
+±0.245
+0.267
+±0.029
+0.633
+±0.036
+1.059
+±0.213
+N/A
+3.3
+±0.0
+Blurry-Edges [49] (sparse)
+0.118
+±0.008
+0.845
+±0.022
+0.551
+±0.090
+0.123
+±0.012
+0.801
+±0.029
+0.689
+±0.135
+0.120
+±0.010
+0.833
+±0.024
+0.622
+±0.123
+8.3
+61815.7
+±585.9
+Blurry-Edges [49] (dense)
+0.276
+±0.030
+0.677
+±0.027
+0.833
+±0.120
+0.213
+±0.020
+0.662
+±0.032
+0.944
+±0.180
+0.274
+±0.029
+0.656
+±0.030
+0.942
+±0.164
+39.4
+62445.6
+±591.6
+FOSSA [57] (2-stack, ViT-S)
+0.102
+±0.010
+0.903
+±0.028
+0.426
+±0.116
+0.080
+±0.010
+0.928
+±0.026
+0.396
+±0.119
+0.087
+±0.008
+0.922
+±0.026
+0.372
+±0.098
+42.5
+35.3
+±0.0
+Ours (ViT-S)
+0.052
+±0.005
+0.975
+±0.007
+0.215
+±0.052
+0.062
+±0.005
+0.971
+±0.007
+0.285
+±0.056
+0.065
+±0.005
+0.971
+±0.007
+0.264
+±0.050
+32.0
+32.4
+±0.0
+Ours (ViT-Tiny)
+0.058
+±0.004
+0.970
+±0.005
+0.229
+±0.037
+0.067
+±0.006
+0.958
+±0.009
+0.317
+±0.053
+0.088
+±0.004
+0.955
+±0.007
+0.338
+±0.047
+23.6
+27.3
+±0.0
+Method
+4/6: 2.29–3.84 m, F1.4
+3/6: 1.67–3.84 m, F4.0
+5/8: 3.08–5.78 m, F1.4
+Model
+size (M)
+Inference
+time (ms)
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+Depth refinement
+OMNI-DC [56] (v1.0)
+0.280
+±0.038
+0.633
+±0.044
+1.043
+±0.211
+0.188
+±0.020
+0.724
+±0.035
+1.020
+±0.211
+0.438
+±0.072
+0.609
+±0.046
+0.959
+±0.136
+85.4
+240.7
+±3.1
+OMNI-DC [56] (v1.1)
+0.276
+±0.039
+0.649
+±0.045
+1.024
+±0.212
+0.177
+±0.019
+0.751
+±0.034
+0.939
+±0.205
+0.431
+±0.075
+0.638
+±0.050
+0.910
+±0.136
+420.7
+380.0
+±3.1
+Marigold-DC [43]
+0.234
+±0.033
+0.680
+±0.041
+0.932
+±0.202
+0.169
+±0.018
+0.760
+±0.032
+0.893
+±0.189
+0.390
+±0.069
+0.649
+±0.047
+0.846
+±0.130
+1290.0
+14168.7
+±3.0
+PromptDA [22] (ViT-S)
+0.300
+±0.034
+0.580
+±0.045
+1.161
+±0.225
+0.240
+±0.025
+0.644
+±0.043
+1.289
+±0.258
+0.427
+±0.058
+0.575
+±0.044
+1.059
+±0.163
+25.1
+38.4
+±0.1
+PromptDA [22] (ViT-L)
+0.290
+±0.032
+0.587
+±0.045
+1.173
+±0.232
+0.256
+±0.027
+0.624
+±0.046
+1.355
+±0.268
+0.410
+±0.056
+0.581
+±0.044
+1.058
+±0.170
+340.0
+168.7
+±0.1
+PriorDA [46] (ViT-S)
+0.244
+±0.037
+0.681
+±0.046
+0.974
+±0.218
+0.159
+±0.018
+0.774
+±0.036
+0.887
+±0.191
+0.406
+±0.075
+0.661
+±0.051
+0.837
+±0.127
+49.6
+778.8
+±7.7
+PriorDA [46] (ViT-B)
+0.258
+±0.038
+0.652
+±0.048
+0.971
+±0.208
+0.160
+±0.019
+0.760
+±0.035
+0.886
+±0.207
+0.416
+±0.073
+0.643
+±0.051
+0.881
+±0.136
+194.8
+774.8
+±0.8
+LingBot-Depth [42]
+0.168
+±0.026
+0.738
+±0.045
+0.853
+±0.230
+0.179
+±0.029
+0.789
+±0.044
+1.047
+±0.261
+0.189
+±0.035
+0.788
+±0.040
+0.571
+±0.148
+321.2
+107.7
+±0.3
+Defocus-based
+Focal Split [26] (ρ = 0.2)
+0.152
+±0.029
+0.828
+±0.038
+0.536
+±0.153
+0.115
+±0.013
+0.870
+±0.023
+0.476
+±0.115
+0.300
+±0.068
+0.775
+±0.047
+0.640
+±0.120
+N/A
+3.3
+±0.0
+Focal Split [26] (ρ = 1.0)
+0.309
+±0.034
+0.583
+±0.040
+1.141
+±0.213
+0.242
+±0.022
+0.638
+±0.035
+1.246
+±0.240
+0.455
+±0.061
+0.567
+±0.040
+1.078
+±0.146
+N/A
+3.3
+±0.0
+Blurry-Edges [49] (sparse)
+0.131
+±0.011
+0.808
+±0.026
+0.677
+±0.132
+0.132
+±0.013
+0.814
+±0.026
+0.675
+±0.118
+0.153
+±0.014
+0.804
+±0.026
+0.548
+±0.081
+8.3
+61815.7
+±585.9
+Blurry-Edges [49] (dense)
+0.262
+±0.027
+0.660
+±0.029
+0.927
+±0.163
+0.223
+±0.020
+0.672
+±0.028
+0.870
+±0.145
+0.431
+±0.058
+0.614
+±0.033
+0.995
+±0.111
+39.4
+62445.6
+±591.6
+FOSSA [57] (2-stack, ViT-S)
+0.099
+±0.009
+0.911
+±0.022
+0.403
+±0.100
+0.123
+±0.013
+0.860
+±0.035
+0.545
+±0.142
+0.075
+±0.008
+0.940
+±0.021
+0.309
+±0.086
+42.5
+35.3
+±0.0
+Ours (ViT-S)
+0.067
+±0.008
+0.952
+±0.019
+0.307
+±0.088
+0.080
+±0.006
+0.954
+±0.018
+0.331
+±0.062
+0.065
+±0.006
+0.966
+±0.009
+0.238
+±0.045
+32.0
+32.4
+±0.0
+Ours (ViT-Tiny)
+0.083
+±0.005
+0.936
+±0.013
+0.352
+±0.060
+0.114
+±0.007
+0.926
+±0.012
+0.471
+±0.061
+0.073
+±0.006
+0.947
+±0.015
+0.265
+±0.041
+23.6
+27.3
+±0.0
+22
+
+
+Figure S21. Qualitative results with varying optical parameters on ZEDD [57]. Our method’s advantage holds consistently across
+setups.
+23
+
+
+Figure S22. Extended version of Fig. 7. Our method is more robust to variations in focal distances and F-numbers (listed above each
+column).
+24
+
+
+Table S5. Quantitative results of the loss-function ablation on Hypersim [37], Infinigen [35], and ZEDD [57]. The number of test
+samples is provided in parentheses for each dataset. Each variant is trained with one of the two terms of our loss alone: the scale-invariant
+log (SiLog) loss [9] or the gradient matching loss [36]. Ours (hybrid) is our full model (ViT-Tiny) in Tab. 1, trained with both terms. Errors
+are the standard deviation of the mean over the test samples.
+Loss
+Hypersim (200)
+Infinigen (100)
+ZEDD (50)
+Model
+size (M)
+Inference
+time (ms)
+AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓AbsRel ↓
+δ1 ↑
+MAE (m) ↓
+SiLog
+0.039
+±0.003
+0.973
+±0.005
+0.208
+±0.011
+0.025
+±0.001
+0.995
+±0.001
+0.112
+±0.007
+0.059
+±0.005
+0.966
+±0.006
+0.243
+±0.044
+23.6
+27.7
+±0.0
+Gradient Matching
+0.362
+±0.005
+0.122
+±0.014
+1.851
+±0.064
+0.375
+±0.006
+0.068
+±0.011
+1.389
+±0.044
+0.273
+±0.011
+0.260
+±0.040
+0.973
+±0.117
+23.6
+27.9
+±0.0
+Ours (hybrid)
+0.038
+±0.004
+0.972
+±0.006
+0.198
+±0.012
+0.022
+±0.001
+0.996
+±0.001
+0.090
+±0.005
+0.058
+±0.004
+0.970
+±0.005
+0.229
+±0.037
+23.6
+27.3
+±0.0
+Figure S23. Qualitative results of the loss-function ablation. Our hybrid loss produces the lowest error.
+25

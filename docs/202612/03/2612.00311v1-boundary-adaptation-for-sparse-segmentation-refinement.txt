@@ -1,0 +1,675 @@
+Title: Boundary Adaptation for Sparse Segmentation Refinement
+
+URL Source: https://arxiv.org/pdf/2612.00311v1
+
+Published Time: Wed, 02 Dec 2026 01:37:11 GMT
+
+Number of Pages: 26
+
+Markdown Content:
+# Boundary Adaptation for Sparse Segmentation Refinement 
+
+Kent Gauen & Sara Fridovich-Keil Georgia Institute of Technology Atlanta, GA 30332, USA 
+
+## Abstract 
+
+To be computationally efficient, segmentation networks typically predict masks at a low resolution. These coarse masks have errors concentrated along the boundary, which are particularly significant for small objects. Refinement methods have been proposed to correct these coarse masks, often updating a sparse subset of pixels for computational efficiency. Existing sparse methods use entropy for sparse pixel selection, but in high-quality segmentation networks (like SAM) high-entropy pixels do not strongly correlate with pixels that require correction. We present a novel sparse pixel selection strategy for segmentation refinement called Boundary Adaptation, and a corresponding pointwise refinement architecture called Boundary-SAM. We show the proposed sparse refinement method yields the most consistent improvements over high-quality mask-based methods across datasets of natural images, satellite images of houses, and CT scans. Code is avail-able at https://github.com/gauenk/badapt .
+
+## 1 Introduction 
+
+Image segmentation is a core computer vision task, with applications such as autonomous perception (Sun et al., 2020), image editing (Xu et al., 2017), remote sensing (Rahnemoonfar et al., 2021; Garnot & Landrieu, 2021), and assisted medical diagnoses (Antonelli et al., 2022; Bilic et al., 2023; Heller et al., 2021; 2023). To be computationally efficient, segmentation networks typically predict masks at a low resolution (Kirillov et al., 2023; Wang et al., 2025; He et al., 2017; Ke et al., 2022; Li et al., 2023; Kirillov et al., 2020; Ronneberger et al., 2015; Wang et al., 2020; Tian et al., 2020). These masks are then upsampled with bilinear interpolation, which fundamentally limits their segmentation quality. Consequently, segmentation errors of these coarse masks are concentrated along the boundary (Yuan et al., 2020; Tang et al., 2021). For small objects, where the boundary makes up a large fraction of the mask, these errors are particularly significant. 
+
+Segmentation refinement methods (or simply refinement methods ) are designed to correct these coarse masks. They either refine the entire mask (Lin et al., 2025; Shen et al., 2022; Cheng et al., 2020), or a sparse set of pixels (Liu et al., 2024; Tang et al., 2021; Kirillov et al., 2020; Yuan et al., 2020). Mask refinement methods often still operate at a fixed (or reduced) resolution or depend on features extracted with networks less powerful than standard segmentation networks. Sparse refinement methods are typically lower-quality than mask refinements (Tang et al., 2021; Kirillov et al., 2020; Yuan et al., 2020), or are explicitly designed for efficiency rather than high-quality segmentation (Liu et al., 2024). The gap in refinement quality can be explained since sparse methods trade coverage for efficiency, and they are therefore unable to correct catas-trophic errors. However, recent advancements in image segmentation have significantly improved the quality of coarse masks, which brings into question the necessity of computationally expensive and fixed-resolution mask-level refinement. Indeed, our sparse refinement method yields the most consistent improvements among state-of-the-art refinement methods. Sparse refinement methods select where to refine and determine what the refined values should be. Our core novelty is a policy called Boundary Adaptation (BA) for determining where to refine instance segmentation masks. BA iteratively re-classifies the mask boundary, as depicted in Figure 1. The motivation for BA comes from a set of empirical observations about its oracle case, in which each pixel selected for refinement is updated to its correct segmentation value. Each BA iteration is sparse: only about 0.1% to 1.5% of the 1arXiv:2612.00311v1 [cs.CV] 30 Nov 2026 Figure 1: Boundary Adaptation. Boundary Adaptation is our novel pixel selection method for sparse segmentation refinement. The oracle method is applied to a coarse mask produced by SAM on an image from the ThinObjects dataset (Liew et al., 2021). The pixels along the boundary of the segmentation mask (yellow) are iteratively re-classified using the ground-truth segmentation mask. Our specialized update rules presented in Section 4.1 ensure the mask topology remains coherent (no new disconnected regions) and the boundary remains smooth. image pixels are refined per step. BA is accurate: in some cases, only 5% of the total image pixels need to be queried to identify and correct nearly all of the erroneous mask values (see Section 3 for details). To assess the value of BA beyond the oracle case, we also introduce the Boundary-SAM (B-SAM) architecture. Similar to related works (Kirillov et al., 2020), the B-SAM architecture produces refined mask values with a NeRF-like decoder using the current mask, pixel position, and low-level image features (Mildenhall et al., 2020). On natural images, we apply B-SAM after a single HQSAM-Refiner step, using BA to recover fine detail that mask-based refinement cannot. Compared to the state-of-the-art refinement methods (which all happen to be mask-based methods), B-SAM yields the most consistent improvements across natural image datasets, a remote sensing dataset, and a CT scan dataset. 
+
+## 2 Related Works 
+
+Mask-based refinement methods can be broadly categorized by the resolution at which they operate: methods that operate at a fixed, low resolution, and those that operate at or near the native image resolution. 
+
+Low-Resolution Mask Refinement. The dominant paradigm for segmentation refinement predicts a complete mask at a reduced resolution, which restricts refinement capability on high-resolution images, par-ticularly for small objects. SAM (Kirillov et al., 2023) resizes inputs to 1024 × 1024 and produces masks at 256 × 256, necessarily blurring fine boundary detail. SAM-Refiner (Lin et al., 2025) re-purposes the iterative mask refinement procedure used during SAM’s own training, applying it at test time by engineering prompts derived from a coarse mask. This achieves strong results but inherits SAM’s fixed-resolution constraint. HQ-SAM (Ke et al., 2023) attaches learnable modules to frozen SAM weights and trains on high-quality annota-tions, improving mask precision without resolving the fundamental resolution bottleneck. SegRefiner (Wang et al., 2023) takes a diffusion-inspired approach, iteratively denoising the mask itself, but likewise predicts at fixed resolution. A shared limitation is that upsampling from a low-resolution prediction degrades boundary quality and disproportionately harms small objects, where boundary pixels constitute a large fraction of the total mask area. In addition, the SAM-based methods (Lin et al., 2025; Ke et al., 2023) utilize the previous mask only through the prompt encoder, which requires bilinearly downsampling the mask to a 256 × 256 input, losing details from the prompt itself before refinement even begins. 
+
+Native-Resolution Mask Refinement. A few methods sidestep fixed-resolution prediction by operating over the image at full or near-native resolution. CascadePSP (Cheng et al., 2020) runs a segmentation network over local crops of the input image, which produces regular boundaries. However, this requires dozens of independent forward passes, making it slow in practice. CRM (Shen et al., 2022) avoids this cost by using a NeRF-like (Mildenhall et al., 2020) decoder that independently queries each pixel coordinate and can be batched efficiently, but because each point is decoded without local spatial context there is no mechanism to enforce boundary coherence across neighboring pixels. Compounding this, CRM’s multiscale ResNet encoder 2Figure 2: Oracle Sparse Point Selection. Sparse refinement methods trade-off the percent of total pixels that are queried (density) and the number of queried pixels that require correction (recall). (Left) Each method refines a coarse mask from SAM on a grid of hyperparameters that controls the number of queried points. The dotted, blue line labels the minimum density required to correct all erroneous pixels. (Center) The coarse mask and the refined masks associated with the dotted circles on the left-most figure is visualized. The ground-truth mask appears as the semi-transparent background behind each tulip. (Right) Each point corresponds to a coarse mask, and they are colored according to the difference in mIoU between the MS-BA method and the Entropy method at a fixed density level. The MS-BA selection is strictly better than the Entropy selection on 468 of 500 coarse masks, and the median mIoU improvement is 2.51. is weaker than SAM-based features and aggressively downsamples spatial detail, disproportionately harming small objects. 
+
+Sparse Refinement. Sparse methods refine fewer points than mask-based methods for computational efficiency, but generally produce lower-quality refined masks. Related works for sparse refinement can be categorized by how the sparse set of pixels are selected for refinement. Examples include selecting pixels with high entropy (Huang et al., 2019; Kirillov et al., 2020; Liu et al., 2024), pixels along the mask boundary (Yuan et al., 2020), mask values that were estimated via interpolation (Ke et al., 2022), or a sparse selection of patches (Wu et al., 2020; Tang et al., 2021; Verelst & Tuytelaars, 2023). In this paper, we only consider entropy-based selection as a direct competitor to our proposed Boundary Adaptation. The method that refines pixels along the mask boundary can be seen as a single step of our method, but can introduce speckling artifacts our proposed method does not. The method that refines at interpolated pixel values is specialized to a specific architecture and assumes the initial low-resolution estimate is correct, an assumption that is not suitable for high-resolution refinement. Patch-based methods introduce an excessive computational burden, at which point tiling a high-quality segmentation network across the high-resolution image is a comparable alternative (Huang et al., 2018). 
+
+## 3 A Motivating Observation 
+
+Previous works have shown that segmentation errors are concentrated along the boundary (Yuan et al., 2020; Ke et al., 2022), and our investigation begins with a related observation: iteratively re-classifying the mask boundary to the ground-truth label significantly improves mask quality. Figure 1 illustrates this oracle case applied to a coarse mask from SAM. Our core contribution is designing a refinement algorithm from this observation. We name our iterative boundary re-classification algorithm Boundary Adaptation (BA), and label its multiscale version as MS-BA. Understanding the significance of our observation requires context, so we compare the oracle BA/MS-BA methods to the well-known entropy-based method for sparse pixel selection, which we refer to as Entropy methods (Kirillov et al., 2020; Liu et al., 2024). Using logits output from a SAM network prompted with the ground-truth bounding box, the Entropy method selects pixels for refinement if the pixel’s entropy is larger than some threshold. 3A sparse selection strategy should query all pixels that require correction (high recall) while querying as few pixels as possible (low density/high precision). Sparse methods trade-off recall and density implicitly using a hyperparameter: an entropy threshold for Entropy methods or number of iterations for BA and MS-BA methods. Figure 2 (left) shows that compared to Entropy, the BA and MS-BA methods query fewer pixels to achieve a higher recall when both are endowed with oracle value updates. In particular, MS-BA queries less than 5% of the total pixels to achieve a nearly perfect recall. Figure 2 (center) qualitatively compares refined tulip masks. The Entropy method is missing a large region on the right-hand side, the BA method has not finished updating the stem, but the MS-BA method is nearly perfect. Figure 2 (right) validates that the MS-BA method consistently produces higher-quality refined masks compared to the Entropy method across the ThinObjects dataset (Liew et al., 2021), where mask-IoU (mIoU) is defined in Section 5. 
+
+## 4 Method 
+
+4.1 Boundary Adaptation 
+
+This section presents Boundary Adaptation (BA), our proposed method to select pixels for sparse refinement that iteratively re-classifies the pixels along the mask boundary. BA is inspired by the empirical observations in Section 3, but we include a theoretical understanding of BA in Section A. We are given an image x of size H × W × 3 and a per-object binary mask s0 of size H × W , where H and 
+
+W are the native-resolution height and width of x. Assuming the coarse mask s0 identifies each connected component, one can construct a sequence of intermediate masks that eventually match the ground-truth mask s∗ by updating only pixels in the boundary B(st) at each step; i.e., s0 → s1 → · · · → sT = s∗, where T
+
+is the number of BA steps. A pixel i is considered part of the boundary if any of its 4-connected neighbors have a different label under the current mask st.
+
+Training Objective. In BA, a deep neural network DNN θ predicts logits over boundary pixels, 
+
+zt+1 ,i = DNN θ (x, s t, i ), i ∈ B (st), (1) with classification probability ̂p θ (st+1 ,i = 1 | st, x ) = σ(zt+1 ,i ) where σ(·) is the sigmoid function. Since the ground-truth target is available at each time step of training, we can simply train a network with maximum likelihood estimation. Since only pixels on the boundary change between steps, which is about 0.1% to 1.5% of the H × W pixels, a network that operates sparsely can be trained at the native image resolution, even for ultra-high-resolution inputs exceeding 5000 × 5000 pixels. In addition to training on boundary points, we find the network quality improves by randomly sampling additional training points. The training objective combines a boundary loss with an auxiliary loss over a set Rt of points sampled uniformly across the image at each refinement step t:
+
+L(θ) =  
+
+> T−1
+
+∑
+
+> t=0
+
+ ∑
+
+> i∈B (st)
+
+FocalBCE( σ(zt+1 ,i ) , s ∗ 
+
+> i
+
+) + λ ∑
+
+> i∈R t
+
+FocalBCE( σ(zt+1 ,i ) , s ∗ 
+
+> i
+
+)
+
+ , (2) where FocalBCE is the focal binary cross-entropy loss function (Lin et al., 2017), and λ = 0 .5 balances the two terms. We produce our coarse segmentations synthetically, matching related works (Yuan et al., 2020; Cheng et al., 2020; Shen et al., 2022). These deformations corrupt the boundary of the ground-truth mask by randomly dropping/adding chunks of the contour, and randomly adding holes and disconnected mask points. Since the corruptions are random, the minimum value of T varies for each sample, but in our setup masks are mostly correct after about 6 iterations. To accommodate the multiscale case we set T = 9; three steps at three scales. 
+
+Inference Procedure. Naively replacing classified boundary pixels using the most likely mask value predicted by DNN θ produces disconnected regions which appear as speckling artifacts. Figure 3 illustrates the possible speckling artifacts that this naive update can produce under a noisy oracle. Methods that operate pointwise are prone to this type of error (Yuan et al., 2020; Kirillov et al., 2020). In segmentation 4Figure 3: Topology-Preserving Updates Remove Speckling. Naively assigning boundary pixels their refined values can produce speckling artifacts. Restricting updates to those that do not create new disconnected regions (the indicator function in the Potts term) removes them. 
+
+Figure 4: Strands and Islands. Topolog-ically preserving updates produce strands and islands. Between BA steps, strands and islands are removed. networks, extensive training and the low-resolution prediction itself will prevent these types of artifacts from forming in the first place. Following superpixel literature (Freifeld et al., 2015; Uziel et al., 2019), the solution to these speckling artifacts is to include a Potts term, which comes from a probabilistic prior that simultaneously restricts boundary updates to legal moves only and regularizes the boundary shape. This change splits the generative model of the binary mask into a two-step process. First, a temporary mask is sampled from the prior ˜s ∼ p(˜ s). Second, the actual mask is computed by applying a random permutation matrix to the temporary mask, s = Π ˜s. The distribution over permutation matrices is p(Π |˜s) ∝ 1valid [s] exp 
+
+{
+
+−β ∑ 
+
+> i∼j
+
+1[si̸ = sj ]
+
+}
+
+,where the sum is over all 8-connected pixel pairs (every pair is counted once). The unnormalized expression is referred to as the Potts term and β is called the Potts coefficient. The indicator function ensures only topologically desirable updates are allowed, which in this paper means we ensure the number of connected components remains the same. The derivation of our approximation to the log-odds ratio to update the mask is in Section B, and ultimately only requires adding a log ratio of Potts terms to the network logits, log p(st+1 ,i = 1 |st, \i, x )
+
+p(st+1 ,i = 0 |st, \i, x ) ≈ DNN θ (x, s t, i ) − β ∑
+
+> j∈N 8(i)
+
+(1 − 2st,j ) (3) where N8(i) is the 8-connected neighborhood of pixel i and the proposed update is topologically legal according to the Potts term. The right-most quantity comes from the Potts term, and can be efficiently computed using a PyTorch-friendly CUDA kernel in less than a millisecond. And while the update equation for pixel i now depends on its neighbors, the restricted connectivity allows one to update one fourth of the pixels in parallel so all pixels can be updated after just four iterations. In all main experiments we set β = 0, so the Potts term reduces to its indicator function, and speckling is prevented solely by restricting updates to topology-preserving moves. A nonzero β additionally encourages smooth boundaries; in Section D.2 we show that β = 0 .2 improves refinement quality. 
+
+Heuristic Exceptions: Strands and Islands. While the Potts term defines our procedure for standard boundary updates, there are a few exceptions we handle heuristically. Specifically, single pixel strands or islands of background/foreground regions can occur because the Potts term preserves the number of connected components in the coarse mask. Figure 4 illustrates these artifacts under the oracle case of BA when updating a coarse mask produced by SAM. Periodically, we check for these single strands and always remove them if they are detected. This does allow the number of connected components to increase, as two connected regions may become disconnected after this update. However, we find this heuristic usually merges regions that should merge anyway according to the ground-truth mask and typically only connects larger mask blobs. 5Multiscale Boundary Adaptation (MS-BA). BA requires chaining classification predictions across iterations, which can lead to a domain shift over time due to compounding model error. This leads to a drop in network accuracy, which in turn leads to irregular boundaries. In addition, it is desirable for BA to refine using fewer iterations for computational efficiency. For these two reasons, we designed a multiscale BA algorithm. To run the multiscale method, we first apply BA to the current mask at a lower resolution, constructed by bilinearly downsampling by some scaling factor (4, 2, or 1 in this paper) and then binarizing it by thresholding the mask at 0 .5. BA steps are executed at that particular scale, and when the scale changes the refined mask is upsampled to the next size. The coarse-scale refinement steps perform larger-scale corrections in fewer iterations while providing implicit regularization of the boundary. Final refinement steps at full resolution can then recover fine details without overfitting. 
+
+4.2 Boundary-SAM 
+
+Architecture. BA determines where to refine, and the Boundary-SAM (B-SAM) pointwise decoder de-termines what the refined values should be. Algorithm 1 summarizes how B-SAM is used within the BA procedure. The B-SAM architecture we present is just one of many possible networks, and the macro-level design is common in the literature (Kirillov et al., 2020; Shen et al., 2022; Liu et al., 2024). Its purpose in this paper is simply to understand the value of BA for sparse point selection. The distinguishing feature of our B-SAM architecture is how the network interacts with the SAM features. SAM (Kirillov et al., 2023) produces mask logits with a dot product between the decoded mask features fs and a context token c. At a high level, B-SAM estimates refined logits by modulating fs and c using the current mask state, image features, and positional information. We perform this modulation using FiLM layers (Perez et al., 2018). The base network we use in B-SAM is a frozen, augmented variation of SAM called HQ-SAM (Ke et al., 2023), and the low-level image features fl are taken from an early layer in the HQ-SAM image encoder. In multiscale BA, these features are modulated for each scale k, which we denote f kl . See Section C for addi-tional details. The following equation uses colors to indicate how the notation for the B-SAM network relates to the notation for the DNN network from the earlier sections: DNN θ (x, s t, i ) → B-SAM θ (f kl , fs, c, s kt , i ). 
+
+Algorithm 1 MS-BA with B-SAM 
+
+Require: Low-level features fl, semantic features fs, con-text token c, coarse mask s0, native image resolution (H, W ), number of steps at each scale {T4, T 2, T 1} 
+
+> 1:
+
+s ← s0 
+
+> 2:
+
+for Scale k ∈ { 4, 2, 1} do  
+
+> 3:
+
+f kl ← γkfl + ηk (Multiscale FiLM)  
+
+> 4:
+
+sk 
+
+> 0
+
+← resize (s, H/k, W/k ) 
+
+> 5:
+
+for t = 0 to Tk − 1 do  
+
+> 6:
+
+zB(skt ) ← { B-SAM (f kl , fs, c, s kt , i )}i∈B (skt ) 
+
+> 7:
+
+skt+1 ← BA-Step (zB(skt ), s kt ) 
+
+> 8:
+
+end for  
+
+> 9:
+
+s ← resize (skTk , H, W ) 
+
+> 10:
+
+end for  
+
+> 11:
+
+return s
+
+Training. Following related works, we use synthetically deformed ground-truth masks as the coarse masks for training (Yuan et al., 2020). The refined values used during train-ing to update the mask boundary between BA updates are randomly selected to be either the ground-truth labels or the network’s previous predictions. Using the previous output of B-SAM as its input reduces the mismatch be-tween training and testing distributions, and randomly sampling the ground-truth values ensures the gradients remain informative at later BA steps. We train B-SAM for 100,000 iterations using the AdamW optimizer with learning rate of 10 −4 and a batch size of 4 (Loshchilov & Hutter, 2019). The memory consumption depends on the size of the coarse mask’s boundary, and typically ranges from 7 GB to 11 GB. Training takes about 24 hours on one NVIDIA RTX 6000 GPU. During training, we use multiscale levels {4, 2, 1} with {3, 3, 3} refinement steps. During inference, we increase the number of steps to {12 , 9, 3} to compensate for model error, as the network empirically requires more steps than are used during training. 6Table 1: Refining SAM on Natural Image Datasets. Comparison of segmentation quality across all natural image datasets, refining SAM masks created by prompting SAM with the ground-truth bounding box. Reported metrics are the mIoU / bIoU. Blue and orange coloring indicates the best and second best method, excluding the oracle cases. The BA Oracle method executes five pixel-width boundary updates at the native resolution. Both Entropy-based methods query the same number of points as their corresponding BA methods. For brevity, the lowest-quality methods are not included; see Table 3 for the full table.                                                                                        
+
+> Dataset Input (SAM) BA Oracle Entropy Oracle BA B-SAM Entropy B-SAM HQSAM-Refiner CPSP
+> ThinObjects 89.93 / 77.67 94.10 / 86.66 89.94 / 77.87 94.48 /86.98 94.37 /84.86 93.81 / 85.15 92.16 / 83.26 HRSOD 92.48 / 82.95 94.75 / 88.66 92.48 / 83.06 93.59 /85.68 93.49 /84.98 93.31 / 84.70 93.10 / 85.22 UHRSD 90.22 / 77.19 91.95 / 81.85 90.22 / 77.31 92.53 /82.27 92.47 / 80.67 92.44 / 82.06 91.47 / 82.00 BIG 87.63 / 77.50 89.52 / 82.32 87.63 / 77.62 89.05 / 78.89 89.18 / 77.39 89.56 / 78.60 88.97 / 80.97
+> DIS5K 78.03 / 67.19 82.34 / 73.06 78.03 / 67.20 84.50 /76.75 84.71 /76.32 83.74 / 75.74 80.99 / 71.83 ObjMix 86.28 / 85.54 94.47 / 93.87 86.28 / 85.54 87.76 /87.05 86.45 /85.72 85.64 / 84.79 86.52 / 85.83 CC Ratio 5.48 4.35 5.18 3.84 37.40 1.62 1.57 Query Density (%) –1.83 1.83 4.05 4.05 19.00 200.30
+
+Figure 5: Refining Segmentation Masks of Natural Images. BA B-SAM executes along the coarse mask, allowing our method to fit thin shapes. In contrast, even the Entropy Oracle case cannot meaningfully correct small objects since the highest entropy values are not concentrated near the mask. Also note the mask-based method (HQSAM-Refiner) removes most of the initial segmentation. 
+
+## 5 Experiments 
+
+We report that masks refined with B-SAM using BA are the most consistently improved among existing refinement methods on several natural image datasets (Section 5.1), a remote sensing dataset (Section 5.2), and a medical imaging dataset (Section 5.2). Section 5.3 includes a subset of our ablation studies that validate the utility of multiscale inference and iterative boundary updates, two key features of MS-BA. Section D includes additional experiments such as a computational comparison that shows B-SAM is comparable to existing methods, refinement results when the coarse masks are produced with lower-quality networks, and an assessment of topological error vs model error. 
+
+Baselines. To assess sparse pixel selection for mask refinement, we compare BA/MS-BA with the Entropy selection method (Kirillov et al., 2020; Liu et al., 2024). To assess mask refinement quality, we compare B-SAM with SAM-Refiner (Lin et al., 2025), the high-quality version of SAM-Refiner we call HQSAM-Refiner (Ke et al., 2023), CRM (Shen et al., 2022), and CPSP (Cheng et al., 2020). 
+
+Natural Image Datasets. We consider a mixture of high-resolution datasets with high-quality annota-tions, including ThinObject-5K (Liew et al., 2021), DIS5K (Qin et al., 2022), UHRSD (Xie et al., 2022), HRSOD (Zeng et al., 2019), and BIG (Cheng et al., 2020). On these datasets, the MS-BA steps are set to 
+
+{4 : 12 , 2 : 9 , 1 : 3 } where the number before the colon indicates the scale and the number after the colon 7indicates the number of refinement steps at that scale. Additionally, on these datasets both the BA and Entropy B-SAM methods execute a single step of HQSAM-Refiner before applying the respective sparse refinement method; see Tables 14 and 15 for an ablation study about this choice. We also construct a small-object dataset, ObjMix, by pasting objects into high-resolution images (Section 5.1). Because its objects are small, ObjMix uses MS-BA steps {1 : 3 } and does not apply the HQSAM-Refiner step. 
+
+Remote Sensing Dataset. We evaluate on SegFVG dataset, a remote sensing dataset of house segmen-tations in Italy (Rota et al., 2025). A single SegFVG segmentation is associated with several ground-truth objects (houses). Since our method is designed to refine one object mask at a time, we split each connected component into a separate mask. We use MS-BA steps {1 : 1 }.
+
+Medical Imaging Dataset. This experiment compares segmentation refinement methods on kidney tumors from CT scans in the KITS 2021 dataset (Heller et al., 2021). The dataset consists of dense 3D voxel grids with CT-machine-specific spacing. To create a 2D image dataset, we extract slices along the z-axis that include kidney tumor segmentations larger than 10 total pixels, as smaller segmentations are less reliable. Disconnected ground-truth segmentations are treated as separate tumors. We use MS-BA steps {1 : 1 }.
+
+Evaluation Metrics. We assess mask quality by computing the mask and boundary intersection-over-union (mIoU / bIoU) between the candidate and ground-truth masks. The mIoU metric is computed by dividing the number of pixels in the intersection of the two binary masks by the number of pixels in their union. The bIoU metric is computed identically on masks of the boundary points (Cheng et al., 2021). To measure the topological consistency of the refined mask, we report the ratio of connected components in the refined mask to those in the ground-truth mask (CC Ratio). To measure the efficiency of each refinement strategy, we report Query Density as the number of queried pixels normalized by the total number of image pixels. Note that before reporting statistics, we only consider coarse masks with mIoU above 50 (over 85% of all masks), as refinement methods are designed to enhance existing segmentation predictions, rather than per-form segmentation from scratch. This allows us to assess refinement performance in a practically relevant regime, where the initial predictions contain sufficiently accurate object-level information to support mean-ingful refinement. For coarse masks with an mIoU below 50, even the two highest-performing methods, HQSAM-Refiner and BA B-SAM, improve only 15.64% and 7.4% of masks, respectively, to an mIoU of at least 75. 
+
+5.1 Refinement on Natural Image Datasets 
+
+Figure 6: B-SAM Refines Small Objects. B-SAM is the best overall refinement network for small objects, and is the only method that consistently im-proves the mask quality. The HQSAM-Refiner and CRM methods are not included as they decrease the mIoU values in each case. We compare B-SAM with recent works for high-resolution refinement on natural image datasets. The coarse masks are produced by prompting SAM Kir-illov et al. (2023) with the ground-truth bounding boxes. Additionally, we construct a synthetic dataset to isolate the effect of object size, demonstrating that B-SAM is the only refinement method that consis-tently improves mask quality across small, medium, and large objects. Section D.1 includes refinement results when the coarse masks are produced using an older, lower-quality network, a comparison of com-putational costs, and an assessment of topological vs model error. 
+
+Refining SAM. Table 1 shows that B-SAM is the best overall refinement method for masks produced by SAM. SAM(-huge) is prompted with the ground-truth bounding box for each object instance to pro-duce the initial masks, which are then refined by each indicated method. The Entropy based methods struggle to refine small objects as the highest entropy values are not concentrated near the mask itself. As 8Table 2: Refining SAM on Remote Sensing and Medical Imaging Datasets. Comparison of seg-mentation quality on the SegFVG and KITS2021 datasets when refining SAM masks created by prompting SAM with the ground-truth bounding box. Reported metrics are the mIoU / bIoU. Blue and orange coloring indicates the best and second best method according to the mIoU value, excluding the oracle cases. The BA Oracle case executes five pixel-width boundary updates at the native resolution. Both Entropy-based methods query the same number of points as their corresponding BA method. For brevity, the lowest-quality methods are not included; see Table 4 for the full table.                                            
+
+> Dataset Input (SAM) BA Oracle Entropy Oracle BA B-SAM Entropy B-SAM SAM-Refiner CRM
+> KITS 2021 82.29 / 75.86 98.20 / 96.69 82.29 / 75.86 82.84 /76.54 80.96 / 73.75 76.53 / 68.37 78.36 /72.06
+> SegFVG 87.23 / 86.73 95.09 / 94.75 87.23 / 86.73 88.45 /87.98 86.89 / 86.31 86.74 / 86.27 88.69 /88.21
+> CC Ratio 1.31 1.15 1.31 1.22 1.22 1.06 1.05 Query Density (%) –0.17 0.17 0.09 0.09 16.98 187.50
+
+both SAM-Refiner and HQSAM-Refiner require interpolating a low-resolution mask, their ability to segment small objects in large images is fundamentally limited. In contrast, both CRM and Cascade-PSP operate at the native image resolution, but their lower-capacity networks often lead to lower-quality segmentations. 
+
+B-SAM Excels at Refining Small Objects. B-SAM’s combination of SAM features and point-wise decoding make it particularly capable of segmenting small objects in large images. Since most objects in high-quality annotation datasets are relatively large, about 512 × 512 pixels in size, assessing the impact of object size with the original natural image datasets is not possible. Accordingly, we construct our own dataset to stratify by object size. Similar to how many of these datasets are originally created, we cut objects from one dataset and paste them into another image. In this case, we cut 400 random objects from ThinObjects and paste them into 400 random images from UHRSD2K. The ThinObjects dataset has the most detailed objects and UHRSD2K images have a consistent resolution of about 2k × 2k. The coarse masks are again produced from SAM prompted with the ground-truth bounding box. B-SAM’s quality is the best overall among refinement methods, and B-SAM is the only refinement method to improve segmentation quality across all object sizes. Figure 5 shows example refined masks and Figure 6 shows the quality of each method stratified by object size. 
+
+5.2 Refinement on Remote Sensing and Medical Imaging Datasets 
+
+Although natural-image datasets are common benchmarks, segmentation refinement is also relevant to other domains. We evaluate two such applications in Table 2: remote sensing (SegFVG (Rota et al., 2025)) and medical imaging (KITS 2021 (Heller et al., 2021; 2023)). For qualitative comparisons, see Figure 10 in Section D.1. We retrain B-SAM, HQ-SAM (auxiliary features), CRM, and CPSP on each dataset, using native-resolution inference for B-SAM and CRM to better capture small objects. B-SAM is trained with 5 refinement steps and evaluated at one step. Training takes less than 12 hours per method on SegFVG and 10 hours on KITS 2021, using a single NVIDIA A6000 GPU. As shown in Table 2, B-SAM is the only method that improves segmentation quality on average on both datasets, while even the Entropy Oracle fails to improve mask quality. 
+
+5.3 Select Ablation Studies 
+
+Due to space constraints, the main paper presents only ablations validating the proposed MS-BA inference procedure. Additional experiments in Section D.2 examine the Potts coefficient, alternative sparse decoding strategies, native-resolution decoding, and B-SAM architecture. 
+
+Validating Multiscale Inference. Repeated BA steps can accumulate model errors and induce input distribution shifts. Multiscale inference mitigates this by covering larger boundary regions per step, reducing the number of required steps. To validate this, we train a single-scale B-SAM and perform 100 full-resolution BA steps at inference, with the step count selected to maximize mIoU. On ThinObjects, this variant achieves 89.07 / 78.74 mIoU / bIoU, compared to 94.48 / 86.98 for multiscale BA. The larger bIoU gap highlights the 9Figure 7: Qualitative Results from Ablation Studies. [Zoom for Details] We visualize the impact of multiscale inference and iterative boundary updates within BA. Without the multiscale inference, B-SAM requires more update steps to achieve a similar mask quality. When executing inference over an entire region rather than executing iterative boundary updates, B-SAM predicts a mask with jagged boundaries and topological artifacts. importance of multiscale inference for boundary localization. See the W/o Multiscale column of Figure 7 for a qualitative comparison. 
+
+Validating Iterative Boundary Updates. Unlike prior methods that operate on the entire image or boundary-centered patches, BA iteratively updates the mask boundary. To evaluate this strategy, we com-pare iterative BA against a single-step baseline that queries B-SAM across all image pixels. On ThinObjects, the single-step baseline achieves 93.15 / 84.82 mIoU / bIoU, compared to 94.48 / 86.98 for iterative BA. This demonstrates that refinement quality depends not only on the network but also on progressively correcting errors through iterative inference. See the W/o Boundary Updates column of Figure 7 for a qualitative comparison. 
+
+## 6 Discussion 
+
+We proposed Boundary Adaptation (BA), a policy for selecting sparse pixels for mask refinement that itera-tively re-classifies the mask boundary. Naively implementing BA can lead to speckling artifacts, improperly disconnected regions, and irregular boundaries; we address these problems by updating a network’s output logits with a Potts term for regularization, heuristically removing undesirable artifacts, and using multiscale inference (MS-BA). We present the Boundary-SAM (B-SAM) architecture to re-classify mask pixels within BA/MS-BA methods. Across datasets of natural images, medical images, and satellite images, our sparse refinement method (B-SAM + MS-BA) yields the most consistent improvements over mask-based refinement methods. Our approach can be applied to specialized segmentation tasks in medical imaging and remote sensing, and yields significant improvements especially for small objects. 10 Limitations and Future Work. A fundamental limitation of BA is that topology-preserving updates restrict the kinds of corrections B-SAM can make. Specifically, while B-SAM can shrink or remove mask regions present in the coarse input, it cannot introduce new connected components or holes that were missed entirely by the coarse network. This means the upper-bound of our method’s quality is determined by the topological correctness of the coarse mask. This is a deliberate design choice, as topology-preserving updates are what prevent the catastrophic over-correction exhibited by prior methods. However, future work may investigate updating the topology of the coarse mask to allow for more significant refinement. 
+
+Acknowledgments 
+
+This research was supported by an appointment to the Intelligence Community Postdoctoral Research Fel-lowship Program at Georgia Institute of Technology administered by Oak Ridge Institute for Science and Education (ORISE) through an interagency agreement between the U.S. Department of Energy and the Office of the Director of National Intelligence (ODNI). 
+
+## References 
+
+Michela Antonelli, Annika Reinke, Spyridon Bakas, Keyvan Farahani, Annette Kopp-Schneider, Bennett A Landman, Geert Litjens, Bjoern Menze, Olaf Ronneberger, Ronald M Summers, et al. The medical segmentation decathlon. Nature Communications , 13(1):4128, 2022. Patrick Bilic, Patrick Christ, Hongwei Bran Li, Eugene Vorontsov, Avi Ben-Cohen, Georgios Kaissis, Adi Szeskin, Colin Jacobs, Gabriel Efrain Humpire Mamani, Gabriel Chartrand, et al. The liver tumor seg-mentation benchmark. Medical Image Analysis (MedIA’23) , 84:102680, 2023. Bowen Cheng, Ross Girshick, Piotr Dollár, Alexander C Berg, and Alexander Kirillov. Boundary IoU: Improving object-centric image segmentation evaluation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’21) , pp. 15334–15342, 2021. Ho Kei Cheng, Jihoon Chung, Yu-Wing Tai, and Chi-Keung Tang. CascadePSP: Toward class-agnostic and very high-resolution segmentation via global and local refinement. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’20) , pp. 8890–8899, 2020. Oren Freifeld, Yixin Li, and John W Fisher. A fast method for inferring high-quality simply-connected superpixels. In Proceedings of the IEEE International Conference on Image Processing (ICIP’15) , pp. 2184–2188, 2015. Vivien Sainte Fare Garnot and Loic Landrieu. Panoptic segmentation of satellite image time series with convolutional temporal attention networks. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV’21) , pp. 4872–4881, 2021. Kaiming He, Georgia Gkioxari, Piotr Dollár, and Ross Girshick. Mask R-CNN. In Proceedings of the IEEE International Conference on Computer Vision (ICCV’17) , pp. 2961–2969, 2017. Nicholas Heller, Fabian Isensee, Klaus H Maier-Hein, Xiaoshuai Hou, Chunmei Xie, Fengyi Li, Yang Nan, Guangrui Mu, Zhiyong Lin, Miofei Han, et al. The state of the art in kidney and kidney tumor segmentation in contrast-enhanced CT imaging: Results of the KiTS19 challenge. Medical Image Analysis (MedIA’21) ,67:101821, 2021. Nicholas Heller, Fabian Isensee, Dasha Trofimova, Resha Tejpaul, Zhongchen Zhao, Huai Chen, Lisheng Wang, Alex Golts, Daniel Khapun, Daniel Shats, et al. The KiTS21 Challenge: Automatic segmentation of kidneys, renal tumors, and renal cysts in corticomedullary-phase CT. arXiv preprint arXiv:2307.01984 ,2023. Bohao Huang, Daniel Reichman, Leslie M Collins, Kyle Bradbury, and Jordan M Malof. Tiling and stitch-ing segmentation output for remote sensing: Basic challenges and recommendations. arXiv preprint arXiv:1805.12219 , 2018. 11 Yu-Hui Huang, Marc Proesmans, Stamatios Georgoulis, and Luc Van Gool. Uncertainty based model selec-tion for fast semantic segmentation. In 2019 16th International Conference on Machine Vision Applications (MVA’19) , pp. 1–6. IEEE, 2019. Lei Ke, Martin Danelljan, Xia Li, Yu-Wing Tai, Chi-Keung Tang, and Fisher Yu. Mask transfiner for high-quality instance segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’22) , pp. 4412–4421, 2022. Lei Ke, Mingqiao Ye, Martin Danelljan, Yu-Wing Tai, Chi-Keung Tang, Fisher Yu, et al. Segment anything in high quality. Advances in Neural Information Processing Systems (NeurIPS’23) , 36:29914–29934, 2023. Alexander Kirillov, Yuxin Wu, Kaiming He, and Ross Girshick. PointRend: Image segmentation as rendering. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’20) ,pp. 9799–9808, 2020. Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao, Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer Whitehead, Alexander C Berg, Wan-Yen Lo, et al. Segment anything. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV’23) , pp. 4015–4026, 2023. Feng Li, Hao Zhang, Huaizhe Xu, Shilong Liu, Lei Zhang, Lionel M Ni, and Heung-Yeung Shum. Mask DINO: Towards a unified transformer-based framework for object detection and segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’23) , pp. 3041–3050, 2023. Jun Hao Liew, Scott Cohen, Brian Price, Long Mai, and Jiashi Feng. Deep interactive thin object selection. In Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV’21) ,pp. 305–314, 2021. Tsung-Yi Lin, Priya Goyal, Ross Girshick, Kaiming He, and Piotr Dollár. Focal loss for dense object detection. In Proceedings of the IEEE International Conference on Computer Vision (ICCV’17) , pp. 2980–2988, 2017. Yuqi Lin, Hengjia Li, Wenqi Shao, Zheng Yang, Jun Zhao, Xiaofei He, Ping Luo, and Kaipeng Zhang. SAM-Refiner: Taming segment anything model for universal mask refinement. In The Thirteenth International Conference on Learning Representations (ICLR’25) , 2025. Zhijian Liu, Zhuoyang Zhang, Samir Khaki, Shang Yang, Haotian Tang, Chenfeng Xu, Kurt Keutzer, and Song Han. Sparse refinement for efficient high-resolution semantic segmentation. In European Conference on Computer Vision (ECCV’24) , pp. 108–127, 2024. Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. In The Seventh International Conference on Learning Representations (ICLR’19) , 2019. Ben Mildenhall, Pratul P Srinivasan, Matthew Tancik, Jonathan T Barron, Ravi Ramamoorthi, and Ren Ng. NeRF: Representing scenes as neural radiance fields for view synthesis. In European Conference on Computer Vision (ECCV’20) , pp. 405–421, 2020. Ethan Perez, Florian Strub, Harm De Vries, Vincent Dumoulin, and Aaron Courville. FiLM: Visual reason-ing with a general conditioning layer. In Proceedings of the AAAI Conference on Artificial Intelligence (AAAI’18) , volume 32, 2018. Xuebin Qin, Hang Dai, Xiaobin Hu, Deng-Ping Fan, Ling Shao, and Luc Van Gool. Highly accurate dichotomous image segmentation. In European Conference on Computer Vision (ECCV’22) , pp. 38–56, 2022. Maryam Rahnemoonfar, Tashnim Chowdhury, Argho Sarkar, Debvrat Varshney, Masoud Yari, and Robin Roberson Murphy. FloodNet: A high resolution aerial imagery dataset for post flood scene under-standing. IEEE Access , 9:89644–89654, 2021. 12 Olaf Ronneberger, Philipp Fischer, and Thomas Brox. U-Net: Convolutional networks for biomedical image segmentation. In International Conference on Medical Image Computing and Computer-Assisted Inter-vention (MICCAI’15) , pp. 234–241, 2015. Claudio Rota, Flavio Piccoli, Rajesh Kumar, and Gianluigi Ciocca. A high-resolution large-scale dataset for building segmentation from aerial imagery in northeastern Italy. Scientific Data , 12(1):1735, 2025. Tiancheng Shen, Yuechen Zhang, Lu Qi, Jason Kuen, Xingyu Xie, Jianlong Wu, Zhe Lin, and Jiaya Jia. High quality segmentation for ultra high-resolution images. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’22) , pp. 1310–1319, 2022. Pei Sun, Henrik Kretzschmar, Xerxes Dotiwalla, Aurelien Chouard, Vijaysai Patnaik, Paul Tsui, James Guo, Yin Zhou, Yuning Chai, Benjamin Caine, et al. Scalability in perception for autonomous driving: Waymo open dataset. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’20) , pp. 2446–2454, 2020. Chufeng Tang, Hang Chen, Xiao Li, Jianmin Li, Zhaoxiang Zhang, and Xiaolin Hu. Look closer to segment better: Boundary patch refinement for instance segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’21) , pp. 13926–13935, 2021. Zhi Tian, Chunhua Shen, and Hao Chen. Conditional convolutions for instance segmentation. In European Conference on Computer Vision (ECCV’20) , pp. 282–298, 2020. Roy Uziel, Meitar Ronen, and Oren Freifeld. Bayesian adaptive superpixel segmentation. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV’19) , pp. 8470–8479, 2019. Thomas Verelst and Tinne Tuytelaars. SegBlocks: Block-based dynamic resolution networks for real-time segmentation. IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI’23) , 45(2): 2400–2411, 2023. Ao Wang, Hui Chen, Zijia Lin, Jungong Han, and Guiguang Ding. LSNet: See large, focus small. In 
+
+Proceedings of the Computer Vision and Pattern Recognition Conference (CVPR’25) , pp. 9718–9729, 2025. Mengyu Wang, Henghui Ding, Jun Hao Liew, Jiajun Liu, Yao Zhao, and Yunchao Wei. SegRefiner: Towards model-agnostic segmentation refinement with discrete diffusion process. In Advances in Neural Information Processing Systems (NeurIPS’23) , pp. 79761–79780, 2023. Xinlong Wang, Tao Kong, Chunhua Shen, Yuning Jiang, and Lei Li. SOLO: Segmenting objects by locations. In European Conference on Computer Vision (ECCV’20) , pp. 649–665, 2020. Tong Wu, Zhenzhen Lei, Bingqian Lin, Cuihua Li, Yanyun Qu, and Yuan Xie. Patch proposal network for fast semantic segmentation of high-resolution images. In Proceedings of the AAAI Conference on Artificial Intelligence (AAAI’20) , volume 34, pp. 12402–12409, 2020. Chenxi Xie, Changqun Xia, Mingcan Ma, Zhirui Zhao, Xiaowu Chen, and Jia Li. Pyramid grafting network for one-stage high resolution saliency detection. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR’22) , pp. 11717–11726, 2022. Ning Xu, Brian Price, Scott Cohen, and Thomas Huang. Deep image matting. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR’17) , pp. 2970–2979, 2017. Yuhui Yuan, Jingyi Xie, Xilin Chen, and Jingdong Wang. SegFix: Model-agnostic boundary refinement for segmentation. In European Conference on Computer Vision (ECCV’20) , pp. 489–506, 2020. Yi Zeng, Pingping Zhang, Jianming Zhang, Zhe Lin, and Huchuan Lu. Towards high-resolution salient object detection. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV’19) ,2019. 13 Appendix Contents 
+
+A A Theoretical Explanation 14 B Regularizing Boundary Adaptation with the Potts Term 16 C The B-SAM Architecture 18 D Additional Experiments 20 
+
+## A A Theoretical Explanation 
+
+In this paper, a segmentation network predicts a binary mask s from an image x and a prompt c. Deep networks for segmentation are typically trained to predict a conditional expectation, ˆ s ≈ E[s|x, c ]. A little thought reveals that the distribution of segmentations for natural images is largely unimodal, except perhaps along the boundary where reasonable people may disagree. While there is not a simple way to directly measure the multimodality of the underlying distribution over segmentations, the concentration of errors along the segmentation boundary is some evidence of it (Yuan et al., 2020). The error incurred by estimating a conditional expectation for a multi-modal distribution is resolved by estimating the most likely segmentation (MAP) instead, ˆ s ≈ arg max s log p(s|x, c ). Since segmentations are discrete, we can in general consider the conditional distribution in terms of its energy function, p(s|x, c ) = exp {− E(s; x, c )}/Z (x, c ), and we can re-write the MAP estimate as an energy minimization problem, ˆ sMAP = arg min s E(s; x, c ). From now on, for notational simplicity we suppress the dependence of the energy on ( x, c ). This energy function is unknown and it cannot be directly learned from supervised training. Note too that computing the MAP estimate with a deep network requires implicitly finding the minimum of this energy function with a single forward pass: a challenging problem. Instead, our proposed method is an iterative procedure that explicitly optimizes for the segmentation with the minimum energy, and requires only estimating a ratio of energy functions. Boundary Adaptation (BA) returns an approximate MAP estimate by optimizing for a local minimum of the energy function using a zero-order descent method where the update rule is estimated with a neural network and the initial point is a coarse segmentation. Conceptually, BA is applied only to the boundary of the current segmentation s, where pixel i is considered part of the boundary if any of its 4-connected neighbors have a different segmentation label under s, i ∈ B (s). More precisely, the boundary of a segmentation is fixed, and then BA executes four sequential updates on subsets of this fixed boundary according to their 
+
+color class . A pixel belongs to one of four color classes according to their height-width coordinates; the color class of pixel i at coordinate ( xi, y i) is given as q(i) = 2( xi mod 2) + ( yi mod 2) ∈ { 0, 1, 2, 3}. BA executes these color class updates in order. Note this means that every BA step has an associated color class, qt.Note too that the boundary at step t is defined as the boundary of the segmentation at the most recent step associated with color class 0, B(t) := B(skt ) where kt = max {t′ : t′ ≤ t, q t′ = 0 }. The set of boundary points restricted to a specific color class is denoted Bq (t) = {i ∈ B (t) : q(i) = q}.In our proposed BA, the ideal zero-order update rule is the minimum-energy, boundary-modified segmenta-tion st+1 = arg min s∈N q (t) E(s) where Nq (t) is the set of all possible segmentations that only modify points in the color-class boundary, Bq (t). We refer to this as the boundary minimization problem. Still, we don’t know the true energy function, but we can gain a theoretical understanding of BA if we suppose the energy function takes the form of an 8-connected Ising model. Under this assumption, we show that the boundary minimization problem reduces to a sequence of four per-pixel binary classification problems (Proposition 1). Since the true energy is unknown, we then choose the ground-truth segmentation as the oracle for these classification problems, which allows the update rule to be learned with standard supervision. We will now show that solving this boundary minimization problem is the same as solving a per-pixel classification task. Note that evaluating a particular segmentation only requires comparing the energy ratios Rt(s) = exp {− E(s)} 
+
+> exp {− E(st)}
+
+where we arbitrarily picked st to be in the denominator and s ∈ N q (t). In Proposition 1, we find these energy ratios are spatially independent and only a function of the color-class 14 boundary pixels, Rt(s) = ∏  
+
+> i∈B q(t)
+
+Rt,q,i (si) where Rt,q,i (si) is the ith per-pixel energy ratio with color class 
+
+q. As all values are non-negative, the maximum of a product is the product of maximum values, so the optimization problem can be solved per-pixel: arg max s∈N q (t) Rt(s) → { arg max si∈{ 0,1} Rt,q,i (si)}i∈B q (t).Note that since the optimization is split spatially across the pixels, each boundary pixel has only a binary choice. Thus this boundary minimization problem becomes a per-pixel, binary classification task. In BA, we propose estimating this per-pixel classification task with a deep network, trained with standard supervision by taking the ground-truth segmentation as the oracle label, as described next. We choose the oracle solution to the boundary minimization problem to be the ground-truth class label. In other words, we define the following oracle update: s∗ 
+
+> i
+
+= arg max si∈{ 0,1} Rt,q,i (si). In this sense, the ground-truth segmentation implicitly specifies the local energy-minimizing decisions that our method aims to learn. Equivalently, this choice constrains the effective unary parameters such that the ground-truth label maximizes the corresponding per-pixel energy ratio. As the boundary minimization problems only allow for boundary-modified segmentations, this procedure can eventually fix any segmentation given that the coarse mask has the same topology as the ground truth (each connected component is seeded and each hole is present). In many of today’s datasets, segmentation masks consist of a single connected component (“a blob”) so this assumption is met or approximately met. See Table 7 for experimental evidence. 
+
+A.1 Two Proofs 
+
+Proposition 1 (Spatially Independent Energy Ratios) . The ratio of an 8-connected Ising model eval-uated at a candidate segmentation s ∈ N q (t) and the current segmentation st is spatially indepen-dent, and is a function of only the color-class boundary points, Bq (t). In other words, we have 
+
+Rt(s) = exp {− E(s)} 
+
+> exp {− E(st)}
+
+= ∏  
+
+> i∈B q(t)
+
+Rt,q,i (si) where Rt,q,i (si) only depends on the segmentation label at pixel i.Proof. Our Ising model includes a sum over all 8-connected pixel pairs (every pair is counted once) and a sum over each individual pixel where Ji,j := Ji,j (x, c ) and μi := μi(x, c ) are the idealized weights for a given input image x and prompt c,
+
+E(s) = − ∑
+
+> ⟨i,j ⟩
+
+Ji,j sisj − ∑
+
+> i
+
+μisi. (4) We re-write the pixel pairs ⟨i, j ⟩ as a set of tuples where pixel i is on the boundary with color class q and pixel j is any pixel not in Bq (t), ∂Bq (t) = {(i, j ) : i ∼ j, i ∈ B q (t), j ̸ ∈ B q (t)}. Since no two pixels of the same color class are 8-neighbors, every pair ⟨i, j ⟩ has at most one endpoint in Bq (t). Pairs with no endpoint in Bq (t) are unchanged and cancel in the ratio, and for the remaining pairs sj = st,j , giving 
+
+Rt(s) = exp {− E(s)}
+
+exp {− E(st)} = exp 
+
+∑ 
+
+> (i,j )∈∂Bq(t)
+
+Ji,j st,j (si − st,i ) + ∑ 
+
+> i∈B q(t)
+
+μi(si − st,i )
+
+ (5) We can absorb the sum over j indices into a step and color class dependent parameter for each boundary point, ˜ μt,q,i = μi + ∑ 
+
+> j∼i
+
+Ji,j st,j . Since no spatial interactions remain, we can spatially split the terms: 
+
+Rt(s) = exp 
+
+∑ 
+
+> i∈B q(t)
+
+˜μt,q,i (si − st,i )
+
+ = ∏ 
+
+> i∈B q(t)
+
+Rt,q,i (si) (6) Thus, the ratio of two energy functions is spatially independent. 15 Proposition 2 (Learning the Conditional Expectation) . When training with the binary cross-entropy loss, a standard segmentation network learns to estimate the conditional expectation, σ(DNN θ (x, c, i )) ≈
+
+E[si|x, c ] for i ∈ { 1, . . . , H × W } and where σ(·) is the sigmoid function. Proof. A deep neural network for binary mask segmentation parameterizes a Bernoulli distribution 
+
+pθ (si|x, c ) = Bernoulli ( si, p = σ(DNN θ (x, c, i ))). Minimizing the binary cross-entropy loss function is equiv-alent to minimizing the KL divergence between it and the data distribution, 
+
+L(θ) = E(x,c )∼ ˆp(x,c )DKL ( ˆ p(s|x, c ) || pθ (s|x, c ) ) (7) = −E(s,x,c )∼ ˆp(s,x,c )
+
+[H×W∑
+
+> i=1
+
+si log( σ(DNN θ (x, c, i ))) + (1 − si) log(1 − σ(DNN θ (x, c, i ))) 
+
+]
+
++ const (8) This expression is minimized when σ(DNN θ (x, c, i )) = E[si|x, c ]. 
+
+## B Regularizing Boundary Adaptation with the Potts Term 
+
+Mask-based refinement methods regularize mask topology and boundaries by predicting masks at a low-resolution and through training on datasets with regularized masks. However in Boundary Adaptation, a network iteratively updates the mask boundary, so naively updated intermediate states likely include masks with irregular topology and non-smooth boundaries. A Potts term is added to our naively estimated logit values to correct this problem. In this section, we derive our approximation to the log-odds of the posterior binary mask probability. 
+
+The Data Generating Process. Let x be an image, s be a binary mask, and ˜ s be a temporary binary mask, and let them all be vectors of size N = H × W . Let Π be a permutation matrix of size N × N . We start by factorizing the joint distribution and then describing our data generating process. 
+
+p(x, Π, ˜s) = p(x | s = Π˜ s) p(Π | ˜s) p(˜ s) (9) In words, a temporary mask ˜ s is sampled from the prior where p(˜ s) = ∏Ni=1 p(˜ si) and p(˜ si) = π1−˜si 
+
+> 0
+
+π˜si 
+
+> 1
+
+.Then the actual mask s is constructed by conditionally sampling a permutation matrix Π ∼ p(Π | ˜s) and applying it to the temporary mask to regularize the topology and boundaries of the actual mask, s = Π˜ s.Finally, the image is conditionally sampled under some generative model. 
+
+Marginalizing out Nuisance Parameters. We are interested in updating the actual mask, so we need to marginalize out the parameters we are not interested in: namely the permutation matrix and temporary mask. This involves computing the following quantity, 
+
+p(x, s ) = ∑
+
+> Π,˜s:Π˜ s=s
+
+p(x, Π, ˜s) = ∑
+
+> Π,˜s:Π˜ s=s
+
+p(x | s)p(Π | ˜s) p(˜ s) (10) Observe that a permutation matrix preserves the number of ones and zeros between the temporary mask ˜ s
+
+and the actual mask s. So we denote n := n(s) = ∑Ni=1 si to be the number of ones in actual masks, and note this quantity can actually be computed (unlike a sum over the temporary mask) since we will have an estimate of the mask during segmentation refinement. This observation gives us a way to split the sum over permutation matrices and temporary mask by first iterating over each temporary mask with n ones and then selecting all permutation matrices for that particular temporary label. 
+
+p(x, s ) = p(x | s) ∑  
+
+> ˜s:n(˜ s)= n
+
+p(˜ s) ∑
+
+> Π : Π˜ s=s
+
+p(Π | ˜s) (11) 16 We proceed by simplifying both summations, starting with the summation over permutation matrices. The probability of a permutation matrix is expressed as follows, 
+
+p(Π | ˜s) = 1valid (Π˜ s)e−βE (Π˜ s)
+
+C(˜ s) , C(˜ s) = ∑
+
+> Π∈P
+
+1valid (Π˜ s)e−βE (Π˜ s) (12) where P is the set of all permutation matrices, E(s) = ∑ 
+
+> i∼j
+
+1[si̸ = sj ] where the sum is over 8-connected neighbors (every adjacent pair once), and 1[si̸ = sj ] = 1 if the two mask values are not equal to each other and zero otherwise. The exponential term regularizes the topology and boundary of the actual masks, but at the cost of intro-ducing an intractable normalization constant. Writing w(s) := 1valid (s) e−βE (s) for the Potts term, we can nevertheless characterize C(˜ s) exactly. A permutation maps ˜ s to a mask s′ with the same number of ones, and every mask s′ with n(s′) = n(˜ s) = n is reached by exactly n!( N − n)! permutations (those that permute the ones among themselves and the zeros among themselves). Therefore 
+
+C(˜ s) = ∑
+
+> Π∈P
+
+w(Π˜ s) = n!( N − n)! ∑  
+
+> s′:n(s′)= n
+
+w(s′) = N ! ¯ wn, ¯wn := 
+
+(Nn
+
+)−1 ∑  
+
+> s′:n(s′)= n
+
+w(s′), (13) where ¯ wn is the average Potts term over all masks with n ones. The normalization constant thus depends on ˜ s only through n, and we write Cn := C(˜ s). Notice that now p(Π |˜s) is only a function of s. Since s is fixed for all terms in the summation, the summation over permutation matrices can be reduced by counting the number of terms in the summation. This is equal to the number of ways a binary mask with n ones can be permuted, which is n!( N − n)!. Altogether, we simplify the summation over permutations as follows, 
+
+p(x, s ) = p(x | s) ∑  
+
+> ˜s:n(˜ s)= n
+
+p(˜ s) ∑
+
+> Π : Π˜ s=s
+
+p(Π | ˜s) (14) = p(x | s) ∑  
+
+> ˜s:n(˜ s)= n
+
+p(˜ s) ∑
+
+> Π : Π˜ s=s
+
+1valid (s)e−βE (s)
+
+Cn
+
+(15) = p(x | s) n!( N − n)! 1valid (s)e−βE (s)
+
+Cn
+
+∑  
+
+> ˜s:n(˜ s)= n
+
+p(˜ s) (16) To simplify the summation over the prior, we know p(˜ s) = ∏Ni=1 p(˜ si) = πN −n 
+
+> 0
+
+πn 
+
+> 1
+
+. This is constant for every term in the summation, so we simply need to count the number of terms in the sum. The number of terms in the sum is the same as the number of binary strings of length N with n ones, which is (Nn
+
+). Altogether we have the following, 
+
+p(x, s ) = p(x | s) n!( N − n)! 1valid (s)e−βE (s)
+
+Cn
+
+∑  
+
+> ˜s:n(˜ s)= n
+
+p(˜ s) (17) = p(x | s) n!( N − n)! 1valid (s)e−βE (s)
+
+Cn
+
+(Nn
+
+)
+
+πN −n 
+
+> 0
+
+πn 
+
+> 1
+
+(18) = p(x | s) 1valid (s)e−βE (s)
+
+Cn
+
+N ! πN −n 
+
+> 0
+
+πn 
+
+> 1
+
+(19) The Potts term refers to the expression 1valid (s)e−βE (s) and β is called the Potts coefficient. 17 Regularized Logits. Equipped with our expression for p(x, s ), we now compute the log-odds of the mask at some pixel i. We denote two masks as s(0) , s (1) where s(0)  
+
+> i
+
+= 0, s(1)  
+
+> i
+
+= 1, and s(0)  
+
+> \i
+
+= s(1)  
+
+> \i
+
+. Letting 
+
+n = ∑Ni′=1 s(1)  
+
+> i′
+
+we write the probability ratio as follows, 
+
+p(si = 1 |x, s \i)
+
+p(si = 0 |x, s \i) = p(x, s (1) )
+
+p(x, s (0) ) = p(x | s(1) )
+
+p(x | s(0) )
+
+1valid (s(1) )e−βE (s(1) )
+
+1valid (s(0) )e−βE (s(0) )
+
+πN −n 
+
+> 0
+
+πn
+
+> 1
+
+πN +1 −n 
+
+> 0
+
+πn−11  
+
+> N!
+> Cn
+> N!
+> Cn−1
+
+(20) = p(x | s(1) )
+
+p(x | s(0) )
+
+1valid (s(1) )e−βE (s(1) )
+
+1valid (s(0) )e−βE (s(0) )
+
+π1
+
+π0
+
+Cn−1
+
+Cn
+
+(21) 
+
+≈ p(x | s(1) )
+
+p(x | s(0) )
+
+1valid (s(1) )
+
+1valid (s(0) ) exp 
+
+{
+
+−β
+
+[
+
+E(s(1) ) − E(s(0) )
+
+]} 
+
+(22) The remaining factor Cn−1/C n = ¯ wn−1/ ¯wn is the ratio of the average Potts term over masks with n−1 and n
+
+foreground pixels. At β = 0 and without the validity constraint, ¯ wn = 1 for all n and the ratio is exactly one. Otherwise, we heuristically assume ¯ wn−1/ ¯wn ≈ 1. We further assume balanced class frequencies, π0 = π1,which gives the approximation above. During training the Potts coefficient is zero ( β = 0) and only legal updates are used in the loss function. By Proposition 2, a network trained with binary cross-entropy estimates the log-odds of the ground-truth label given its inputs, log p(sgt    
+
+> i=1 |x,s t)
+> p(sgt
+> i=0 |x,s t)
+
+. Treating the training pairs ( st, \i, s gt  
+
+> i
+
+) as samples of ( s\i, s i) under the model with β = 0, and with π0 = π1, our network estimates the log-likelihood ratio, DNN θ (x, s, i ) ≈ log p(x|s(1) ) 
+
+> p(x|s(0) )
+
+.Altogether, we estimate the approximate log-odds ratio as follows, log p(si = 1 |x, s \i)
+
+p(si = 0 |x, s \i) ≈ log p(x | s(1) )
+
+p(x | s(0) ) + log 1valid (s(1) )
+
+1valid (s(0) ) − β
+
+[
+
+E(s(1) ) − E(s(0) )
+
+]
+
+(23) 
+
+≈ DNN θ (x, s, i ) + log 1valid (s(1) )
+
+1valid (s(0) ) − β ∑
+
+> j∈N 8(i)
+
+(1 − 2sj ) (24) where N8(i) is the 8-connected neighborhood of pixel i. In practice, the indicator functions are handled by updating only eligible pixels and the log-Potts terms on the right are computed using a PyTorch-friendly CUDA kernel in less than one millisecond. 
+
+## C The B-SAM Architecture 
+
+The B-SAM architecture produces refined mask values with a NeRF-like decoder using the current mask, pixel position, and low-level image features (Mildenhall et al., 2020). Figure 8 (left) illustrates that the features are extracted from the SAM (or HQ-SAM) network, and Figure 8 (right) illustrates how the features are used within the B-SAM pointwise decoder. 
+
+SAM Features. B-SAM uses three features from SAM: a low-level feature map fl from SAM’s image encoder, a semantic feature map fs from SAM’s mask decoder, and a context token c from SAM’s mask decoder. Similar to HQ-SAM (Ke et al., 2023), the low-level image features are extracted after the first global attention layer in SAM’s image encoder. From SAM’s mask decoder, we take the semantic features and the context token just prior to the dot product SAM uses to produce its low-resolution logits. In particular, we take the context token associated with the highest predicted IoU. The SAM features are extracted once per image, and do not need to be recomputed within BA. Figure 8 (left) illustrates this selection of features from SAM. 
+
+Multiscale Preprocessing. In multiscale BA, boundary updates are run at a resolution reduced by k.To facilitate this, we reduce the resolution of the input mask by a factor of k. At each step of BA, B-SAM only predicts the boundary of this reduced resolution mask. Within B-SAM these boundary points 18 Figure 8: Key Components of the B-SAM Architecture. (Left) B-SAM leverages features extracted from a frozen SAM network. (Right) The per-pixel mask decoder samples features concatenated with their relative offset to predict logits at the native image resolution. Note the current mask skt and low-level features 
+
+f kl are combined prior to this graphic. are mapped back to points at the native image resolution, so there must be a mechanism that signals to B-SAM at which scale it is operating. We accomplish this by conditioning the features for each scale of the multiscale inference. The low-level features are modulated for scale k using learned embeddings that are applied in a FiLM-like fashion (Perez et al., 2018); f kl ← γkfl + ηk with one learned pair ( γk, η k) for each scale k ∈ { 4, 2, 1}.
+
+Mask Encoding. At each step of BA, the current mask state is encoded into a feature map that conditions the per-pixel decoder. Since B-SAM operates at multiple scales, both the rescaled and native-resolution masks are encoded together, where the rescaled mask captures coarser boundary context while the native-resolution mask preserves fine boundary detail. The rescaled mask is first upsampled to the native image resolution, and the two masks are then encoded and projected into a single feature map using a pair of Conv2D layers with LayerNorm and GELU non-linearities. These mask encodings are added to f kl before sampling, so f kl,i below includes the encoded mask state skt .
+
+Associating Features with a Query Point. To execute the per-pixel decoder at a query point, the corresponding location in each feature map must be sampled. This requires careful bookkeeping since SAM features are computed after resizing and padding the image to 1024 × 1024 (see Figure 8 left). So, the feature map coordinates must be remapped to their corresponding locations at the native image resolution before indexing. This remapping also yields the relative offset between each query point and its corresponding feature map location, which is used as positional input to the per-pixel decoder. 
+
+Per-Pixel Mask Decoder. The per-pixel mask decoder adapts SAM’s coarse semantic features to query point i by conditioning on local appearance and position. Specifically, the module modulates the semantic features fs,i and context token c using the low-level features f kl,i , and the relative position information, 
+
+rkl,i , rs,i . This is accomplished through two stages of FiLM-based conditioning (Perez et al., 2018). See Figure 8 (right) for an illustration of the key aspects of this module. Since the semantic feature map lacks subpixel detail and the low-level feature map lacks semantic information, only together do they contain sufficient information to adapt the coarse semantic features to each query point. To mix the two signals, the low-level and semantic features are concatenated with their respective position information and then projected to the module’s operating dimension. Next, these encodings are conditioned on the object-level information using FiLM layers where the context token is the conditioning signal. These two conditioned encodings are then added together to create a token uniquely adapted to each query point. This fused token is then used as the conditioning signal for the semantic feature map fs,i and the context token c. Following SAM, the dot product of these features is used to form the final logit values for the particular query point. 19 Table 3: Refining SAM on Natural Image Datasets (All Methods). This table compares all methods when refining SAM masks on natural images when SAM is prompted with the ground-truth bounding box. In the main paper, the two lowest-quality methods (SAM-Refiner and CRM) were dropped for brevity.                                                                                                          
+
+> Dataset Input (SAM) BA Oracle Entropy Oracle BA B-SAM Entropy B-SAM HQSAM-Refiner CPSP SAM-Refiner CRM
+> ThinObjects 89.93 / 77.67 94.10 / 86.66 89.94 / 77.87 94.48 /86.98 94.37 /84.86 93.81 / 85.15 92.16 / 83.26 90.96 / 79.62 83.87 / 71.06 HRSOD 92.48 / 82.95 94.75 / 88.66 92.48 / 83.06 93.59 /85.68 93.49 /84.98 93.31 / 84.70 93.10 / 85.22 92.36 / 83.48 92.23 / 83.15 UHRSD 90.22 / 77.19 91.95 / 81.85 90.22 / 77.31 92.53 /82.27 92.47 / 80.67 92.44 / 82.06 91.47 / 82.00 89.96 / 78.51 91.33 / 80.00 BIG 87.63 / 77.50 89.52 / 82.32 87.63 / 77.62 89.05 / 78.89 89.18 / 77.39 89.56 / 78.60 88.97 / 80.97 88.08 / 78.57 87.28 / 77.85 DIS5K 78.03 / 67.19 82.34 / 73.06 78.03 / 67.20 84.50 /76.75 84.71 /76.32 83.74 / 75.74 80.99 / 71.83 77.38 / 66.94 79.36 / 70.11 ObjMix 86.28 / 85.54 94.47 / 93.87 86.28 / 85.54 87.76 /87.05 86.45 /85.72 85.64 / 84.79 86.52 / 85.83 86.53 / 85.77 67.88 / 67.03 CC Ratio 5.48 4.35 5.18 3.84 37.40 1.62 1.57 1.39 3.70 Query Density (%) –1.83 1.83 4.05 4.05 19.00 200.30 19.00 187.50
+
+Table 4: Refining SAM on Remote Sensing and Medical Imaging Datasets (All Methods). 
+
+This table compares all methods refining SAM masks on the KITS2021 and SegFVG datasets when SAM is prompted with the ground-truth bounding box. In the main paper, the two lowest-quality methods (HQSAM-Refiner and CPSP) were dropped for brevity.                                                      
+
+> Dataset Input (SAM) BA Oracle Entropy Oracle BA B-SAM Entropy B-SAM SAM-Refiner CRM HQSAM-Refiner CPSP
+> KITS 2021 82.29 / 75.86 98.20 / 96.69 82.29 / 75.86 82.84 /76.54 80.96 / 73.75 76.53 / 68.37 78.36 /72.06 74.16 / 63.38 77.18 / 71.31 SegFVG 87.23 / 86.73 95.09 / 94.75 87.23 / 86.73 88.45 /87.98 86.89 / 86.31 86.74 / 86.27 88.69 /88.21 84.82 / 84.10 71.20 / 70.73 CC Ratio 1.31 1.15 1.31 1.22 1.22 1.06 1.05 1.03 0.99 Query Density (%) –0.17 0.17 0.09 0.09 16.98 187.50 16.98 200.50
+
+## D Additional Experiments 
+
+D.1 Segmentation Refinement 
+
+Full Results. In the main paper, a few methods were omitted for readability. In Tables 3 and 4 we include complete results corresponding to Tables 1 and 2. In addition, Figure 9 visualizes refined masks from all methods on three example images from the ObjMix dataset. 
+
+Variable Quality Mask Refinement. In Tables 5 and 6, we show that B-SAM can efficiently refine masks estimated without any ground-truth prompting. While B-SAM does not always achieve the highest segmentation quality, it nearly matches the best-performing method in Table 5 while querying significantly fewer pixels. Moreover, unlike its Entropy-based counterpart, the BA selection strategy better preserves the topology of the refined masks. The BA Oracle method performs five BA updates at the native image resolution, but cannot recover from the significant segmentation errors present in the low-quality coarse masks in Table 5. However, after these masks are first improved by HQSAM-Refiner, as shown in Table 6, the oracle achieves the highest bIoU and second-highest mIoU, surpassed only by the Entropy-based selection strategy, which comes at the cost of substantial topological fragmentation. As in our previous experiments, we exclude examples whose initial coarse masks have an mIoU below 50, which we consider segmentation failures. This filtering is performed independently for each backbone, using the original coarse masks before any refinement. Consequently, the same examples are excluded from both the corresponding R50 and R50+HQSAM-Refiner results (and likewise for R101), ensuring a consistent evaluation across the two tables. 
+
+Topological vs Model Errors. Table 7 separates topological error (which BA cannot correct) from model error. The Oracle −∞ case is when the oracle BA method is run for 1000 iterations, by which point refinement quality had converged in every case. In four of the five datasets, the final mask quality is nearly completely correct with IoU values greater than 95. The exception is the DIS5K dataset, which contains a large number of connected components. 
+
+Computational Comparison. The computational requirement of B-SAM is similar to the mask-based methods, despite being sparse. In this paper, the advantage of the sparse refinement methods is an improved 20 upper-bound in refinement quality, as opposed to an efficiency gain or speed-up of the refinement method. Table 8 compares the computation required for inference. 
+
+Mask Boundaries are Sparse. To quantitatively confirm our observations, we include the statistics about how sparse mask boundaries are. Table 9 shows that coarse mask boundaries typically occupy between 0.1% to 1.5% of the total pixels. 
+
+Qualitative Refinement Comparison. Examples of refined segmentation masks on the remote sensing dataset and the medical imaging dataset are shown in Figure 10. B-SAM is the only method which improves the mask quality in every example. HQSAM-Refiner, SAM-Refiner, and CRM all catastrophically fail on the last two examples from the SegFVG dataset. 
+
+Figure 9: Refining Segmentation Masks of Natural Images (All Methods). For several refinement methods (HQSAM-Refiner, CRM, CPSP), the masks of small objects in high-resolution images are completely dropped. In contrast, BA is capable of refining masks of small objects. 21 Table 5: Low-Quality Mask Refinement. Comparison of refinement methods applied to low-quality coarse segmentation masks produced by two Mask R-CNN backbones (R50 and R101). Each entry reports mask segmentation quality (mIoU / bIoU), connected-component agreement (CC Ratio), and query efficiency (Query Density). CC Ratio measures refined mask topology and is the ratio of connected components in the refined mask to those in the ground-truth mask. Query Density measures efficiency and is the number of queried pixels normalized by the total number of image pixels. Since B-SAM focuses on refining the boundary region, it cannot fully recover from large errors in the coarse mask. In this setting, HQSAM-Refiner achieves the best overall segmentation quality. B-SAM, however, achieves comparable results while querying substantially fewer pixels. Interestingly, Entropy-based selection leads to a dramatic increase in connected components, producing over 40 times as many as the ground truth. Blue and orange indicate the best and second-best non-oracle results, respectively, for each metric.                                                                
+
+> MaskRCNN-R50 MaskRCNN-R101
+> Method mIoU / bIoU CC Ratio Query Density mIoU / bIoU CC Ratio Query Density Coarse mask 70.85 / 49.80 0.89 –71.74 / 51.03 0.90 –+ CPSP 74.81 / 61.35 1.29 165.74 75.63 / 62.58 1.14 167.26 + CRM 74.34 / 59.28 4.23 187.50 74.98 / 60.18 4.29 187.50 + SAM-Refiner 75.60 / 63.88 1.70 21.30 76.52 / 65.05 1.90 20.07 + HQSAM-Refiner 79.32 /68.29 1.99 21.30 79.94 /69.23 1.84 20.07 + Entropy B-SAM 79.31 / 67.47 44.45 4.25 79.89 / 68.51 44.57 4.29 + BA B-SAM (Ours) 79.18 / 67.95 7.04 4.25 79.81 / 69.02 7.43 4.29 + BA Oracle 72.67 / 53.82 0.95 1.21 73.55 / 55.11 0.96 1.20
+
+Table 6: Moderate-Quality Mask Refinement. A mask that has already been refined can potentially benefit from further refinement. In this experiment, we investigate this by applying the refinement methods to the masks produced by HQSAM-Refiner in the table above, exploring whether a second round of refinement can further improve segmentation quality. B-SAM achieves the best bIoU and second-best mIoU across both backbones, further improving boundary quality with substantially fewer queried pixels than competing methods. While Entropy-based selection achieves higher mIoU, it also introduces substantial topological fragmentation, producing over 40 times as many connected components as the ground truth. In contrast, B-SAM introduces a much smaller increase in connected components, with a CC Ratio of approximately 3.3. This demonstrates that B-SAM can further improve boundary quality while better preserving the topology of the refined mask. The BA Oracle (gray) achieves the highest bIoU and is surpassed in mIoU only by Entropy B-SAM.                                                              
+
+> MaskRCNN-R50 + HQSAM-Refiner MaskRCNN-R101 + HQSAM-Refiner
+> Method mIoU / bIoU CC Ratio Query Density mIoU / bIoU CC Ratio Query Density Coarse mask 79.32 / 68.28 1.99 –79.94 / 69.23 1.83 –+ CPSP 79.96 / 70.47 1.50 169.63 80.54 / 71.28 1.34 171.41 + CRM 79.09 / 68.02 3.92 187.50 79.65 / 68.75 3.90 187.50 + SAM-Refiner 78.34 / 67.28 1.43 21.30 78.94 / 68.05 1.34 20.07 + HQSAM-Refiner 80.24 / 69.62 1.47 21.30 80.74 / 70.36 1.41 20.07 + Entropy B-SAM 81.11 / 70.08 45.70 3.93 81.50 / 70.68 46.33 3.94 + B-SAM (Ours) 80.70 /70.50 3.33 3.93 81.13 /71.13 3.38 3.94 + BA Oracle 80.87 / 71.78 2.00 1.66 81.48 / 72.74 1.89 1.68
+
+22 Table 7: Topological vs Model Errors. [mIoU/bIoU] This table assesses how much the final result is limited by topological rather than model error. The Oracle-∞ case runs the oracle BA method for 1000 iterations, effectively executing refinement steps until the mask quality stops improving. On four of the five datasets, the Oracle-∞ masks are nearly perfect, with mIoU above 95. The exception is DIS5K, whose masks contain many connected components. Oracle-5 is the standard BA Oracle case which is five pixel-width boundary updates. The mean (std) number of connected components (CC) of the ground-truth masks is included to explain the differences in oracle quality; a larger number of connected components is more challenging for BA. Dataset Coarse B-SAM Oracle-5 Oracle -∞ CC ThinObjects 89.93 / 77.67 94.48 / 86.98 94.10 / 86.66 98.57 / 94.67 13.24 HRSOD 92.48 / 82.95 93.59 / 85.68 94.75 / 88.66 99.02 / 98.41 3.42 UHRSD 90.22 / 77.19 92.53 / 82.27 91.95 / 81.85 98.79 / 97.32 5.76 BIG 87.63 / 77.50 89.05 / 78.89 89.52 / 82.32 95.81 / 94.00 13.00 DIS5K 78.03 / 67.19 84.50 / 76.75 82.34 / 73.05 94.36 / 90.02 50.05 Table 8: Computational Comparison. [Mean (Std-Dev)] Comparing the wall-clock runtime and GPU memory consumption when refining masks on the BIG dataset. Query Density (%) denotes the number of points queried by each method, normalized by the total number of pixels in the input image (i.e., number of queried points / image resolution ×100). Both B-SAM methods first execute a single step of HQSAM-Refiner and then apply their sparse refinement procedures.                        
+
+> BA B-SAM Entropy B-SAM HQSAM-Refiner SAM-Refiner CRM CPSP
+> Runtime (ms) 974 (28) 657 (15) 788 (22) 782 (22) 4446 (269) 5951 (383) Memory (GB) 6.022 (0.013) 6.060 (0.015) 6.003 (0.013) 5.976 (0.013) 9.200 (0.266) 3.905 (0.045) Query Density (%) 2.42 (0.19) 2.42 (0.19) 5.00 (0.29) 5.00 (0.29) 187.50 (0.00) 189.43 (10.01)
+
+Table 9: Percent of Boundary Pixels. [Mean Percent (Std-Error)] This table displays the percent of total pixels along the boundary of the coarse mask estimated by the network named in the left-most column. Typically, segmentation boundaries occupy between 0.1% to 1.5% of the total pixels. Network BIG ThinObjects DIS5K HRSOD UHRSD SAM 0.227 (0.0192) 1.50 (0.0641) 0.562 (0.0285) 0.184 (0.00675) 0.158 (0.00383) MaskRCNN-50 0.141 (0.00746) 0.760 (0.0367) 0.193 (0.00826) 0.145 (0.00495) 0.100 (0.00164) +HQSAM-Refiner 0.177 (0.0129) 1.027 (0.0507) 0.410 (0.0319) 0.162 (0.00598) 0.115 (0.00231) 23 Figure 10: Qualitative Results from KITS and SegFVG. Ground-truth segmentations for medical imaging are provided by medical professionals, and may not align with the boundaries expected in natural images. Therefore in these qualitative comparisons, we use a different visualization approach. The ground-truth mask is colored orange. For each refined mask, pixels are colored in the following way: true positive pixels are colored blue; false negative pixels are colored orange; false positive pixels are colored red. 24 D.2 Ablation Studies 
+
+Due to space constraints, only a few of the ablation studies are presented in the main paper. This sec-tion presents additional results including an exploration into the impact of the Potts coefficient, validating the utility of native-resolution decoding, a comparison with alternative sparse decoding strategies (beyond Entropy), and B-SAM architecture ablations. 
+
+Figure 11: The Potts Coefficient. Plot-ted is the change in IoU relative to β = 0 when varying the Potts coefficient on the BIG dataset. 
+
+Regularization via the Potts Term. While the itera-tive boundary update experiments in Section 5.3 validate the Potts term’s topology-preserving indicator function, the ef-fect of the Potts coefficient β warrants separate investigation. Figure 11 shows mask quality on the BIG dataset across a grid of β values. Both mIoU and bIoU peak at β = 0 .2 with mIoU/bIoU 89.51/79.45, a significant improvement over the original values of 89.05/78.89. As β grows further, both met-rics decline as the regularization penalty inhibits meaningful mask updates. For simplicity, we set β = 0 in all other ex-periments, retaining only the topology-preserving indicator function to prevent speckling artifacts. 
+
+Alternative Sparse Selection Strategies. We explore alternative sparse selection strategies beyond BA. Table 10 presents a sparse decoding strategy that only re-computes the mask features every n steps, which is analogous to exe-cuting B-SAM on a band of points around the boundary. In this case, we see that the banded approach reduces the re-fined mask quality, which suggests the mask-level features are critical for refinement quality. In Table 11, we execute B-SAM on patches along the boundary of the coarse mask. This approach is called Patch B-SAM and it matches how CRM executes their segmentation refinement method Shen et al. (2022). The input image is split into patches of size (64 , 64) overlapping by (16 , 16) pixels, and a patch is refined by B-SAM if any of the pixels in the patch includes boundary pixels. Using this selection strategy, we fine-tune B-SAM for 10 k iterations from the original weights. Our report finds this approach queries more than 5 times the number of points and does not improve refinement quality. 
+
+B-SAM Network Ablations. In Table 12, we assess the impact of the decoder capacity by fine-tuning networks with various dataset sizes. As the dataset size increases, the refinement quality stays about the same. This suggests that the B-SAM network can be re-designed to better utilize the training data. In Table 13, we compare using HQ-SAM and SAM features in the B-SAM refiner. The HQ-SAM features yield significantly higher-quality masks than the SAM features, which is expected as the HQ-SAM features are designed to capture fine-details that SAM was unable to properly segment. In Tables 14 and 15 we assess the impact of including HQSAM-Refiner steps prior to applying BA via the B-SAM network. 
+
+Native-Resolution Decoding. B-SAM is a sparse refinement method that operates pointwise, which means it can be run at the native resolution of even high-resolution images. On ObjMix (Section 5.1), we refine the mask for one step at 25%, 50%, or 100% of the image resolution and report a refined mask quality (mIoU/bIoU) of 78.84 / 78.01, 84.28 / 83.51, and 87.11 / 86.37, respectively. As the coarse mask quality is 86.28 / 85.54, BA is only successful when applied to small objects at the native image resolution. 25 Table 10: Banded Sparse Decoding. 
+
+[mIoU/bIoU] We compare our standard BA updates with a banded variation. Banded boundary updates evaluate B-SAM in a region around the boundary without re-computing low-level mask features that are typically re-computed between each boundary step. At each scale, the low-level mask features are computed once and then only recomputed after every n steps, where n is the band’s step size. We observe the refinement quality improves when re-computing these features between each step. Dataset Coarse Mask 6-Step Band 3-Step Band Standard ThinObjects 89.93 / 77.67 94.35 / 86.67 94.38 / 86.77 94.48 / 86.98 HRSOD 92.48 / 82.95 93.51 / 85.45 93.52 / 85.51 93.59 / 85.68 UHRSD 90.22 / 77.19 92.56 / 82.20 92.55 / 82.23 92.53 / 82.27 BIG 87.63 / 77.50 88.79 / 78.58 88.86 / 78.67 89.05 / 78.89 DIS5K 78.03 / 67.19 84.41 / 76.54 84.45 / 76.63 84.50 / 76.75 Table 11: Patchwise Sparse Decoding. 
+
+[mIoU/bIoU] We design an additional patch-wise decoding strategy that is analogous to the procedure used in CRM Shen et al. (2022). This procedure re-trains a B-SAM network to refine the patches along the boundary of the coarse mask. This method does not lead to improved overall segmentation refinement quality, queries about 5 times as many points, and destroys the mask topology. Dataset Coarse Mask BA B-SAM Patch B-SAM ThinObjects 89.93 / 77.67 94.48 / 86.98 94.20 / 86.20 HRSOD 92.48 / 82.95 93.59 / 85.68 93.41 / 85.65 UHRSD 90.22 / 77.19 92.53 / 82.27 92.08 / 81.29 BIG 87.63 / 77.50 89.05 / 78.89 88.92 / 79.22 DIS5K 78.03 / 67.19 84.50 / 76.75 83.91 / 76.17 CC-Ratio 5.48 3.84 37.00 Query Density – 4.05 23.53 Table 12: Assessing Decoder Capacity. 
+
+[mIoU/bIoU] To assess the decoder capacity, we re-train a B-SAM network on 25% and 50% of the training data from the pre-trained checkpoint and compare it with training on 100% training data. The refinement quality is remarkably consistent across different dataset sizes, which suggests the refinement network should be re-designed in future work. Dataset Coarse 25% 50% 100% ThinObjects 89.93 / 77.67 94.74 / 87.52 94.63 / 87.23 94.48 / 86.98 HRSOD 92.48 / 82.95 93.51 / 85.80 93.62 / 85.82 93.59 / 85.68 UHRSD 90.22 / 77.19 92.39 / 82.11 92.60 / 82.39 92.53 / 82.27 BIG 87.63 / 77.50 89.81 / 80.26 89.64 / 79.68 89.05 / 78.89 DIS5K 78.03 / 67.19 84.42 / 76.77 84.49 / 76.74 84.50 / 76.75 Table 13: Comparing HQ-SAM and SAM Fea-tures. [mIoU/bIoU] Replacing the HQ-SAM fea-tures in B-SAM with lower-quality SAM features re-duces the refinement quality. Dataset Coarse Mask SAM HQ-SAM (Standard) ThinObjects 89.93 / 77.67 65.80 / 43.43 94.48 / 86.98 HRSOD 92.48 / 82.95 72.44 / 46.71 93.59 / 85.68 UHRSD 90.22 / 77.19 73.66 / 45.64 92.53 / 82.27 BIG 87.63 / 77.50 72.30 / 47.42 89.05 / 78.89 DIS5K 78.03 / 67.19 57.67 / 42.69 84.50 / 76.75 Table 14: Varying HQSAM-Refiner Steps for BA B-SAM. [mIoU/bIoU] On the natural image experiments in Table 1, the BA and Entropy B-SAM methods execute a single HQSAM-Refiner step before applying their respective sparse refinement methods. In this experiment, we report the re-sults on the natural image datasets when varying the number of mask refinement steps for BA B-SAM. Dataset Coarse Mask 0 Steps 1 Step 2 Steps ThinObjects 89.93 / 77.67 93.51 / 84.74 94.48 / 86.98 94.67 / 87.21 HRSOD 92.48 / 82.95 93.52 / 85.34 93.59 / 85.68 93.59 / 85.52 UHRSD 90.22 / 77.19 92.04 / 80.87 92.53 / 82.27 92.68 / 82.54 BIG 87.63 / 77.50 88.30 / 78.76 89.05 / 78.89 89.08 / 78.48 DIS5K 78.03 / 67.19 82.21 / 72.48 84.50 / 76.75 84.77 / 77.07 Table 15: Varying HQSAM-Refiner Steps for Entropy B-SAM. [mIoU/bIoU] On the natural image experiments in Table 1, the BA and Entropy B-SAM methods execute a single HQSAM-Refiner step before applying their respective sparse refine-ment methods. In this experiment, we report the results on the natural image datasets when varying the number of mask refinement steps for Entropy B-SAM. Dataset Coarse Mask 0 Steps 1 Step 2 Steps ThinObjects 89.93 / 77.67 93.53 / 84.36 94.37 / 84.86 94.53 / 85.00 HRSOD 92.48 / 82.95 93.29 / 84.67 93.49 / 84.98 93.50 / 84.94 UHRSD 90.22 / 77.19 91.50 / 79.56 92.47 / 80.67 92.63 / 80.76 BIG 87.63 / 77.50 88.39 / 78.63 89.18 / 77.39 89.22 / 76.97 DIS5K 78.03 / 67.19 82.37 / 72.98 84.71 / 76.32 84.88 / 76.51 26

@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-03</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 1 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 9 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>2</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>7</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 16:04:34 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-03 20:09:10 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日速读1篇，聚焦单次3D轮廓测量中的物理引导多载波相位匹配方法（PG-MCPM，7.0/10）。最值得看的是将物理引导与学习深度结合用于相位匹配，有望提升单次测量的精度与鲁棒性。普通读者可先了解相位匹配和单次3D测量的基本原理，再关注该方法在真实场景中的验证结果。</p>
+<p>今天完成 9 篇论文筛选，精读 2 篇、速读 7 篇，重点集中在深度估计、单目几何与分割方向。</p>
+<p>最值得看的是两篇 8.0 分工作：《D⁴: Dense Depth from Differential Defocus》从差分散焦恢复稠密深度，《H-MoGe》借助人体尺度线索做度量单目几何，均涉及“如何从单目图像获得可靠几何”这一核心问题。</p>
+<p>普通读者可先读这两篇精读论文的摘要与方法图，再按需浏览分割类速读论文，判断是否与自己的任务相关。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">0 篇</strong>
+    <strong class="dpr-home-dashboard-count">2 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="$\mathbf{D^4}$: Dense Depth from Differential Defocus">$\mathbf{D^4}$: Dense Depth from Differential Defocus</span></li><li><span class="dpr-home-dashboard-paper-title" title="H-MoGe: Leveraging Human-Scale Cues for Metric Monocular Geometry">H-MoGe: Leveraging Human-Scale Cues for Metric Monocular Geometry</span></li></ul>
   </div>
-
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PG-MCPM: Physics-Guided Multi-Carrier Phase Matching with Learned Depth for Single-Shot 3D Profilometry">PG-MCPM: Physics-Guided Multi-Carrier Phase Matching with Learned Depth for Single-Shot 3D Profilometry</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Beyond Pixel-wise Supervision: Local Structure Regularization for Semantic Segmentation">Beyond Pixel-wise Supervision: Local Structure Regularization for Semantic Segmentation</span></li><li><span class="dpr-home-dashboard-paper-title" title="AdaSeg: Image-Adaptive Configuration for Open-Vocabulary Remote Sensing Semantic Segmentation">AdaSeg: Image-Adaptive Configuration for Open-Vocabulary Remote Sensing Semantic Segmentation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Boundary Adaptation for Sparse Segmentation Refinement">Boundary Adaptation for Sparse Segmentation Refinement</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>4</strong></span><span class="dpr-home-dashboard-tag">seg <strong>3</strong></span></div>
 </section>
 </div>
 

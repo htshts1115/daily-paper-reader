@@ -1,0 +1,3670 @@
+H-MoGe: Leveraging Human-Scale Cues for Metric Monocular Geometry
+Kaiwen Wang1,*
+Kaili Zheng1,*
+Wei Hu1
+Yiming Shi1
+Chenyi Guo1,†
+Ji Wu1,2,3,†
+1Department of Electronic Engineering, Tsinghua University
+2College of AI, Tsinghua University
+3Beijing National Research Center for Information Science and Technology
+{wkw23,zkl25,huw26,sym23}@mails.tsinghua.edu.cn
+guochy@mail.tsinghua.edu.cn
+wuji_ee@tsinghua.edu.cn
+*Equal contribution.
+†Corresponding authors.
+GT: 44.8m
+17.6m
+43.1m
+48.3m
+41.3m
+GT: 53.6m
+39.0m
+48.8m
+51.3m
+54.9m
+1.61m
+1.58m
+1.70m
+2.14m
+2.17m
+2.31m
+1.59m
+1.53m
+1.65m
+1.73m
+1.70m
+1.72m
+1.71m
+2.22m
+2.17m
+2.30m
+1.56m
+2.00m
+1.97m
+2.09m
+1.47m
+1.88m
+1.82m
+1.85m
+1.24m
+1.56m
+1.57m
+1.75m
+MoGe-2
+MoGe-3
+WildMoGe
+Ours
+1.95m
+5.48m
+5.33m
+0.72m
+2.09m
+2.02m
+1.69m
+2.29m
+2.23m
+1.67m
+1.67m
+1.57m
+2.03m
+5.33m
+2.21m
+1.61m
+Implied
+Height
+MHR/ANNY
+Predicted Depth
+(a) Human-scale assessment 
+Height
+Height
+Height
+Height
+Figure 1. Existing monocular geometry models can produce inaccurate scene scale and implausible human heights. H-MoGe leverages
+human-scale cues to recover accurate scene geometry and more plausible human scales. Panel (a) infers human heights by uniformly
+scaling camera-coordinate meshes to predicted depth.
+Abstract
+Recovering metric geometry from a single image remains
+challenging for monocular depth and point-map estimators.
+Human body size provides a physical reference for scene
+scale, yet this information remains underutilized, with hu-
+man depths and scales often poorly estimated. We present
+H-MoGe, a model that leverages human-scale cues to re-
+fine metric monocular geometry. We obtain person-specific
+depth cues from off-the-shelf human mesh recovery models.
+A Human-Scene Interaction (HSI) module relates human-
+scale cues to the surrounding scene, followed by a Detail
+Refinement module that updates the initial depth. We com-
+bine human-scale supervision with a Human-Context Affine
+Coherence (HCAC) loss to maintain consistency between
+people and their surroundings during depth refinement. Ex-
+periments demonstrate improvements in both metric depth
+accuracy and human-scale plausibility. Across six evalua-
+tion sources, mean AbsRel decreases from 0.1863 to 0.1308
+relative to MoGe-3, while the human-scale anomaly rate
+beyond 3σ on OASIS drops from 41.54% to 2.27%.
+1. Introduction
+Recovering metric 3D geometry from a single image re-
+quires estimating both scene structure and its physical
+scale. Recent monocular depth and point-map models re-
+cover increasingly detailed geometry across diverse im-
+ages [3, 14, 18, 21, 27].
+Despite this progress, estimat-
+ing the physical scale of a scene remains difficult, as many
+1
+arXiv:2612.03132v1  [cs.CV]  2 Dec 2026
+
+
+scenes lack explicit metric references. People, commonly
+found in everyday scenes, offer a relatively stable physical
+reference through their body size and can serve as metric
+anchors for monocular geometry.
+However, scene reconstruction data do not always cap-
+ture this source of metric information. Human motion vi-
+olates the static-scene assumption of conventional multi-
+view reconstruction, so human regions often lack reliable
+depth labels. Real-world metric datasets also tend to con-
+centrate on street scenes and indoor scans [41], limiting the
+settings in which human geometry is observed. These gaps
+limit the supervision available for learning human-scale in-
+formation across diverse scenes. Explicit human-scale cues
+can therefore help bridge these supervision gaps.
+Recent advances in human modeling and reconstruction
+make these metric cues increasingly accessible. Parametric
+body models such as SMPL and MHR provide priors over
+human shape and size [11, 23], with ANNY extending this
+coverage across ages [5]. Advances in human mesh recov-
+ery yield increasingly faithful body estimates aligned with
+the image [26, 46]. Given camera intrinsics, these estimates
+provide person-specific metric depth anchors. Beyond re-
+vealing metric errors (Fig. 1), these anchors can be lever-
+aged to improve dense metric depth estimation by providing
+local references at different scene depths.
+Human geometry has already been used to calibrate
+overall scene scale and, more recently, refine dense
+depth [30, 44, 49]. Conversely, scene geometry supports
+human placement [4, 35], and joint reconstruction methods
+recover people and scenes together [9, 19, 29], showing the
+value of connecting human and scene geometry. However,
+maintaining consistent metric scale across a scene remains
+challenging. WildMoGe observes that a model can recon-
+struct nearby people at reasonable sizes while substantially
+underestimating the size of distant structures [41]. In this
+case, a single global scale cannot correct the different er-
+rors across depth layers. This motivates learning spatially
+varying corrections from human depth anchors.
+We present H-MoGe, a model that leverages human-
+scale cues to refine metric monocular geometry. Off-the-
+shelf human mesh recovery supplies person-specific depth
+cues under the given camera intrinsics. Each person is rep-
+resented by a token combining its depth cues, image fea-
+tures and location. A Human-Scene Interaction (HSI) mod-
+ule integrates these tokens with scene features, and a Detail
+Refinement module predicts spatially varying corrections to
+the initial depth. To make the refined depth follow the hu-
+man depth references, we apply human-scale supervision
+to each person. A complementary Human-Context Affine
+Coherence (HCAC) loss encourages the surrounding geom-
+etry to remain consistent with these corrections.
+Experiments show improvements in metric scene depth
+and human-scale plausibility.
+Across six evaluation
+sources, H-MoGe reduces mean AbsRel from 0.1863 to
+0.1308 relative to MoGe-3. On in-the-wild OASIS images,
+the human-scale anomaly rate beyond 3σ decreases from
+41.54% to 2.27%. Using the refined geometry as a shared
+metric reference, simple alignment improves human place-
+ment on RH and MuPoTS. These results demonstrate ben-
+efits in both directions: human cues improve dense scene
+geometry, and the refined geometry improves metric human
+placement. Our contributions are:
+• Human-guided metric depth refinement that combines
+person-specific depth cues with scene features through
+HSI and Detail Refinement.
+• An HCAC loss that complements human-scale supervi-
+sion by coupling each person with surrounding geometry
+during depth correction.
+• Evaluation across diverse imagery demonstrating im-
+proved metric depth and human-scale plausibility, to-
+gether with downstream benefits for human placement.
+2. Related Work
+Monocular metric geometry.
+Recent monocular depth
+methods combine metric scale estimation with increasingly
+detailed scene structure [3, 14, 21, 27]. The MoGe fam-
+ily advances point-map estimation through relative geom-
+etry supervision, metric scale prediction and fine-detail
+refinement [18, 36, 37].
+WildMoGe addresses scale er-
+rors in unconstrained scenes through diverse metric recon-
+struction data and foreground-background depth comple-
+tion [41]. We complement these approaches with explicit
+human-scale cues for dense geometry refinement.
+Depth completion.
+Depth completion combines partial
+depth observations with image-based geometric priors to
+predict dense metric depth [20, 24, 38, 50, 51]. Human-
+derived cues provide a different input distribution: they
+densely cover individual bodies but leave much of the scene
+unobserved. The use of human-derived cues for depth com-
+pletion remains relatively unexplored.
+Human-scene
+reconstruction.
+Humans
+as
+Checker-
+boards calibrates monocular SLAM scale using recovered
+humans [44], while Metric from Human uses inpainted hu-
+mans to recover metric scene scale [49]. These approaches
+primarily resolve overall scale rather than spatially vary-
+ing depth errors. MetricHMSR goes further by using hu-
+man depth anchors for per-pixel affine refinement [30], with
+scene-depth training and quantitative evaluation conducted
+on single-person indoor scenes [13]. H-MoGe integrates
+person tokens with scene features, enabling person-specific
+interaction during depth refinement across diverse scenes.
+The reverse direction uses scenes to improve human re-
+construction.
+PROX introduces scene contact and non-
+2
+
+
+penetration constraints [13], while DTO and ANNY-fit ex-
+ploit scene-depth relationships to optimize human geometry
+and multiperson placement [4, 35]. These methods leverage
+scene geometry to refine human reconstruction.
+Joint reconstruction draws on both physical interaction
+and learned geometric priors. MOVER, JOSH and CRISP
+exploit human-scene contact and related constraints to re-
+cover scene layout, human motion or geometry suitable
+for simulation [22, 39, 47].
+Human3R recovers multi-
+ple humans, scenes and cameras from video [9]; subse-
+quent approaches incorporate body and depth priors, ge-
+ometric correspondence, or coupled human-scene estima-
+tion [19, 29, 42]. WildHSR uses human-derived scale su-
+pervision for in-the-wild reconstruction [6].
+H-MoGe links human mesh recovery and scene recon-
+struction by making dense metric depth refinement the pri-
+mary objective. Human-scale cues provide local metric ref-
+erences, while scene predictions and features supply dense
+geometric context.
+Learning to combine them improves
+scene depth, which then serves as a shared metric reference
+for aligning independently recovered human meshes.
+Known focal
+2D alignment
+Metric human geometry
+1.68 m
+1.74 m
+Metric depth
+Z = 2.76 m
+Z = 4.17 m
+Human-scale cues
+Figure 2. People as metric rulers. Known focal length, metric
+body size and 2D alignment jointly determine human depth, pro-
+viding metric cues at different scene locations.
+3. Method
+3.1. People as Metric Rulers
+Given an image I, camera intrinsics K and an initial depth
+map D0, our goal is to estimate refined metric depth P.
+Both depth maps represent distance along the camera’s op-
+tical axis. Reconstructed human geometry supplies local
+depth references under the same camera intrinsics.
+In Fig. 2, a segment of length h parallel to the image
+plane spans p pixels at depth Z. For focal length f in pixels,
+perspective projection gives
+Z = fh
+p .
+(1)
+A body-size prior supplies the physical dimension needed to
+relate image extent to metric depth. For articulated people,
+we use the full mesh under perspective projection, account-
+ing for pose and body orientation. A mesh with metric body
+size and 2D alignment provides a depth reference at the per-
+son’s location. Conversely, uniformly scaling that mesh to
+predicted scene depth reveals the implied body size, as il-
+lustrated in Fig. 1(a).
+3.2. Metric Human Depth Cues in the Wild
+We recover initial human meshes with SAM 3D Body [46]
+and check their 2D alignment by comparing projected key-
+points with ViTPose-H predictions [43] to ensure reliable
+depth cues.
+Natural images also contain human appear-
+ances in visual media, reflections and human-shaped ob-
+jects, whose reconstructed bodies do not provide metric ref-
+erences for the depicted scene. We retrieve potential non-
+physical humans with SAM 3 [7] and use Qwen3.5 [28] to
+verify them, removing confirmed cases.
+Body-size estimation also requires age-aware treatment
+of children. We utilize SAM 3 to retrieve child candidates
+and Qwen3.5 to verify them and predict age. The predicted
+age guides simplified ANNY fitting [4, 5], which adjusts
+age-related body shape and root position while retaining the
+recovered pose. For each retained person i, we rasterize
+the mesh under K to obtain depth Hi on its visible support
+Ωi. Further details on human depth cue construction are
+provided in the supplementary material.
+3.3. Human-Guided Residual Refinement
+As shown in Fig. 3, H-MoGe refines the initial depth D0
+using the human depth cues constructed above. We encode
+each person as a token, use Human-Scene Interaction (HSI)
+to incorporate these cues into the scene representation, and
+apply Detail Refinement to predict a dense depth update.
+Frozen MoGe-3 [18] supplies fused encoder features for
+scene tokens and multi-level neck features for refinement.
+Token construction.
+Because the network predicts a cor-
+rection to D0, it needs the starting depth at each location.
+On the encoder grid, each scene token therefore combines
+image features F with geometry G encoding position, rela-
+tive depth, overall scale and valid support. To form a token
+for person i, we average the scene tokens S0 using the ap-
+pearance mask Mi as weights and add an embedding of the
+person’s attributes ai.
+S0 = LN(EF (F) + EG(G)) ,
+(2)
+ti = LN(PoolMi(S0) + Ea(ai)) .
+(3)
+Here EF , EG and Ea are learned embeddings and LN de-
+notes layer normalization. The median of log(Hi/D0) over
+visible mesh pixels indicates how the person’s depth cue
+compares with the initial estimate. The other attributes de-
+scribe the person’s relative depth, image position and extent,
+and whether a cue is available.
+3
+
+
+Human token construction
+Human–Scene Interaction
+Detail Refinement
+Image
+MoGe-3
+Encoder features
+Scene tokens
+Multi-level neck features
+Human-scale Cues
+Initial  Depth
+Human
+Tokens
+Mask
+pooling
++
+t1
+t2
+×
+Updated
+scene tokens
+K
+V
+Log-depth Residual
+⊙
+Final Depth
+Spatial 
+attributes
++
+t3
+…
+Initial
+ Depth
+Q
+Cross-attention
+×4
+Cue Residual
+Conv + Up
+Conv + Up
+Pixel head
+Cue Conditions
+Human 1
+Human 2
+Human 3
+…
+…
+(5 levels)
+exp
+Mask
+pooling
++
+FFN
+Spatial 
+attributes
++
+…
+…
+Figure 3. H-MoGe architecture. Scene tokens fuse encoder features with depth-derived geometry. Human tokens combine pooled scene
+features, depth cues and spatial attributes. HSI updates scene tokens through cross-attention. Detail Refinement uses multi-level neck
+features and human cues to predict a log-depth residual, exponentiated and multiplied by the initial depth.
+Human-Scene Interaction.
+HSI updates scene tokens by
+attending to the human tokens. For N people, we form
+U = [t∅, t1, . . . , tN], where t∅is a learned null token that
+allows attention without selecting a particular person. At
+layer ℓ, scene tokens Sℓact as queries and U supplies keys
+and values:
+eSℓ= Sℓ+ MHA(LN(Sℓ), U, U) .
+(4)
+Here MHA denotes multi-head cross-attention.
+A feed-
+forward residual block with normalization produces Sℓ+1.
+Each scene location attends to all people, accessing person-
+specific cues beyond its neighborhood. Successive layers
+use the same human references. The updated tokens then
+enter Detail Refinement.
+Detail Refinement.
+This module reshapes scene tokens
+into a spatial map and fuses it with frozen MoGe-3 neck
+features through a five-level decoder. Decoder conditions
+include log(H/D0) (zero outside visible support), person-
+level ratios, masks and the geometric fields G. Successive
+decoding stages fuse the updated scene representation with
+finer image features to predict a log-depth residual ∆. At
+pixel u, the refined depth is
+P(u) = D0(u) exp
+ ∆(u)
+
+.
+(5)
+The exponential converts the residual into a positive depth
+multiplier. Unlike global scaling, this spatially varying up-
+date adjusts relative depths as well as overall scene scale.
+The neck features provide multi-scale image information
+for decoding the updated tokens into dense corrections with
+spatial detail from the image.
+α = 4
+α = 8
+α = 16
+α = 32
+Target human
+Context
+Initial / GT Depth
+Depth Affine
+Predicted Depth
+×𝒂+ 𝒃
+𝑾𝒆𝒊𝒈𝒉𝒕𝒆𝒅 𝑳𝟏
+Figure 4. Human-Context Affine Coherence loss. Each person
+(orange) is paired with context (cyan) at four partition resolutions.
+A shared depth-affine fit and a weighted L1 loss encourage coher-
+ent refinement of the person and its surroundings.
+3.4. Human-Scale and Context-Coherence Losses
+Human-scale supervision guides people toward their target
+metric depths. The HCAC loss couples these depth updates
+with the surrounding geometry.
+Human scale loss.
+For each person i, we compare pre-
+dicted and target depths averaged over the same visible sup-
+port Ωi. The target T is dense ground-truth depth where
+available and recovered human depth otherwise. Denoting
+the two means by µi(P) and µi(T), we define
+ℓhuman
+i
+= SmoothL10.1
+
+log µi(P)
+µi(T)
+
+,
+(6)
+4
+
+
+with transition 0.1, averaged over people as Lhuman.
+Human-Context Affine Coherence loss.
+The human
+scale loss supervises a person’s mean depth but does not
+couple its correction to nearby surfaces. HCAC pairs the
+person’s full valid support Hi with scene context Si,α
+(Fig. 4), where α denotes partition resolution.
+We se-
+lect context using stochastic 3D partitions following MoGe-
+3 [18]. Each region is R = Hi ∪Si,α.
+HCAC penalizes depth changes inconsistent with a
+shared affine transformation of the person and context. We
+fit reference depth R to prediction P within each region:
+(a∗, b∗) = arg min
+a,b
+X
+u∈R
+¯wu
+ aR(u) + b −P(u)
+2,
+(7)
+subject to a ≥1,
+a · min
+u∈R R(u) + b ≥ϵ.
+The fixed reference is dense ground truth where available,
+or R = sD0 with a human-derived global scale s otherwise.
+Weights ¯wu assign equal total mass to the person and con-
+text. The constraints prevent contraction of reference depth
+differences and keep transformed depths above ϵ = 10−6.
+We differentiate through the constrained least-squares fit.
+We average balanced absolute residuals |a∗R+b∗−P| over
+people and resolutions to obtain LHCAC. The supplemen-
+tary material details context construction and weighting.
+Total loss.
+We group MoGe metric depth supervision [18,
+36, 37] and MoGe-3 full-scene geometric supervision [18]
+as LMoGe. The total objective is
+L = LMoGe + λhLhuman + λcLHCAC,
+(8)
+with λh = 1 and λc = 5. The supplementary material
+specifies the base losses and source-specific supervision.
+4. Experiments
+4.1. Experimental Setup
+Data.
+We train on ten sources spanning synthetic scenes,
+real-world captures and Internet imagery: BEDLAM [2],
+BEDLAM2.0 [32],
+EgoBody [48],
+EgoHumans [17],
+SLOPER4D [10], UrbanSyn [12], Synscapes [40], the
+AerialMegaDepth [34] and MegaScenes [33] branches of
+MetricScenes [41], and OASIS [8]. We evaluate on held-
+out scenes or sequences from six datasets, excluding known
+overlap with training data used by the base model or the
+methods included in our comparisons.
+OASIS pseudo-supervision comes from its 110K train-
+ing split. Evaluation uses 1,551 screened images from the
+separate 10K validation split. We use dataset-provided in-
+trinsics for six-source evaluation and GT focal lengths from
+OASIS for its human depth cues. Camera-consistent zoom-
+in augmentation broadens focal-length coverage.
+Global scaling baseline.
+We evaluate Global Scaling
+(GS) to measure the benefit of human cues through scale
+calibration alone [44, 49].
+GS estimates one multiplier
+for the initial depth by aggregating per-person median log-
+depth ratios with visible-support weights, preserving rela-
+tive depth structure. H-MoGe uses the original depth and
+human cues as network inputs.
+Metrics.
+We report absolute relative error (AbsRel) and
+δ1 for metric depth, averaging over images within each
+source and then equally across sources. Depth is evaluated
+in meters without ground-truth scale alignment. On OASIS,
+we report the weighted Kendall disagreement rate (WKDR)
+for ordinal depth and human-scale anomaly rates beyond 3σ
+and 5σ, defined in Sec. 4.2. Bold and underlining mark the
+best and second-best scores, including ties.
+Implementation.
+The model uses four HSI layers and
+HCAC partition resolutions α ∈{4, 8, 16, 32}. We train for
+15k updates on four NVIDIA RTX 4090 GPUs with a total
+batch size of 24. Each batch contains four OASIS images
+and 20 images sampled from the other nine sources.
+4.2. Human-Scale Plausibility in the Wild
+Table 1. Human-scale plausibility and ordinal depth accuracy on
+OASIS. Anomaly rates are shown without / with GS. All scores
+are percentages.
+Method
+WKDR↓
+> 3σ ↓
+> 5σ ↓
+ZoeDepth [1]
+25.32
+81.61 / 21.11
+70.91 / 13.33
+DAv2 Metric [45]
+22.40
+79.40 / 19.82
+66.44 / 10.74
+MapAnything [16]
+22.51
+35.03 / 10.35
+20.91 / 4.62
+UniDepthV2 [27]
+21.21
+50.84 / 11.07
+35.91 / 5.44
+Metric3Dv2 [14]
+24.85
+26.03 / 9.08
+9.73 / 4.26
+DAv3 [21]
+21.79
+27.43 / 10.85
+10.25 / 4.20
+Depth Pro [3]
+21.79
+31.60 / 8.33
+20.43 / 3.53
+MoGe-2 [37]
+20.62
+48.66 / 16.32
+29.42 / 8.93
+MetricAnything [24]
+21.21
+45.46 / 13.69
+25.45 / 7.09
+WildMoGe [41]
+21.18
+44.52 / 15.40
+24.96 / 8.10
+MoGe-3 [18]
+20.17
+41.54 / 15.95
+23.72 / 8.69
+H-MoGe
+22.39
+2.27
+0.90
+We assess consistency with recovered human size by scal-
+ing meshes to predicted depth (Fig. 1(a)). Each person’s
+median log-depth ratio is normalized by a relative height
+tolerance σi derived from the body-size prior. We use a
+height tolerance of 0.1 m for adults and adopt DTO’s statis-
+tics for three child age groups [35], converting them to rela-
+tive tolerances. The rates count people whose absolute nor-
+malized deviations exceed three or five. The supplementary
+material gives the child age groups and the exact formula
+for computing these normalized deviations.
+5
+
+
+Table 2. Metric depth estimation across six datasets. Dashes omit training-overlap evaluations and their means. AR denotes AbsRel; δ1 is
+reported in percent.
+Method
+BEDLAM
+BEDLAM2
+EgoBody
+EgoHumans
+SLOPER
+MegaScenes
+Mean
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+Monocular geometry
+MapAnything [16]
+0.3039
+61.26
+0.1894
+68.98
+0.1669
+84.86
+0.2166
+68.93
+0.2609
+59.93
+0.6446
+0.52
+0.2970
+57.41
+UniDepthV2 [27]
+0.3902
+31.09
+0.2368
+59.92
+0.0695
+95.76
+0.1663
+77.98
+0.1965
+77.90
+0.4227
+22.75
+0.2470
+60.90
+Metric3Dv2 [14]
+0.3191
+48.87
+0.2496
+49.55
+0.0908
+93.61
+0.2075
+64.16
+0.2812
+60.44
+0.1990
+61.38
+0.2245
+63.00
+DAv3 [21]
+0.3873
+43.36
+0.2068
+63.28
+0.0844
+93.45
+0.1867
+73.79
+0.2242
+65.01
+0.3221
+23.28
+0.2353
+60.36
+Depth Pro [3]
+-
+-
+0.2662
+39.59
+0.1351
+88.98
+0.3191
+41.18
+0.5841
+34.72
+0.8028
+0.06
+-
+-
+MoGe-2 [37]
+0.3201
+52.99
+0.1768
+71.58
+0.0920
+94.19
+0.1799
+77.98
+0.1960
+76.19
+0.2487
+39.38
+0.2023
+68.72
+MetricAnything [24]
+0.3276
+58.59
+0.1702
+71.20
+0.1299
+83.58
+0.2499
+48.22
+0.2176
+72.67
+0.2260
+45.88
+0.2202
+63.36
+WildMoGe [41]
+0.3057
+47.79
+0.2315
+49.41
+0.0849
+94.15
+0.1652
+78.16
+0.2115
+73.33
+-
+-
+-
+-
+MoGe-3 [18]
+0.3096
+55.19
+0.1523
+77.14
+0.0838
+95.70
+0.1822
+77.70
+0.2041
+78.38
+0.1860
+72.65
+0.1863
+76.13
+Global scaling
+MapAnything+GS
+0.2705
+66.68
+0.1528
+78.29
+0.0775
+94.70
+0.2128
+68.62
+0.1777
+75.54
+0.2025
+59.25
+0.1823
+73.85
+DAv3+GS
+0.2954
+67.00
+0.1511
+77.88
+0.0930
+93.05
+0.1982
+72.04
+0.1993
+72.58
+0.2033
+58.59
+0.1900
+73.52
+MoGe-2+GS
+0.2844
+64.17
+0.1570
+75.18
+0.0790
+93.55
+0.1847
+75.27
+0.1559
+81.39
+0.1574
+74.22
+0.1697
+77.30
+MetricAnything+GS
+0.2824
+67.23
+0.1404
+79.19
+0.0740
+94.50
+0.1894
+73.27
+0.1712
+81.62
+0.1472
+74.38
+0.1674
+78.36
+MoGe-3+GS
+0.2799
+64.14
+0.1510
+76.28
+0.0671
+95.74
+0.1615
+78.40
+0.1503
+82.89
+0.1634
+72.93
+0.1622
+78.40
+Depth completion
+PriorDA [38]
+0.5562
+35.36
+0.4411
+34.68
+0.3857
+49.77
+0.3678
+29.12
+0.6062
+35.33
+0.3686
+33.25
+0.4543
+36.25
+OMNI-DC [51]
+0.4725
+35.70
+0.4127
+37.57
+0.2571
+54.29
+0.3835
+24.75
+0.2943
+47.46
+0.3204
+42.51
+0.3568
+40.38
+Any2Full [50]
+0.4141
+42.71
+0.3753
+41.93
+0.2768
+60.11
+0.3455
+33.22
+0.4570
+40.37
+0.3261
+38.18
+0.3658
+42.75
+H-MoGe
+0.1870
+74.32
+0.0970
+87.69
+0.0583
+96.10
+0.1529
+81.46
+0.1594
+85.59
+0.1301
+84.32
+0.1308
+84.91
++0.43
+0
+−0.43
++0.50
+0
+−0.50
+Image
+Human cue residual
+ln(H / D₀)
+Output residual
+ln(Pred / D₀)
+GT residual
+ln(GT / D₀)
++1.52
+0
+−1.52
++1.09
+0
+−1.09
++0.42
+0
+−0.42
+Figure 5. Human-guided depth corrections extend to surrounding
+surfaces. Red and blue indicate decreased and increased depth
+relative to the initial prediction.
+Table 1 evaluates human-scale plausibility and ordinal
+depth on OASIS. For each baseline, anomaly rates before
+and after GS appear to the left and right of the slash, re-
+spectively. MoGe-3 achieves the lowest WKDR among the
+compared methods, while 41.54% of people exceed the 3σ
+scale threshold. Accurate depth ordering therefore does not
+necessarily imply plausible human scales. GS reduces the
+anomaly rate to 15.95% without changing WKDR, since a
+global multiplier preserves depth ordering and ratios. H-
+MoGe further reduces the anomaly rate to 2.27%, at the cost
+of increasing WKDR from 20.17% to 22.39%. Unlike GS,
+spatially varying corrections can change depth ordering, so
+closer agreement with human-scale references need not im-
+prove ordinal accuracy.
+4.3. Metric Scene Depth Estimation
+Comparison with monocular geometry models.
+Table 2
+compares monocular geometry models, five GS baselines
+and human-prompted depth completion across six sources.
+H-MoGe achieves the best six-source mean on both metrics,
+reducing AbsRel from 0.1863 to 0.1308 relative to MoGe-3
+(29.8%) and increasing δ1 from 76.13% to 84.91%. Both
+metrics improve on all six sources. Compared with MoGe-
+3+GS, mean AbsRel decreases by 19.4%, with improve-
+ments in both metrics on five sources. Scene AbsRel falls
+from 0.1855 to 0.1307, versus 0.1637 with GS (Table 3),
+showing gains outside human regions.
+Scene corrections from human cues.
+Figure 5 compares
+human cue residuals log(H/D0) with the predicted correc-
+tion log(P/D0). In the upper examples, corrections ex-
+tend beyond human regions to the walkway, ground and
+background structures, broadly matching the ground-truth
+residual patterns. The lower examples show that people and
+background can receive corrections in different directions.
+6
+
+
+286 m
+62 m
+70 m
+5 m
+12 m
+0 m
+100 m
+4 m
+MoGe-2
+MoGe-3
+Human-scale cues
+Image
+w.o. human depth values
+w.o. HCAC loss
+H-MoGe
+Figure 6. Human-scale cues guide depth refinement across near and distant people. Compared with MoGe-2, MoGe-3 and the ablated
+variants, H-MoGe recovers clearer depth separation while maintaining coherent geometry around people.
+The updates extend human cues to surrounding scene ge-
+ometry.
+Comparison with depth completion models.
+We eval-
+uate PriorDA, OMNI-DC and Any2Full [38, 50, 51] us-
+ing the same visible human depth cues. Their mean Ab-
+sRel values are 0.4543, 0.3568 and 0.3658, respectively.
+Depth completion commonly uses sparse measurements
+distributed across foreground and background. Human cues
+instead densely cover individual bodies but leave much of
+the scene unobserved. For example, PriorDA obtains Hu-
+man AbsRel of 0.0581 on BEDLAM but Scene AbsRel
+of 0.5934. This contrast shows that fitting human regions
+alone does not ensure accurate scene depth. Regional com-
+pletion results are provided in the supplementary material.
+4.4. Ablations
+Table 3 reports architecture and supervision ablations, with
+MoGe-3 and MoGe-3+GS as baselines.
+Architecture.
+All variants use the same supervision. In
+w.o. human inputs, we remove all person-specific inputs.
+We replace person tokens with image features pooled over
+a fixed 4 × 4 grid and retain the scene-depth conditions
+from D0. Mean AbsRel rises from 0.1308 to 0.1462. In
+w.o. human depth values, we remove only the numerical ra-
+tios between human depth and D0. This gives 0.1421 mean
+AbsRel and a 19.84% anomaly rate, versus 2.27% for H-
+MoGe. Restoring the depth values lowers Scene AbsRel
+from 0.1412 to 0.1307, so their benefit extends beyond hu-
+man regions. Removing HSI raises mean AbsRel to 0.1468
+and WKDR to 24.71%, showing that HSI improves both
+metric accuracy and depth ordering.
+Table 3. Architecture and supervision ablations. Depth metrics
+average all six sources.
+Variant
+Six-source mean
+OASIS (%)
+Scene AR↓
+AR↓
+δ1(%)↑
+WKDR↓
+> 3σ ↓
+Baseline
+MoGe-3
+0.1855
+0.1863
+76.13
+20.17
+41.54
+MoGe-3+GS
+0.1637
+0.1622
+78.40
+20.17
+15.95
+Architecture
+w.o. HSI
+0.1467
+0.1468
+81.50
+24.71
+1.58
+w.o. human inputs
+0.1449
+0.1462
+82.10
+22.00
+19.97
+w.o. human depth values
+0.1412
+0.1421
+84.37
+22.36
+19.84
+Supervision
+w.o. both losses
+0.1283
+0.1289
+84.99
+23.36
+12.21
+w.o. human scale loss
+0.1349
+0.1353
+85.04
+21.40
+33.23
+w.o. HCAC loss
+0.1277
+0.1280
+85.14
+23.72
+0.08
+H-MoGe
+0.1307
+0.1308
+84.91
+22.39
+2.27
+Supervision.
+We remove the human scale loss and HCAC
+loss individually and jointly. Without both losses, mean Ab-
+sRel is slightly lower (0.1289 versus 0.1308), but WKDR
+rises from 22.39% to 23.36% and human-scale anomalies
+increase from 2.27% to 12.21%. The full objective there-
+fore balances metric depth accuracy with ordinal quality
+and human-scale plausibility. Removing the human scale
+loss alone increases the anomaly rate to 33.23%, highlight-
+ing its role in anchoring human depth. Removing HCAC
+instead yields lower AbsRel and fewer scale anomalies, but
+raises WKDR from 22.39% to 23.72%. In the top row of
+Fig. 6, the two rightmost panels show distant spectators
+7
+
+
+as isolated depth patches without HCAC, whereas the full
+model keeps them coherent with the surrounding stands.
+Qualitative comparison.
+Figure 6 complements the ab-
+lations with comparisons against MoGe-2 and MoGe-3. In
+the stadium and sports-field examples, H-MoGe separates
+foreground people from distant spectators and the surround-
+ing scene. Without human depth values, some distant peo-
+ple remain close to the foreground. The close foreground
+example also shows the person and the held bird being re-
+fined together.
+4.5. Downstream Human Placement
+Beyond scene depth estimation, we evaluate downstream
+placement of independently reconstructed people.
+On
+RH [31], we report the percentage of correct depth rela-
+tions (PCDR) and depth-order accuracy (DOA) for non-tied
+pairs, using a 0.2 m tolerance. On MuPoTS [25], world-
+coordinate mean per-joint position error (W-MPJPE) and
+root mean absolute error (root-MAE) measure joint and
+camera-axis root-depth errors, both in millimeters.
+Table 4 compares direct human mesh recovery, depth-
+guided optimization and alignment.
+Optimization and
+alignment use the same initial SAM3DB+ANNY meshes.
+Human3R uses single-image input. We use the same mesh
+scaling as in Fig. 1(a), now for placement. For person i,
+depth D gives a factor on visible support Ωi:
+γi = exp
+
+medianu∈Ωi log D(u)
+Hi(u)
+
+,
+X′
+i = γiXi.
+(9)
+Here Xi is camera-coordinate human geometry. Scaling
+changes both height and depth while preserving articulation
+and image projection. Camera adaptation and optimization
+details are provided in the supplementary material.
+On RH, aligning to H-MoGe gives comparable PCDR
+to MoGe-3+GS (74.58% versus 74.68%) and achieves the
+highest DOA of 98.25%. It also reduces scale anomalies
+from 3.49% to 0.54%. On MuPoTS, W-MPJPE and root-
+MAE decrease from 171.33 and 142.95 mm for the initial
+meshes to 163.48 and 133.29 mm, the lowest among the
+compared methods. Root-MAE also improves over ANNY-
+fit (152.76 mm) and DTO (146.41 mm). Figure 7 illustrates
+these improvements.
+Supervision also affects placement.
+Removing both
+losses raises root-MAE to 187.82 mm; removing human
+scale supervision alone gives 327.63 mm. Without HCAC,
+RH PCDR falls to 67.08% despite fewer scale anomalies,
+showing that plausible body size does not ensure correct rel-
+ative placement. Together, these results support evaluating
+human scale and relative layout jointly when aligning in-
+dependently reconstructed people to scene depth, since the
+two criteria capture different aspects of placement.
+Table 4. Human placement on RH and MuPoTS: direct recovery,
+depth-guided optimization and alignment to scene depth.
+Method
+RH (%)
+MuPoTS (mm)
+PCDR↑DOA↑> 3σ ↓W-MPJPE↓root-MAE↓
+Direct human mesh recovery
+BEV [31]
+68.27
+95.63
+-
+279.11
+237.58
+MA-HMR [35]
+72.90
+97.52
+-
+273.44
+186.01
+Human3R [9]
+-
+-
+-
+404.34
+364.87
+Our init. (SAM3DB+ANNY)
+66.97
+94.86
+-
+171.33
+142.95
+Depth-guided optimization (MoGe-3)
+ANNY-fit [4]
+73.51
+98.15
+0.89
+182.18
+152.76
+DTO [35]
+71.93
+97.23
+0.00
+175.75
+146.41
+DTO scale-only
+74.44
+98.07
+4.64
+192.14
+163.26
+Alignment to scene geometry
+Align(MoGe-2) [37]
+73.54
+97.91
+34.47
+632.93
+597.87
+Align(MetricAnything) [24]
+73.53
+97.91
+44.00
+659.09
+618.08
+Align(MoGe-3) [18]
+74.63
+98.20
+34.14
+640.25
+606.91
+Align(MoGe-3 + GS)
+74.68
+98.02
+3.49
+179.09
+148.08
+Align(H-MoGe)
+74.58
+98.25
+0.54
+163.48
+133.29
+Ablation (H-MoGe)
+w.o. both losses
+74.16
+97.99
+5.00
+217.22
+187.82
+w.o. human scale loss
+74.19
+97.99
+17.42
+354.03
+327.63
+w.o. HCAC loss
+67.08
+94.83
+0.00
+174.34
+146.19
+Image
+ANNY-fit
+Init Mesh
+Align (H-MoGe)
+MoGe-3
+H-MoGe
+Human-scale cues
+2.25m tall
+0.99m tall
+1.77m tall
+0.79m tall
+Align
+Mesh
+Figure 7.
+Aligning people to H-MoGe improves their relative
+placement compared with the initial meshes and ANNY-fit. The
+bottom example shows depth refinement and the resulting human
+scales and alignment.
+5. Conclusion
+H-MoGe connects human priors and scene reconstruction
+through learned metric depth refinement. Human-scale cues
+guide dense scene corrections, while the HCAC loss en-
+courages consistency with surrounding geometry. Experi-
+ments demonstrate improved metric depth and human-scale
+plausibility across diverse imagery. Simple alignment to the
+refined depth also improves human placement.
+8
+
+
+Acknowledgement
+This work was supported by the Beijing Natural Science
+Foundation (Grant No. L252171).
+LLM Usage Statement
+The authors used LLMs and AI tools, including OpenAI
+Codex, to support manuscript preparation, literature orga-
+nization, code implementation, experimental analysis, and
+figure preparation. The research ideas, hypotheses, scien-
+tific claims, and conclusions originate from the authors.
+The authors retain full responsibility for the implemen-
+tation, experimental results, and all content of the paper.
+References
+[1] Shariq Farooq Bhat, Reiner Birkl, Diana Wofk, Peter Wonka,
+and Matthias Müller. ZoeDepth: Zero-shot Transfer by Com-
+bining Relative and Metric Depth, 2023. 5
+[2] Michael J. Black, Priyanka Patel, Joachim Tesch, and Jin-
+long Yang. BEDLAM: A Synthetic Dataset of Bodies Ex-
+hibiting Detailed Lifelike Animated Motion. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 8726–8737, 2023. 5, 13
+[3] Aleksei Bochkovskii, Amaël Delaunoy, Hugo Germain,
+Marcel Santos, Yichao Zhou, Stephan R. Richter, and
+Vladlen Koltun. Depth Pro: Sharp Monocular Metric Depth
+in Less Than a Second, 2024. Published at ICLR 2025; cited
+arXiv version. 1, 2, 5, 6
+[4] Laura Bravo-Sánchez, Matthieu Armando, Romain Brégier,
+Grégory Rogez, Serena Yeung-Levy, and Fabien Baradel.
+Anny-Fit: All-Age Human Mesh Recovery, 2026. 2, 3, 8,
+14
+[5] Romain Brégier, Guénolé Fiche, Laura Bravo-Sánchez,
+Thomas Lucas, Matthieu Armando, Philippe Weinzaepfel,
+Grégory Rogez, and Fabien Baradel. Human Mesh Model-
+ing for Anny Body. In Computer Vision – ECCV 2026, pages
+170–188, Cham, 2026. Springer Nature Switzerland. 2, 3, 14
+[6] Jerrin Bright and John Zelek.
+WildHSR: Metric Feed-
+Forward 4D People-Scene Reconstruction from a 3D Foun-
+dation Model, 2026. 3
+[7] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris, Chaitanya Ryali,
+Kalyan Vasudev Alwala, Haitham Khedr, Andrew Huang,
+Jie Lei, Tengyu Ma, Baishan Guo, Arpit Kalla, Markus
+Marks, Joseph Greer, Meng Wang, Peize Sun, Roman Rä-
+dle, Triantafyllos Afouras, Effrosyni Mavroudi, Katherine
+Xu, Tsung-Han Wu, Yu Zhou, Liliane Momeni, Rishi Hazra,
+Shuangrui Ding, Sagar Vaze, Francois Porcher, Feng Li,
+Siyuan Li, Aishwarya Kamath, Ho Kei Cheng, Piotr Dol-
+lár, Nikhila Ravi, Kate Saenko, Pengchuan Zhang, and
+Christoph Feichtenhofer. SAM 3: Segment Anything with
+Concepts, 2025. 3, 14
+[8] Weifeng Chen, Shengyi Qian, David Fan, Noriyuki Ko-
+jima, Max Hamilton, and Jia Deng. OASIS: A Large-Scale
+Dataset for Single Image 3D in the Wild. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2020. 5, 13
+[9] Yue Chen, Xingyu Chen, Yuxuan Xue, Anpei Chen, Yuliang
+Xiu, and Gerard Pons-Moll.
+Human3R: Everyone Every-
+where All at Once, 2025. 2, 3, 8
+[10] Yudi Dai, Yitai Lin, Xiping Lin, Chenglu Wen, Lan Xu,
+Hongwei Yi, Siqi Shen, Yuexin Ma, and Cheng Wang.
+SLOPER4D: A Scene-Aware Dataset for Global 4D Human
+Pose Estimation in Urban Environments. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 682–692, 2023. 5, 13
+[11] Aaron Ferguson, Ahmed A. A. Osman, Berta Bescos,
+Carsten Stoll, Chris Twigg, Christoph Lassner, David Otte,
+Eric Vignola, Fabian Prada, Federica Bogo, Igor Santeste-
+ban, Javier Romero, Jenna Zarate, Jeongseok Lee, Jinhyung
+Park, Jinlong Yang, John Doublestein, Kishore Venkateshan,
+Kris Kitani, Ladislav Kavan, Marco Dal Farra, Matthew
+Hu, Matthew Cioffi, Michael Fabris, Michael Ranieri, Mo-
+hammad Modarres, Petr Kadlecek, Rawal Khirodkar, Rinat
+Abdrashitov, Romain Prévost, Roman Rajbhandari, Ronald
+Mallet, Russel Pearsall, Sandy Kao, Sanjeev Kumar, Scott
+Parrish, Shoou-I Yu, Shunsuke Saito, Takaaki Shiratori, Te-
+Li Wang, Tony Tung, Yichen Xu, Yuan Dong, Yuhua Chen,
+Yuanlu Xu, Yuting Ye, and Zhongshi Jiang. MHR: Momen-
+tum Human Rig, 2025. 2
+[12] Jose L. Gómez, Manuel Silva, Antonio Seoane, Agnés Bor-
+ràs, Mario Noriega, German Ros, Jose A. Iglesias-Guitian,
+and Antonio M. López. All for one, and one for all: Urban-
+Syn Dataset, the third Musketeer of synthetic driving scenes.
+Neurocomputing, 637:130038, 2025. 5, 13
+[13] Mohamed Hassan, Vasileios Choutas, Dimitrios Tzionas,
+and Michael J. Black.
+Resolving 3D Human Pose Am-
+biguities With 3D Scene Constraints.
+In Proceedings of
+the IEEE/CVF International Conference on Computer Vision
+(ICCV), 2019. 2, 3
+[14] Mu Hu, Wei Yin, Chi Zhang, Zhipeng Cai, Xiaoxiao Long,
+Kaixuan Wang, Hao Chen, Gang Yu, Chunhua Shen, and
+Shaojie Shen. Metric3Dv2: A Versatile Monocular Geomet-
+ric Foundation Model for Zero-shot Metric Depth and Sur-
+face Normal Estimation, 2024. 1, 2, 5, 6, 19
+[15] Linyi Jin, Richard Tucker, Zhengqi Li, David Fouhey, Noah
+Snavely, and Aleksander Holynski. Stereo4D: Learning How
+Things Move in 3D from Internet Stereo Videos. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 10497–10509, 2025. 12
+[16] Nikhil Keetha, Norman Müller, Johannes Schönberger,
+Lorenzo Porzi,
+Yuchen Zhang,
+Tobias Fischer,
+Arno
+Knapitsch, Duncan Zauss, Ethan Weber, Nelson Antunes,
+Jonathon Luiten, Manuel Lopez-Antequera, Samuel Rota
+Bulò, Christian Richardt, Deva Ramanan, Sebastian Scherer,
+and Peter Kontschieder.
+MapAnything: Universal Feed-
+Forward Metric 3D Reconstruction, 2025. 5, 6
+[17] Rawal Khirodkar, Aayush Bansal, Lingni Ma, Richard New-
+combe, Minh Vo, and Kris Kitani. Ego-Humans: An Ego-
+Centric 3D Multi-Human Benchmark.
+In Proceedings of
+the IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 19807–19819, 2023. 5, 13
+9
+
+
+[18] Lingyu Kong, Ruicheng Li, Ruicheng Wang, Sicheng Xu,
+Chengtang Yao, Jianfeng Xiang, and Jiaolong Yang. MoGe-
+3: Fine-Detail Monocular Geometry Estimation with Self-
+Guided Sparse Volumetric Refinement, 2026. 1, 2, 3, 5, 6, 8,
+17, 19
+[19] Mengfei Li, Peng Li, Zheng Zhang, Jiahao Lu, Chengfeng
+Zhao, Wei Xue, Qifeng Liu, Sida Peng, Wenxiao Zhang,
+Wenhan Luo, Yuan Liu, and Yike Guo. UniSH: Unifying
+Scene and Human Reconstruction in a Feed-Forward Pass,
+2026. 2, 3
+[20] Haotong Lin, Sida Peng, Jingxiao Chen, Songyou Peng, Ji-
+aming Sun, Minghuan Liu, Hujun Bao, Jiashi Feng, Xiaowei
+Zhou, and Bingyi Kang. Prompting Depth Anything for 4K
+Resolution Accurate Metric Depth Estimation, 2024. 2
+[21] Haotong Lin, Sili Chen, Junhao Liew, Donny Y. Chen,
+Zhenyu Li, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth
+Anything 3: Recovering the Visual Space from Any Views,
+2025. 1, 2, 5, 6, 19
+[22] Zhizheng Liu, Joe Lin, Wayne Wu, and Bolei Zhou. Joint
+Optimization for 4D Human-Scene Reconstruction in the
+Wild, 2025. 3
+[23] Matthew Loper, Naureen Mahmood, Javier Romero, Ger-
+ard Pons-Moll, and Michael J. Black.
+SMPL: A Skinned
+Multi-Person Linear Model. ACM Trans. Graphics (Proc.
+SIGGRAPH Asia), 34(6):248:1–248:16, 2015. 2
+[24] Baorui Ma, Jiahui Yang, Donglin Di, Xuancheng Zhang,
+Jianxun Cui, Hao Li, Yan Xie, and Wei Chen.
+Metri-
+cAnything: Scaling Metric Depth Pretraining with Noisy
+Heterogeneous Sources, 2026.
+Accepted to ECCV 2026;
+cited arXiv version. 2, 5, 6, 8, 19
+[25] Dushyant
+Mehta,
+Oleksandr
+Sotnychenko,
+Franziska
+Mueller, Weipeng Xu, Srinath Sridhar, Gerard Pons-Moll,
+and Christian Theobalt. Single-shot multi-person 3d pose
+estimation from monocular rgb. In International Conference
+on 3D Vision (3DV). IEEE, 2018. 8
+[26] Priyanka Patel and Michael J. Black. CameraHMR: Aligning
+People with Perspective. In International Conference on 3D
+Vision (3DV), 2025. 2
+[27] Luigi Piccinelli, Christos Sakaridis, Yung-Hsu Yang, Mat-
+tia Segu, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniDepthV2: Universal Monocular Metric Depth Estima-
+tion Made Simpler, 2025. 1, 2, 5, 6, 19
+[28] Qwen Team. Qwen3.5-9B Model Card. Official model card,
+2026. Accessed 2026-10-23; model-card citation, not a peer-
+reviewed paper. 3, 14
+[29] Boao Shi, Qiao Feng, Yiming Huang, and Lingjie Liu. Scene
+and Human in One World: Reconstruction in a Feedforward
+Pass, 2026. 2, 3
+[30] Chentao Song, He Zhang, Haolei Yuan, Haozhe Lin, Jianhua
+Tao, Hongwen Zhang, and Tao Yu. MetricHMSR: Metric
+Human Mesh and Scene Recovery from Monocular Images.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2026. 2, 23
+[31] Yu Sun, Wu Liu, Qian Bao, Yili Fu, Tao Mei, and Michael J.
+Black. Putting people in their place: Monocular regression of
+3D people in depth. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 2022. 8
+[32] Joachim Tesch, Giorgio Becherini, Prerana Achar, Anasta-
+sios Yiannakidis, Muhammed Kocabas, Priyanka Patel, and
+Michael J. Black. BEDLAM2.0: Synthetic humans and cam-
+eras in motion. In The Thirty-ninth Annual Conference on
+Neural Information Processing Systems Datasets and Bench-
+marks Track, 2025. 5, 13
+[33] Joseph Tung, Gene Chou, Ruojin Cai, Guandao Yang, Kai
+Zhang, Gordon Wetzstein, Bharath Hariharan, and Noah
+Snavely. MegaScenes: Scene-Level View Synthesis at Scale.
+In ECCV, 2024. 5, 13
+[34] Khiem Vuong, Anurag Ghosh, Deva Ramanan, Srinivasa
+Narasimhan, and Shubham Tulsiani.
+AerialMegaDepth:
+Learning Aerial-Ground Reconstruction and View Synthe-
+sis. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 21674–
+21684, 2025. 5, 13
+[35] Kaiwen Wang, Kaili Zheng, Yiming Shi, Chenyi Guo, and Ji
+Wu. Towards Metric-Aware Multi-Person Mesh Recovery by
+Jointly Optimizing Human Crowd in Camera Space, 2025. 2,
+3, 5, 8, 19
+[36] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang,
+Yu Deng, Xin Tong, and Jiaolong Yang. MoGe: Unlock-
+ing Accurate Monocular Geometry Estimation for Open-
+Domain Images with Optimal Training Supervision. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 5261–5271, 2025.
+2, 5, 17
+[37] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. MoGe-2: Accurate Monocular Geometry with Metric
+Scale and Sharp Details. In Advances in Neural Information
+Processing Systems, pages 35928–35959. Curran Associates,
+Inc., 2025. 2, 5, 6, 8, 12, 17, 19
+[38] Zehan Wang, Siyu Chen, Lihe Yang, Jialei Wang, Ziang
+Zhang, Hengshuang Zhao, and Zhou Zhao. Depth Anything
+with Any Prior, 2025. 2, 6, 7, 24
+[39] Zihan Wang, Jiashun Wang, Jeff Tan, Yiwen Zhao, Jessica
+Hodgins, Shubham Tulsiani, and Deva Ramanan. CRISP:
+Contact-Guided Real2Sim from Monocular Video with Pla-
+nar Scene Primitives, 2025. Published at ICLR 2026; cited
+arXiv version. 3
+[40] Magnus Wrenninge and Jonas Unger. Synscapes: A Photo-
+realistic Synthetic Dataset for Street Scene Parsing, 2018. 5,
+13
+[41] Yuanbo Xiangli, Hanyu Chen, Xueqing Tsang, and Noah
+Snavely. Honey, I Shrunk the Arc de Triomphe!
+In Pro-
+ceedings of the European Conference on Computer Vision
+(ECCV), 2026. 2, 5, 6, 12, 13
+[42] Weitao Xiong, Zhiyuan Yuan, Jiahao Lu, Chengfeng Zhao,
+Peng Li, and Yuan Liu. HuPrior3R: Incorporating Human
+Priors for Better 3D Dynamic Reconstruction from Monoc-
+ular Videos, 2025. 3
+[43] Yufei Xu, Jing Zhang, Qiming Zhang, and Dacheng Tao.
+ViTPose: Simple Vision Transformer Baselines for Human
+Pose Estimation, 2022. 3, 14
+[44] Fengyuan Yang, Kerui Gu, Ha Linh Nguyen, Tze Ho El-
+den Tse, and Angela Yao. Humans as Checkerboards: Cali-
+brating Camera Motion Scale for World-Coordinate Human
+10
+
+
+Mesh Recovery. In Proceedings of the IEEE/CVF Interna-
+tional Conference on Computer Vision (ICCV), pages 6069–
+6079, 2025. 2, 5
+[45] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth Any-
+thing V2.
+In Advances in Neural Information Processing
+Systems, pages 21875–21911. Curran Associates, Inc., 2024.
+5
+[46] Xitong Yang, Devansh Kukreja, Don Pinkus, Anushka Sagar,
+Taosha Fan, Jinhyung Park, Soyong Shin, Jinkun Cao, Jiawei
+Liu, Nicolas Ugrinovic, Matt Feiszli, Jitendra Malik, Piotr
+Dollar, and Kris Kitani. SAM 3D Body: Robust Full-Body
+Human Mesh Recovery, 2026. 2, 3, 14
+[47] Hongwei Yi, Chun-Hao P. Huang, Dimitrios Tzionas,
+Muhammed Kocabas, Mohamed Hassan, Siyu Tang, Justus
+Thies, and Michael J. Black. Human-Aware Object Place-
+ment for Visual Environment Reconstruction. In Computer
+Vision and Pattern Recognition (CVPR), pages 3959–3970,
+2022. 3
+[48] Siwei Zhang, Qianli Ma, Yan Zhang, Zhiyin Qian, Taein
+Kwon, Marc Pollefeys, Federica Bogo, and Siyu Tang. Ego-
+body: Human body shape and motion of interacting people
+from head-mounted devices.
+In European Conference on
+Computer Vision, pages 180–200. Springer, 2022. 5, 13
+[49] Yizhou Zhao, Hengwei Bian, Kaihua Chen, Pengliang Ji,
+Liao Qu, Shao-yu Lin, Weichen Yu, Haoran Li, Hao Chen,
+Jun Shen, Bhiksha Raj, and Min Xu. Metric from Human:
+Zero-shot Monocular Metric Depth Estimation via Test-time
+Adaptation.
+In Advances in Neural Information Process-
+ing Systems, pages 104724–104753. Curran Associates, Inc.,
+2024. 2, 5
+[50] Zhiyuan Zhou, Ruofeng Liu, Taichi Liu, Weijian Zuo, Shan-
+shan Wang, Zhiqing Hong, and Desheng Zhang.
+Any to
+Full: Prompting Depth Anything for Depth Completion in
+One Stage, 2026. 2, 6, 7, 24
+[51] Yiming Zuo, Willow Yang, Zeyu Ma, and Jia Deng. OMNI-
+DC: Highly Robust Depth Completion with Multiresolution
+Depth Integration. In Proceedings of the IEEE/CVF Interna-
+tional Conference on Computer Vision (ICCV), pages 9287–
+9297, 2025. 2, 6, 7, 24
+11
+
+
+H-MoGe: Leveraging Human-Scale Cues for Metric Monocular Geometry
+Supplementary Material
+Kaiwen Wang, Kaili Zheng, Wei Hu, Yiming Shi, Chenyi Guo, Ji Wu
+Sections A–D describe the data, human cues, implementa-
+tion and evaluation protocol. Sections E–F examine how
+human inputs, supervision, interaction and training data af-
+fect scene reconstruction, followed by comparisons with al-
+ternative refinement methods. Qualitative comparisons ac-
+company the corresponding experiments. Section G pro-
+vides downstream placement details, and Section H dis-
+cusses limitations.
+A. Data and Experimental Protocol
+For training and primary scene-depth evaluation, we use
+multi-person images with provided camera intrinsics and
+recoverable human cues. The RH placement experiment in-
+stead uses model-estimated focal lengths (Sec. G). Table S1
+summarizes the ten-source training mixture.
+A.1. Source Selection
+UrbanSyn and Synscapes are training-only sources be-
+cause they are part of MoGe-2’s training mixture [37].
+We also exclude AerialMegaDepth from testing because
+of its shared MegaDepth provenance.
+AerialMegaDepth
+and MegaScenes are consumed through the metric recon-
+struction supplied by MetricScenes [41].
+Its Stereo4D
+branch [15] is excluded from the main mixture following
+human-region scale-consistency checks.
+OASIS pseudo-
+supervision is constructed from its official 110K training
+split. The 1,551 evaluation images are screened from the
+separate official 10K validation split. Training uses recov-
+ered human geometry without OASIS depth or ordinal eval-
+uation labels.
+A.2. Camera Augmentation and Human Pseudo-
+Supervision
+Focal length affects the conversion from projected body
+size to metric human depth.
+To broaden camera cover-
+age, we use principal-point-centered zoom-in crops that
+retain at least two people.
+Intrinsics and spatial annota-
+tions are transformed consistently with cropping and resiz-
+ing, preserving the scene’s metric geometry. This differs
+from unconstrained random cropping, which may remove
+the multi-person evidence. OASIS supplies complementary
+natural-image supervision through recovered human geom-
+etry, without using its depth or ordinal evaluation labels.
+Section E.5 evaluates adding OASIS and then zoom-in to
+the training configuration.
+Figure S1 compares 2,000 paired non-OASIS training
+views before and after zoom-in with the 1,551 OASIS eval-
+uation images. We report 35-mm-equivalent focal length,
+36 mm · fx/W, using the 36 mm width of a full-frame sen-
+sor; fx and the unpadded image width W are measured in
+pixels. Both training panels use the same samples and nor-
+malization. Zoom-in broadens coverage toward longer fo-
+cal lengths; reconstruction gains are evaluated separately in
+Sec. E.5.
+0
+10
+20
+30
+Images per bin (%)
+(a) Without zoom-in augmentation
+10
+20
+50
+100
+200
+500
+1000
+35-mm-equivalent focal length (mm)
+0
+10
+20
+30
+Images per bin (%)
+(b) With zoom-in augmentation
+BEDLAM
+BEDLAM2
+EgoBody
+EgoHumans
+SLOPER4D
+UrbanSyn
+Synscapes
+AerialMegaDepth
+MegaScenes
+OASIS evaluation
+Figure S1. Focal-length distributions without (top) and with (bot-
+tom) zoom-in augmentation. Colors denote training sources; the
+dashed line shows OASIS evaluation.
+12
+
+
+Table S1. The ten training sources and their provenance. AerialMegaDepth and MegaScenes denote the corresponding MetricScenes
+branches.
+Training source
+Original publication
+Source type / reporting distinction
+BEDLAM
+Black et al., CVPR 2023 [2]
+Synthetic animated humans and scenes
+BEDLAM2.0
+Tesch et al., NeurIPS 2025 [32]
+Synthetic humans and moving cameras
+EgoBody
+Zhang et al., ECCV 2022 [48]
+Captured interactions; source-specific valid supervision
+EgoHumans
+Khirodkar et al., ICCV 2023 [17]
+Multiview human capture
+SLOPER4D
+Dai et al., CVPR 2023 [10]
+Urban human motion and scene capture
+UrbanSyn
+Gómez et al., Neurocomputing 2025 [12]
+Synthetic scenes; training only
+Synscapes
+Wrenninge and Unger, 2018 [40]
+Synthetic scenes; training only
+AerialMegaDepth branch
+Vuong et al. [34]; MetricScenes [41]
+MetricScenes reconstruction; training only
+MegaScenes branch
+Tung et al. [33]; MetricScenes [41]
+MetricScenes reconstruction; held-out groups for testing
+OASIS
+Chen et al., CVPR 2020 [8]
+In-the-wild images; no OASIS evaluation labels in training
+A.3. Evaluation Sets and Splits
+The six-source test set contains 5,307 images: 1,000 each
+from BEDLAM, BEDLAM2.0, EgoBody, EgoHumans and
+SLOPER4D, and 307 from MegaScenes. The separate OA-
+SIS evaluation contains 1,551 images and 7,787 people.
+Split granularity.
+For SLOPER4D, we hold out the gar-
+den and running scenes and uniformly sample 500 images
+from each. For MegaScenes, we hold out ten scenes and
+evaluate all 307 images in them. For BEDLAM and BED-
+LAM2.0, 500 test images use new trajectories in training
+environments and 500 use held-out environments; all test
+trajectories are disjoint from training. EgoBody and Ego-
+Humans are split by recording and sequence–camera pair,
+respectively.
+Regional evaluation.
+Full-image and Scene averages
+cover all six sources. Human-region averages cover BED-
+LAM, BEDLAM2.0, EgoBody and SLOPER4D. We ex-
+clude EgoHumans and MegaScenes from Human evalua-
+tion because their human-region depth targets are unreli-
+able, while retaining their Full and Scene evaluations. For
+each region, we average over images with valid ground truth
+within each source, then equally across sources.
+Figure S2 summarizes the number of people with valid hu-
+man depth after cue filtering. Training statistics use 790
+distinct non-OASIS images and 160 OASIS images from
+an early training-log sample; evaluation statistics cover the
+full six-source test set and OASIS cohort. Percentages are
+normalized within each group.
+A.4. Training Configuration
+AdamW uses a peak learning rate of 10−4 and weight de-
+cay 0.01, with a 200-update linear warm-up followed by co-
+sine learning-rate decay. Gradients are clipped to a global
+norm of 1 after batch reduction. Invalid candidates are not
+0
+10
+20
+30
+40
+Images (%)
+Multi-source train (sample)
+Multi-source test
+2
+3
+4
+5
+6-9
+10+
+People with valid human depth per image
+0
+10
+20
+30
+40
+Images (%)
+OASIS train (sample)
+OASIS evaluation
+Figure S2. People per image in training samples and evaluation
+sets, counting retained human depth cues.
+replaced within a batch; losses are averaged over accepted
+images.
+Non-OASIS sampling weights are 3 for BEDLAM,
+BEDLAM2.0, EgoBody and Synscapes; 2 for UrbanSyn,
+AerialMegaDepth and MegaScenes; and 1 for EgoHumans
+and SLOPER4D.
+MoGe-3 uses 3,600 tokens and three refinement steps.
+Non-OASIS images use camera-consistent zoom-in with
+probability 0.95; OASIS uses full images. Evaluation uses
+native scoring coordinates.
+13
+
+
+Figure S3. Training images, recovered human cues H and ground-truth depth from nine sources. White denotes unsupported depth; sparse
+observations are enlarged for visibility.
+A.5. Training Examples
+Figure S3 illustrates the variety of scenes and depth super-
+vision in our training data, from dense synthetic depth to
+sparse real-world observations. Recovered human cues pro-
+vide metric references within these scenes. OASIS supplies
+human pseudo-supervision and is omitted from this com-
+parison of scene-depth targets.
+B. Human Depth Cue Construction
+Figure S4 summarizes the construction of H. We recover
+human meshes with SAM 3D Body [46] and check their im-
+age alignment with ViTPose [43]. SAM 3 [7] and Qwen3.5-
+9B [28] identify non-physical instances and child candi-
+dates. After removing non-physical instances and fitting
+age-conditioned ANNY bodies to children [4, 5], we raster-
+ize the retained meshes with camera intrinsics K to obtain
+visible metric human depth.
+Projection consistency.
+We compare corresponding pro-
+jected mesh landmarks and ViTPose detections using the
+17 COCO keypoints, including the five facial landmarks.
+Points with detection confidence below 0.5 do not vote. The
+Euclidean image-space distance is normalized by the longer
+side of the person’s bounding box. A correspondence is
+close when this distance is at most 0.15. A person passes
+when at least five landmarks are visible, at least four are
+close, and the close fraction is at least 0.70.
+B.1. Non-Physical Human Screening
+A detected person may be a depiction, a reflection or a
+human-like object (Fig. S4(b)). We match person detec-
+tions to candidate masks from the fourteen SAM 3 queries
+in Table S2.
+14
+
+
+a Human Mesh Recovery
+b Human-Instance Verification
+c Age-Aware Body Fitting
+SAM 3
+Qwen3.5
+Non-physical Candidates
+Physical person?
+Artwork
+Mirror reflections
+Sculptures
+Screen depictions
+SAM 3
+Qwen3.5
+Child candidates
+Child identification 
+& age estimation
+5 y
+7 y
+Child
+ANNY
+Adult
+MHR
+Rasterization
+w. Camera intrinsics K
+Human-scale cues H (m)
+Input RGB
+SAM 3
+SAM3DB
+Auxiliary 2D projection check
+Figure S4. Construction of human depth cues H: (a) human mesh recovery and projection checking, (b) non-physical instance screening,
+and (c) age-aware body fitting followed by rasterization with camera intrinsics K.
+Table S2. SAM 3 queries for non-physical human candidates.
+Category
+Queries
+Flat images
+printed photograph;
+photo mural;
+painting; poster; person in a photo-
+graph
+Screens
+video wall; television screen
+Human-like objects
+human sculpture; toy figure; bas-
+relief human figure; human statue;
+mannequin
+Reflections
+mirror image of a person; mirror
+On the OASIS training split, we consider SAM detec-
+tions with confidence of at least 0.25. We remove a person
+detection directly if a SAM mask from one of the six flat-
+media categories has confidence above 0.5 and covers more
+than half of the person mask. We send other matches cov-
+ering more than 10% of the person mask to Qwen3.5. We
+remove instances it labels non-physical and retain those it
+labels physical or uncertain.
+On the separate OASIS validation split, we send every
+SAM candidate that overlaps a person mask to Qwen3.5 for
+verification. We also screen for non-physical instances by
+hand when assembling the fixed evaluation cohort.
+For each match sent to Qwen3.5, we show the marked
+full image, a padded crop and a view highlighting the tar-
+get mask. In both screening tasks, the prompt follows the
+images in a single user message with no additional system
+instruction.
+Classify only the red-boxed target for a 3D human
+dataset. Image 1 is the full photo, Image 2 is a padded
+crop, and Image 3 is a localization aid: the exact target
+keeps its original RGB, surrounding context is
+dimmed, magenta is the target boundary, and red is the
+target box. The colors are geometric evidence, not a
+label. Return JSON keys label, medium, confidence,
+reason. label must be physical_person,
+flat_media_person, reflection_person,
+statue_or_object_person, or uncertain. A person
+whose target mask belongs to a photograph, poster,
+billboard, mural, screen, monitor, projection, sign, or
+advertisement is flat_media_person. A living person
+merely standing beside or in front of media is
+physical_person. Use reflection_person for a reflected
+living person and statue_or_object_person for
+mannequin/statue/doll/standee. Use uncertain if
+localization is genuinely ambiguous. reason under 14
+words. /no_think
+Non-physical human identification audit.
+We audit
+non-physical screening on 8,007 instances from the OA-
+SIS evaluation images: the 7,787 physical people in the
+fixed depth-evaluation cohort and 220 manually labeled
+non-physical instances. SAM retrieves 206 non-physical in-
+stances, and the complete pipeline correctly identifies 205,
+with 94.91% precision and 93.18% recall (Table S3). This
+cohort-restricted audit excludes real people previously re-
+moved during cohort construction, so its precision does not
+measure the full upstream screening process.
+Table S3. Non-physical human identification on the restricted OA-
+SIS audit subset. Precision and recall are percentages; the Qwen
+row is conditional on SAM selection and uses no direct rejection.
+Stage
+People
+Precision
+Recall
+SAM candidates
+8,007
+29.34
+93.64
+Qwen within SAM candidates
+702
+94.91
+99.51
+Complete pipeline
+8,007
+94.91
+93.18
+15
+
+
+B.2. Child Identification and Age-Aware Fitting
+After removing non-physical instances, we query SAM 3
+with child. For each candidate, we first ask Qwen3.5 to
+estimate an age category and apparent age from the marked
+scene and two crops of the same person.
+Image 1 shows the full scene with the target person
+marked in red and tinted by the target mask cue.
+Image 2 is a tight crop of the same target person.
+Image 3 is the same crop with non-target pixels
+blacked out by the target mask cue. Use scene context
+only as supporting evidence, and classify only the
+marked target person. Return one compact JSON
+object only, with no markdown/code fence:
+{"label":"adult","age_years":30,"reason":"short"}.
+The label must be one of: baby, kid, teen, adult. Use
+baby for roughly 0-3 years old, kid for roughly 4-11,
+teen for roughly 12-17, adult for 18+. age_years must
+be your best integer estimate of apparent age; if
+ambiguous adult, use 30. If the person is too small,
+occluded, blurry, or ambiguous, choose adult age 30
+unless there are clear child cues. Keep reason under 4
+words. /no_think
+We then ask whether the same person is 14 or younger.
+For this second prompt, the first image shows only the target
+person.
+Image 1 contains only the exact target person’s pixels
+on black and defines the identity. Image 2 marks the
+same target in the full scene; Image 3 is its tight crop
+with non-target pixels dimmed. Decide whether only
+this target is age 14 or younger, and estimate its age.
+Use the target’s face, body proportions, and scene
+scale; a nearby child is not evidence. SAM3 made a
+high-recall proposal but also proposes adults and older
+teens, so it is not proof. Your entire reply must be
+exactly one JSON object and nothing else, beginning
+with { and ending with }:
+{"label":"age_15_or_older","age_years":30}. label
+must be either age_14_or_younger or
+age_15_or_older. /no_think
+Age-conditioned fitting.
+If either prompt identifies the
+person as a child, we initialize ANNY with an estimated age
+in [0, 14]. We use the age from the prompt that identified the
+child, or the mean of the two estimates rounded down if both
+did. If neither identifies a child, we keep the original body.
+To adjust body size without refitting the recovered pose, we
+optimize only root translation and age, keeping articulation
+and other shape parameters fixed. Adam runs for up to 20
+steps with learning rates 0.015 and 0.02, respectively. The
+objective preserves the projected initialization with 512 sur-
+face anchors (weight 0.15), with translation and age priors
+weighted 0.02 and 0.08.
+Child identification audit.
+We evaluate child identifica-
+tion on the same cohort used for depth evaluation, with 353
+reference children and 7,434 nonchildren. Human review-
+ers verified the reference labels. SAM candidate selection
+attains high recall, while semantic verification substantially
+improves precision (Table S4). The candidate-conditional
+Qwen result uses the 782 SAM candidates and excludes the
+child missed by candidate selection.
+Table S4. Child identification on OASIS. Precision and recall are
+percentages; the Qwen row is conditional on SAM selection.
+Stage
+People Precision Recall
+SAM candidates
+7,787
+45.01
+99.72
+Qwen within SAM candidates
+782
+98.52
+94.60
+Complete pipeline
+7,787
+98.52
+94.33
+C. Network and Supervision Details
+C.1. Network Implementation
+Conditioning depth corrections.
+We compute the initial
+scene depth D0 with MoGe-3 at the same focal length we
+use to render the human depth cues. H-MoGe predicts a
+residual relative to D0. We embed the initial geometry in
+the scene tokens and provide it alongside spatial human
+cues to the decoder.
+Reusing frozen features.
+The frozen MoGe-3 encoder
+fuses intermediate DINOv2 patch features into a 1024-
+channel spatial map F. Its existing neck supplies five maps
+with channels (1024, 256, 128, 64, 32) at nominal resolu-
+tions (h, w) through (16h, 16w). We use F for scene inter-
+action and the neck maps for progressively finer decoding.
+Scene tokens.
+Let m mark valid image content with pos-
+itive initial depth and let c be its median log-depth. The
+geometric fields are x, y, (log D0 −c)m, m and c · m. Cen-
+tered log-depth represents relative scene structure, while c
+retains the overall depth level removed by centering. Coor-
+dinates locate each observation and m identifies valid sup-
+port. Pointwise projections map F and the resized fields to
+512 channels; their sum is layer-normalized. The resulting
+scene tokens retain the encoder grid.
+Person tokens.
+We pool scene tokens within each per-
+son’s area-resized appearance mask and embed six at-
+tributes: median log(Hi/D0) on visible support, median
+initial log-depth relative to c, mask-centroid coordinates,
+log area fraction and cue availability. The depth ratio spec-
+ifies the person’s suggested correction; the remaining at-
+tributes encode its scene depth, image location, extent and
+16
+
+
+Table S5. Dense refinement conditions, grouped by role. Ratios
+express corrections relative to D0.
+Channel
+Condition
+1
+Pixelwise log(H/D0) on visible support
+2
+Visible human mesh-support mask
+3
+Person appearance mask
+4
+Relative initial log-depth (log D0 −c)m
+5
+Valid image-content mask m
+6–7
+Normalized image coordinates x, y
+8
+Image-median log-depth c · m
+9
+Person median log(Hi/D0) on its mask
+cue availability.
+A 6 →256 →512 MLP embeds the
+attributes.
+Four eight-head cross-attention blocks update
+scene tokens using the same person tokens and a learned
+null token.
+Dense conditions.
+The conditions in Table S5 preserve
+spatial cues lost during token pooling. Broadcasting c re-
+tains the initial scene depth level. Pixelwise ratios retain
+local variation; person medians extend scale cues across
+appearance masks beyond visible mesh support. Separate
+masks distinguish missing evidence from agreement with
+D0 (zero log-ratio).
+The five decoding stages add projected neck features
+and conditions to the coarse interaction output or the up-
+sampled preceding stage.
+The final head combines 32
+learned channels with the conditions to predict ∆, giving
+P = D0 exp(∆). To avoid diluting sparse human cues with
+zeros, their numerator and support are resized separately
+and divided on nonempty support (area downsampling, bi-
+linear upsampling); other fields use bilinear interpolation.
+C.2. Geometric Supervision
+Supervision sources.
+All sources provide recovered hu-
+man inputs. BEDLAM, BEDLAM2.0, UrbanSyn and Syn-
+scapes supply dense GT for geometric supervision. Other
+sources use metric observations where available and de-
+tached human-calibrated D0 for coherence. OASIS has no
+metric or ordinal training labels. Sparse observations su-
+pervise only their measured locations, without filling unob-
+served regions.
+Loss weights.
+We use LMoGe to denote the base geomet-
+ric supervision adapted from the MoGe family [18, 36, 37]
+for depth refinement. It combines metric-depth supervision,
+local-detail supervision and scene-wide geometric coher-
+ence: LMoGe = Lmetric + 0.1Lgrad + Lradial. Expanding
+the main paper’s objective gives
+L = Lmetric + 0.1Lgrad + Lradial
++ Lhuman + 5LHCAC.
+(S1)
+Unavailable terms contribute zero.
+Metric loss Lmetric.
+This component of LMoGe uses mea-
+sured depth to anchor the refinement in metric units. A ro-
+bust penalty limits the influence of large residuals. Let Tj
+be a valid metric GT observation at image coordinate uj,
+and let Suj sample a raster at that coordinate. With the de-
+tached reference W = sD0, we compare the sampled log
+correction with the GT-to-reference ratio:
+emetric
+j
+= Suj[log(P/W)] −log
+Tj
+Suj[W],
+(S2)
+ρ(e) = τ 2
+2β log
+ 1 + (e/τ)2
+,
+τ = 0.2, β = 0.1.
+(S3)
+The metric term averages ρ(emetric
+j
+) over valid observations
+and is zero when fewer than 32 remain. At raster-aligned
+observations, its residual reduces to log(P/T).
+Gradient matching loss Lgrad.
+We compute the horizon-
+tal and vertical Scharr derivatives of the log-depth error
+e = log P −log T at six pyramid levels. We average their
+absolute values over valid dense-GT stencils and skip empty
+levels.
+Radial-partition
+loss
+Lradial.
+Following
+the
+radial-
+partition local supervision in MoGe-3 [18], we constrain ge-
+ometry across the scene by grouping points by viewing di-
+rection and logarithmic range. Random rotation varies cell
+boundaries at resolutions α ∈{4, 8, 16, 32}. Our depth-
+based adaptation fits an affine reference aR + b in every
+valid occupied cell, using dense GT where available and
+detached human-calibrated D0 otherwise. We fit under the
+constraints a ≥1 and aR + b ≥ϵ. Geometrically weighted
+residuals are normalized over valid pixels at each resolution,
+then averaged across resolutions.
+The weights and con-
+strained solver are defined below and shared with HCAC.
+Unlike HCAC, this term covers all valid scene regions, in-
+cluding people, without balancing human and context con-
+tributions.
+Human-scale loss Lhuman.
+For each person i, we use
+dense ground-truth depth as the target T when available and
+the recovered human depth cue Hi otherwise. Equation (6)
+of the main paper compares the means of P and T over the
+same visible region Ωi.
+17
+
+
+HCAC loss LHCAC.
+We construct neighborhoods at mul-
+tiple scales to couple each person to both nearby surfaces
+and broader scene context. We reuse the radial partitions
+and resolutions of Lradial.
+Human-occupied cells select
+context; every region includes the full valid support of the
+target person. Context may include other people. Regions
+without scene support are omitted.
+Regional weights.
+For a valid pixel u, let X(u) be its
+reference 3D point in camera coordinates and v(u) =
+X(u)/R(u) its camera ray. The geometric weight is
+gu = ∥X(u)∥−1
+2 ,
+wu = min(gu, 10¯g) ∥v(u)∥1
+3
+,
+(S4)
+where ¯g is the mean over valid reference points. The affine
+fit in R = Hi ∪Si,α uses the normalized weights
+¯wu =
+(
+wu/(2 P
+v∈Hi wv),
+u ∈Hi,
+wu/(2 P
+v∈Si,α wv),
+u ∈Si,α.
+(S5)
+Using these weights, the regional loss is
+ℓi,α =
+ 
+1
+|R|
+X
+u∈R
+wu
+! X
+u∈R
+¯wu |a∗R(u) + b∗−P(u)| .
+(S6)
+The normalized weights ¯wu give the person and its con-
+text half the total weight each. The mean of wu scales the
+loss for that region before we average over available scales
+within each person and then over eligible people to obtain
+LHCAC. Fitting one affine transformation to both parts per-
+mits a shared depth adjustment while penalizing incompat-
+ible changes between them.
+Affine fitting.
+The weighted least-squares problem in the
+main paper’s Eq. (7) considers the unconstrained solution
+and the boundaries a = 1 and aRmin + b = ϵ, where
+Rmin = minu∈R R(u). We select the feasible solution with
+minimum error. We use ϵ = 10−6 and a unit-slope fallback
+for degenerate reference variance. Reference depths, region
+selection and geometric weights are detached; the selected
+affine parameters retain gradients with respect to the predic-
+tion.
+D. Evaluation and Baseline Details
+Metric depth and regions.
+For valid GT pixels V , we
+compute
+AbsRel =
+1
+|V |
+X
+u∈V
+|D(u) −T(u)|
+T(u)
+,
+(S7)
+δ1 =
+1
+|V |
+X
+u∈V
+1
+
+max
+D(u)
+T(u) , T(u)
+D(u)
+
+< 1.25
+
+.
+(S8)
+Here T is metric ground-truth depth and D is the prediction
+restored to the native scoring coordinates. GT and its va-
+lidity mask are not interpolated to fill missing observations.
+Full uses all valid GT pixels; Human and Scene intersect
+this support with the human region and its complement. A
+region with no valid GT contributes no image-level score,
+rather than a zero error. No GT-dependent scale or affine
+alignment is applied before metric evaluation.
+Human evaluation covers four sources:
+BEDLAM,
+BEDLAM2.0, EgoBody and SLOPER4D. Human masks
+describe person extent and differ from visible mesh sup-
+port used as input. All regional means first average eligible
+images within each source. OASIS-provided focal lengths
+determine cue construction and geometric evaluation cam-
+eras. For Depth Pro, matched saturation-excluded scores
+are available only for Full depth. We exclude BEDLAM be-
+cause of training overlap and therefore report no six-source
+mean for Depth Pro. Raw and GS scores use the same mask
+excluding native predictions of at least 9999 m, without re-
+fitting the GS factor.
+Real-source depth observations.
+EgoBody uses Kinect
+depth registered to the color camera through the cali-
+brated depth-to-color transform, retaining the nearest op-
+tical depth at occupied pixels. SLOPER4D uses LiDAR
+points projected with the calibrated camera pose and in-
+trinsics, likewise retaining the nearest depth. Their Human
+regions use projected body support. EgoHumans instead
+uses sparse, quality-filtered COLMAP tracks transformed
+to metric camera depth, with an exclusion band around of-
+ficial body rasters. Predicted person masks can extend be-
+yond those rasters, so tracks within these masks are not ver-
+ified human-surface GT. We therefore exclude EgoHumans
+from Human evaluation. No source fills unobserved depth
+for scoring.
+D.1. OASIS Metrics
+Ordinal depth.
+OASIS WKDR is evaluated on the origi-
+nal fixed pair annotations after restoring predictions to im-
+age coordinates. We retain annotated unequal-depth pairs
+(< or >) and compare the binary decision D(ua) > D(ub)
+with the annotated order, using a zero difference thresh-
+old.
+The reported rate is the total number of disagree-
+ing pairs divided by the total number of valid pairs across
+images, rather than an unweighted average of image-level
+rates. Pairs with nonfinite or nonpositive predicted depth
+are counted as invalid and omitted from this denominator.
+Reference-relative body scale.
+We measure whether
+placing a recovered person at the predicted scene depth re-
+quires a large change in body size. Let Hi be the reference
+mesh depth on visible support Ωi, hi its body height, and D
+18
+
+
+Table S6. Depth accuracy in human regions, averaged over four sources. EgoHumans and MegaScenes are excluded because their human-
+region targets are unreliable. GS denotes global scaling; δ1 is in percent.
+Method
+GS
+BEDLAM
+BEDLAM2
+EgoBody
+SLOPER
+Mean
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+UniDepthV2 [27]
+0.3479
+31.61
+0.2634
+60.11
+0.0487
+97.68
+0.3304
+76.67
+0.2476
+66.52
+UniDepthV2
+✓
+0.0624
+97.11
+0.0884
+95.96
+0.0399
+97.74
+0.2433
+86.95
+0.1085
+94.44
+Metric3Dv2 [14]
+0.1285
+85.53
+0.1781
+68.19
+0.0581
+97.46
+0.3124
+70.68
+0.1693
+80.47
+Metric3Dv2
+✓
+0.0750
+96.19
+0.0949
+95.39
+0.0448
+97.63
+0.1919
+83.96
+0.1016
+93.29
+DAv3 [21]
+0.1980
+64.64
+0.1799
+75.34
+0.0827
+96.55
+0.2295
+82.01
+0.1725
+79.63
+DAv3
+✓
+0.1007
+92.55
+0.1265
+92.35
+0.0545
+96.74
+0.2156
+82.95
+0.1243
+91.15
+MoGe-2 [37]
+0.1788
+76.04
+0.1320
+87.26
+0.0853
+97.04
+0.2516
+70.05
+0.1619
+82.60
+MoGe-2
+✓
+0.0631
+97.35
+0.0867
+95.77
+0.0429
+97.46
+0.1656
+87.08
+0.0896
+94.42
+MetricAnything [24]
+0.1987
+76.36
+0.1205
+87.73
+0.1402
+84.27
+0.2677
+70.46
+0.1818
+79.71
+MetricAnything
+✓
+0.0636
+97.11
+0.0830
+96.29
+0.0430
+97.39
+0.1882
+86.89
+0.0945
+94.42
+MoGe-3 [18]
+0.1594
+80.34
+0.1104
+91.99
+0.0824
+96.95
+0.2612
+73.85
+0.1533
+85.78
+MoGe-3
+✓
+0.0616
+98.03
+0.0860
+95.97
+0.0415
+97.53
+0.1638
+87.72
+0.0882
+94.81
+H-MoGe
+-
+0.0433
+99.12
+0.0532
+97.62
+0.0428
+97.49
+0.1678
+88.79
+0.0767
+95.76
+Table S7. Depth accuracy in scene regions outside human masks. GS denotes global scaling; δ1 is in percent.
+Method
+GS
+BEDLAM
+BEDLAM2
+EgoBody
+EgoHumans
+SLOPER
+MegaScenes
+Mean
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+UniDepthV2 [27]
+0.3912
+31.42
+0.2299
+60.61
+0.0719
+95.54
+0.1496
+81.07
+0.1898
+78.05
+0.4227
+22.75
+0.2425
+61.57
+UniDepthV2
+✓
+0.2391
+69.08
+0.1646
+72.07
+0.0771
+95.27
+0.1512
+80.72
+0.1699
+79.79
+0.3311
+35.14
+0.1888
+72.01
+Metric3Dv2 [14]
+0.3327
+46.22
+0.2561
+47.89
+0.0946
+93.18
+0.1923
+66.62
+0.2790
+59.86
+0.1989
+61.38
+0.2256
+62.53
+Metric3Dv2
+✓
+0.2822
+63.71
+0.1727
+72.41
+0.0869
+93.92
+0.1767
+75.47
+0.2066
+74.78
+0.1791
+73.36
+0.1840
+75.61
+DAv3 [21]
+0.4000
+41.88
+0.2099
+61.95
+0.0861
+92.85
+0.1699
+76.78
+0.2247
+63.98
+0.3221
+23.28
+0.2354
+60.12
+DAv3
+✓
+0.3088
+65.20
+0.1522
+76.30
+0.0975
+92.48
+0.1835
+74.84
+0.1992
+71.92
+0.2032
+58.59
+0.1908
+73.22
+MoGe-2 [37]
+0.3299
+51.35
+0.1787
+70.20
+0.0932
+93.80
+0.1629
+81.12
+0.1927
+76.65
+0.2487
+39.38
+0.2010
+68.75
+MoGe-2
+✓
+0.3006
+61.72
+0.1634
+72.63
+0.0834
+93.05
+0.1696
+78.12
+0.1558
+80.99
+0.1574
+74.22
+0.1717
+76.79
+MetricAnything [24]
+0.3362
+57.34
+0.1743
+69.42
+0.1290
+83.45
+0.2338
+50.12
+0.2148
+72.92
+0.2260
+45.89
+0.2190
+63.19
+MetricAnything
+✓
+0.2979
+65.05
+0.1452
+77.19
+0.0776
+94.13
+0.1747
+75.92
+0.1708
+81.24
+0.1471
+74.38
+0.1689
+77.98
+MoGe-3 [18]
+0.3213
+53.34
+0.1551
+75.65
+0.0845
+95.52
+0.1648
+80.85
+0.2012
+78.72
+0.1859
+72.66
+0.1855
+76.12
+MoGe-3
+✓
+0.2965
+61.62
+0.1571
+73.82
+0.0700
+95.50
+0.1454
+81.39
+0.1500
+82.55
+0.1634
+72.93
+0.1637
+77.97
+H-MoGe
+-
+0.1971
+72.59
+0.1008
+86.68
+0.0601
+95.91
+0.1367
+84.43
+0.1594
+85.37
+0.1301
+84.33
+0.1307
+84.88
+the evaluated prediction. We compute
+ri = medianu∈Ωi log D(u)
+Hi(u),
+qi = |ri|
+σi
+,
+σi = si
+µi
+.
+(S9)
+Scaling the camera-coordinate mesh by exp(ri) aligns it to
+the predicted depth and implies a height bhi = hi exp(ri),
+as illustrated in Fig. 1(a). Thus ri = log(bhi/hi) measures
+the relative scale discrepancy. The reported > kσ rate is the
+proportion of people with qi > k, for k ∈{3, 5}.
+For adults, µi
+=
+hi and si
+=
+0.10 m.
+Follow-
+ing DTO [35], children in the estimated age bands [0, 3),
+[3, 8) and [8, 15) years use height-mean and standard-
+deviation pairs (µi, si) of (0.801, 0.126), (1.122, 0.120)
+and (1.477, 0.156) meters, respectively. These priors set the
+relative tolerance σi; the reference depth Hi and the residual
+centre remain person-specific. Here σi specifies body-size
+tolerance rather than depth-prediction uncertainty.
+For adults, the 3σ threshold corresponds to an implied
+height outside [hie−0.30/hi, hie0.30/hi], approximately a
+30 cm change around the recovered height. The anomaly
+rate measures scale consistency with the recovered meshes.
+D.2. Global Scaling Baseline
+For the GS baseline, write r = log H−log D0 on valid, pos-
+itive overlapping support. The support-weighted estimate is
+b =
+P
+i ni medianu∈Ωi r(u)
+P
+i ni
+,
+Dc = exp(b)D0.
+(S10)
+Here ni = |Ωi|. We fit on native pixels using the same pre-
+dicted human geometry across depth models. Human-scale
+calibration also supplies geometric loss references when
+dense ground truth is unavailable; it does not replace the
+network input D0.
+E. Additional Results and Ablations
+We first examine where H-MoGe improves on global scal-
+ing. We then vary the human inputs, loss terms, interaction
+depth and training setup to measure their effects on depth
+accuracy and ordering.
+E.1. Regional and Per-Source Results
+Tables S6 and S7 complement the full-image results in Ta-
+ble 2 of the main paper by reporting per-source accuracy
+inside and outside human masks, respectively.
+19
+
+
+Relative to MoGe-3+GS, H-MoGe lowers four-source
+mean Human AbsRel from 0.0882 to 0.0767. The gains
+come from the synthetic BEDLAM and BEDLAM2.0
+datasets. On EgoBody and SLOPER4D, which have mea-
+sured human depth, AbsRel rises by 0.0013 and 0.0040, re-
+spectively. Mean Scene AbsRel falls from 0.1637 to 0.1307,
+with lower error on five of six sources.
+Age-group breakdown.
+Table S8 groups the OASIS
+scale results using human-reviewed child labels: 353 people
+receive child evaluation priors and 7,434 receive the adult
+prior. These labels determine evaluation tolerances only;
+the automatically constructed meshes and input depth cues
+remain unchanged.
+H-MoGe reduces reference-relative
+anomalies in both groups compared with MoGe-3 and GS.
+The thresholds use different body-size tolerances across age
+groups; their absolute rates therefore should not be inter-
+preted as a comparison of metric-depth accuracy between
+children and adults. This is an evaluation breakdown, not
+an ablation of age-aware mesh fitting.
+Table S8. OASIS human-scale anomaly rates (%) by the evalu-
+ation age prior. Child and adult groups contain 353 and 7,434
+people, respectively.
+Child prior
+Adult prior
+Method
+> 3σ
+> 5σ
+> 3σ
+> 5σ
+MoGe-3
+33.14
+17.56
+41.94
+24.01
+MoGe-3+GS
+14.45
+6.23
+16.02
+8.81
+H-MoGe
+0.28
+0.00
+2.37
+0.94
+Additional qualitative results.
+Figure S5 compares hu-
+man cues and predicted and ground-truth corrections across
+six sources. Ratios to the initial depth D0 show how refine-
+ment extends from people to surrounding surfaces. Sparse
+ground truth is shown only at observed locations, with en-
+larged markers for visibility.
+E.2. Regional Effects of Human Cues
+Input ablation settings.
+In w.o. human depth values, we
+zero the pixelwise log(H/D0) in decoder channel 1 and the
+per-person median log(Hi/D0) in both decoder channel 9
+(Table S5) and the first person-token attribute. All other
+decoder channels and person-token attributes are retained.
+The w.o. human inputs variant removes all person-specific
+inputs and pools image features on a fixed 4×4 grid to form
+interaction tokens. Both variants retain the scene-depth con-
+ditions derived from D0 and use the same training supervi-
+sion as the full model.
+Table S9. Regional effects of human inputs, interaction and super-
+vision. Section E.2 defines the two input ablations. Full and Scene
+average six sources; Human averages four sources, excluding un-
+reliable EgoHumans and MegaScenes human-region targets. The
+joint ablation removes both Lhuman and LHCAC. AR denotes Ab-
+sRel; δ1 is in percent.
+Full
+Human
+Scene
+Variant
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+AR↓
+δ1 ↑
+MoGe-3
+0.1863 76.13 0.1533 85.78 0.1855 76.12
+MoGe-3+GS
+0.1622 78.40 0.0882 94.81 0.1637 77.97
+w.o. human depth values 0.1421 84.37 0.1036 94.28 0.1412 84.38
+H-MoGe
+0.1308 84.91 0.0767 95.76 0.1307 84.88
+w.o. human inputs
+0.1462 82.10 0.1132 92.12 0.1449 82.20
+w.o. HCAC loss
+0.1280 85.14 0.0757 95.78 0.1277 85.12
+w.o. human scale loss
+0.1353 85.04 0.0918 94.85 0.1349 85.02
+w.o. both losses
+0.1289 84.99 0.0840 95.46 0.1283 84.96
+w.o. HSI
+0.1468 81.50 0.0872 95.70 0.1467 81.38
+Compared with w.o. human depth values (Table 3 of the
+main paper), the full model lowers six-source Full AbsRel
+from 0.1421 to 0.1308 and Scene AbsRel outside human
+masks from 0.1412 to 0.1307 (Table S9).
+E.3. Roles of Scene Supervision and HCAC
+Complementary spatial support.
+The full-scene term in
+Sec. C.2 fits an affine depth relation in each valid multiscale
+cell, using all valid pixels, including people. HCAC fits a
+shared relation to each person and the surrounding context,
+giving each half the fitting weight.
+Effect on scene relationships.
+With full-scene and
+human-scale supervision held fixed, adding HCAC low-
+ers OASIS WKDR from 23.72% to 22.39% and raises
+relative-placement accuracy (PCDR) on RH from 67.08%
+to 74.58% (main paper, Tables 3 and 4).
+These gains
+in depth ordering and placement come with a rise in six-
+source Full AbsRel from 0.1280 to 0.1308 and in the OA-
+SIS human-scale anomaly rate from 0.08% to 2.27%. The
+two marked foot–ground regions in Fig. S7 show smoother
+predicted depth transitions between the feet and adjacent
+ground with HCAC.
+Slope bound in the affine fit.
+The default bound a ≥1
+prevents the fitted reference aR + b from shrinking refer-
+ence depth differences. Relaxing the bound to a ≥0 in
+both HCAC and the full-scene radial loss, while retaining
+the positivity constraint aR + b ≥ϵ, lowers six-source Full
+AbsRel from 0.1308 to 0.1304 and raises OASIS WKDR
+from 22.39% to 22.59%.
+Qualitative human–context coherence.
+Figure S7 com-
+pares global scaling, the input and loss ablations, and H-
+MoGe on six OASIS photographs.
+20
+
+
+BEDLAM1
+Image
+ln(H/D0)
+ln(P/D0)
+ln(GT/D0)
+-0.95
+0
++0.95
+-1.51
+0
++1.51
+-2.60
+0
++2.60
+BEDLAM2
+Image
+ln(H/D0)
+ln(P/D0)
+ln(GT/D0)
+-3.77
+0
++3.77
+-0.62
+0
++0.62
+-2.20
+0
++2.20
+MegaScenes
+Image
+ln(H/D0)
+ln(P/D0)
+ln(GT/D0)
+-0.79
+0
++0.79
+-1.53
+0
++1.53
+-0.41
+0
++0.41
+SLOPER4D
+Image
+ln(H/D0)
+ln(P/D0)
+ln(GT/D0)
+-2.92
+0
++2.92
+-2.79
+0
++2.79
+-2.37
+0
++2.37
+EgoBody
+Image
+ln(H/D0)
+ln(P/D0)
+ln(GT/D0)
+-0.96
+0
++0.96
+-1.05
+0
++1.05
+-1.04
+0
++1.04
+EgoHumans
+Image
+ln(H/D0)
+ln(P/D0)
+ln(GT/D0)
+-1.99
+0
++1.99
+-1.07
+0
++1.07
+-1.42
+0
++1.42
+Figure S5. Additional qualitative results across six sources. Human cues and predicted and ground-truth corrections are expressed as
+log-depth ratios to D0, with a shared symmetric color scale. Red and blue indicate decreased and increased depth; white denotes invalid
+support.
+Number of human cues.
+Figure S6 groups the six-source
+test images by the number of retained human depth cues.
+H-MoGe improves on MoGe-3+GS in every group on both
+metrics. The δ1 gain increases from 0.030 with two cues to
+0.192 with ten or more; AbsRel reductions are also gener-
+ally larger in groups with more cues, though not monoton-
+ically. In this pooled multi-source analysis, more cues are
+associated with larger gains over global scale calibration,
+consistent with exploiting multiple local scale constraints.
+Source composition differs across groups, so this trend does
+not isolate the effect of cue count alone.
+2
+n=1,890
+3
+n=1,344
+4
+n=736
+5
+n=432
+6-9
+n=768
+10+
+n=137
+Avg.
+(6 sources)
+Number of human cues
+0.00
+0.05
+0.10
+0.15
+0.20
+Metric improvement
+0.006
+0.036
+0.032
+0.052
+0.066
+0.061
+0.031
+0.030
+0.052
+0.059
+0.088
+0.101
+0.192
+0.065
+AbsRel
+0.1622 → 0.1308
+δ1
+0.7840 → 0.8491
+AbsRel reduction
+δ1 improvement
+Figure S6.
+Full-depth gains over MoGe-3+GS by human-cue
+count. Bars show AbsRelGS −AbsRelours and δ1,ours −δ1,GS,
+with δ1 on its native 0–1 scale. Groups average images equally;
+Avg averages the six source means equally.
+21
+
+
+RGB
+H
+MoGe-3
+GS
+w.o. human
+depth values
+w.o. HCAC
+H-MoGe
+Depth (m)
+2
+13
+32
+283
+4
+17
+16
+30
+81
+764
+12
+113
+Figure S7. Additional qualitative comparisons on OASIS. Each row shares a depth color scale; H denotes recovered human cues. Black
+dashed boxes mark corresponding foot–ground regions in the variant without HCAC and H-MoGe.
+E.4. Interaction Depth
+Table S10 varies complete HSI blocks under the same 15k-
+update schedule. One block already lets every scene token
+access all human cues and captures most of the AbsRel im-
+provement over w.o. HSI. Additional blocks increase trans-
+formation capacity and lower WKDR relative to one block.
+In the full model, we use four blocks, with the lowest ag-
+gregate AbsRel. Two blocks provide comparable accuracy
+at lower cost. Section F.1 compares both with alternative
+architectures.
+Table S10. Interaction depth, accuracy and cost at 720 × 1280,
+with a 45 × 80 grid and five people plus the null token. Params
+and GMACs exclude the frozen frontend.
+Variant
+Full AR↓
+δ1 ↑WKDR↓> 3σ ↓Params GMACs
+w.o. HSI
+0.1468 81.50
+24.71
+1.58
+–
+–
+1 block
+0.1316 85.07
+22.93
+2.34
+9.85
+93.33
+2 blocks
+0.1310 84.90
+22.34
+2.18
+11.95
+99.02
+3 blocks
+0.1313 84.73
+22.52
+2.11
+14.06
+104.70
+4 (H-MoGe)
+0.1308 84.91
+22.39
+2.27
+16.16
+110.39
+E.5. Training Data and Camera Augmentation
+Table S11 adds OASIS and then zoom-in under the same ar-
+chitecture, losses and 15k-update schedule. Removing OA-
+SIS omits its four slots per 24-slot batch without replace-
+ment; other sources and loss normalization stay fixed.
+Table S11. Adding OASIS training and zoom-in augmentation. δ1,
+WKDR and the human-scale anomaly rate (> 3σ) are percentages.
+Six-source mean
+OASIS
+Training
+Full AR↓
+δ1 ↑WKDR↓> 3σ ↓
+Neither
+0.1284 85.17
+23.81
+4.37
++ OASIS
+0.1315 84.87
+22.72
+2.22
++ Zoom-in (full)
+0.1308 84.91
+22.39
+2.27
+Adding OASIS training lowers WKDR from 23.81% to
+22.72% and the human-scale anomaly rate from 4.37% to
+2.22%. Adding zoom-in then reduces six-source Full Ab-
+sRel from 0.1315 to 0.1308 and further lowers WKDR to
+22.39%.
+22
+
+
+Table S12. Controlled UNet–ViT refinement after 15k updates. All variants share the ten-source training protocol, 5,307-image metric-
+depth test set and 1,551-image OASIS cohort. Depth accuracy averages six sources equally. Anomaly rates use the same evaluation
+cohort.
+Output / model
+Supervision
+Full AR↓
+δ1(%)↑
+WKDR(%)↓
+> 3σ(%)↓
+> 5σ(%)↓
+Bounded affine
+Reference
+0.1554
+80.93
+27.04
+2.50
+1.34
+Exp/sinh affine
+Reference
+0.1507
+81.87
+27.92
+2.44
+1.04
+Exp/sinh affine
+Ours
+0.1441
+83.46
+22.67
+6.43
+2.29
+Log residual
+Ours
+0.1474
+83.14
+22.74
+5.69
+2.11
+H-MoGe
+Ours
+0.1308
+84.91
+22.39
+2.27
+0.90
+F. Additional Method Comparisons
+F.1. Comparison with MetricHMSR-Inspired Re-
+finement
+Human-guided
+scene
+reconstruction.
+Met-
+ricHMSR [30] studies human-guided affine refinement on
+indoor PROX. We extend its UNet–Transformer design
+and supervision to our multi-person, multi-source setting,
+using the same initial MoGe-3 depth, human cues and
+training mixture. Table S12 reports metric depth accuracy,
+ordinal agreement and scale consistency with the recovered
+meshes.
+Common UNet–ViT backbone.
+The reference takes
+RGB, initial depth, human depth and its support mask. Ini-
+tial and human depths share a normalization scale to pre-
+serve their ratio. Five convolutional encoder levels have
+widths 32, 64, 128, 256 and 512. Four 512-dimensional
+spatial self-attention blocks use eight heads and feed-
+forward width 1024 at the same scene-grid resolution as our
+dense-fusion control. The Transformer output is fused with
+the deepest encoder feature, then decoded through encoder
+skip connections with widths 256, 128, 64 and 32. The
+working image and output grids follow the common input
+protocol, rather than a separate fixed low-resolution canvas.
+These dimensions and the output adaptations below define
+our reference implementation based on the published archi-
+tecture; all hidden features in its encoder and skip paths are
+learned from its inputs.
+Output and supervision variants.
+The relaxed affine
+variant predicts two fields a, c and forms
+s = exp(a),
+b = mD sinh(c),
+P = sD0 + b,
+(S11)
+where mD is the median absolute initial depth on valid im-
+age content. This adaptation permits signed shifts and re-
+moves a fixed correction-amplitude bound.
+Its objective
+combines valid-depth reconstruction, human-anchor con-
+sistency, and separate total-variation and spatial-variance
+penalties on the transformed fields s and b, with fixed lo-
+cal weights 1, 0.5, 0.01 and 0.01. Depth reconstruction
+uses SmoothL1 with β = 0.1, and anchor consistency
+uses an L1 residual.
+The bounded variant instead uses
+s = 1+0.5 tanh(a) and b = 0.5mD tanh(c) with the same
+objective. These bounds and weights specify our local ref-
+erence implementation. The log-residual variant predicts
+one field ∆, uses P = D0 exp(∆), and applies our supervi-
+sion from Sec. C.2. All output heads are zero-initialized
+to preserve the input depth initially.
+The backbone and
+training protocol are shared across these variants. In the
+exp/sinh-affine variants, nonpositive depth outputs are re-
+placed by 10−6 m. An additional exp/sinh-affine model uses
+our losses while keeping the output head fixed.
+Supervision with a fixed output head.
+With the UNet–
+ViT backbone and exp/sinh-affine head fixed, switching
+from the reference losses to ours lowers Full AbsRel from
+0.1507 to 0.1441 and WKDR from 27.92% to 22.67% (Ta-
+ble S12). The > 3σ anomaly rate relative to the recovered
+meshes rises from 2.44% to 6.43%. Figure S8 compares the
+predicted depth maps.
+Architecture and interaction efficiency.
+Under our su-
+pervision, the affine UNet–ViT gives slightly better aggre-
+gate depth accuracy than its log-residual counterpart, while
+log residual gives lower anomaly rates. H-MoGe improves
+on both output variants. To connect reconstruction qual-
+ity with computational cost, we next compare three designs
+using the same log-residual output and our supervision: the
+UNet–ViT reference, dense fusion of frozen foundation fea-
+tures, and H-MoGe’s person-token interaction.
+Dense spatial fusion.
+We compare compact person-token
+interaction with an alternative that represents human cues
+on the scene grid. At each grid location, a six-channel de-
+scriptor contains the measured log(H/D0) residual, mea-
+sured support, appearance support, relative initial log-depth
+and two image coordinates. A 6→256→512 MLP embeds
+this descriptor; its output is added to the scene representa-
+tion and normalized. The same four interaction blocks then
+23
+
+
+Qualitative comparison of supervision.
+In the stadium and running examples in Fig. S8, the reference-loss variants show
+sharp transitions in predicted depth along the human silhouettes.
+RGB
+H
+Bounded affine
++ reference loss
+Exp–sinh affine
++ reference loss
+Exp–sinh affine
++ our loss
+Log residual
++ our loss
+H-MoGe
+Depth (m)
+45
+288
+3
+17
+13
+133
+4
+34
+Figure S8. Depth predictions with different output parameterizations and supervision on OASIS. H denotes recovered human cues.
+Methods share a depth color scale for each image, in meters.
+perform self-attention over all scene locations, rather than
+cross-attention to person tokens. The frozen features, dense
+refinement decoder, supervision and training schedule are
+shared.
+Table S13. Architecture and interaction comparison with shared
+supervision and log-residual output after 15k updates. Full AR
+uses the six-source test set; WKDR uses OASIS. Parameters are
+in millions; GMACs count refinement at 720 × 1280, excluding
+the frozen frontend.
+Architecture
+Full AR↓WKDR↓Params GMACs
+UNet–ViT
+0.1474
+22.74
+19.93
+316.12
+Dense fusion
+0.1302
+22.43
+16.16
+171.40
+H-MoGe (2 blocks)
+0.1310
+22.34
+11.95
+99.02
+H-MoGe (4 blocks)
+0.1308
+22.39
+16.16
+110.39
+Table S13 shows the two steps of this comparison. Re-
+placing the learned UNet encoder–decoder with foundation-
+feature reuse reduces AbsRel from 0.1474 to 0.1302, with
+the spatial-attention grid, width and depth matched. This
+tests the overall feature-reuse architecture, including its en-
+coder and decoder. Replacing dense fusion with person-
+token interaction then preserves similar depth and ordinal
+accuracy while reducing interaction cost. The two-block H-
+MoGe variant further reduces parameters and computation,
+with comparable depth accuracy and slightly lower WKDR.
+Interaction computation.
+Let N denote scene-grid loca-
+tions, K the person-memory length including the null to-
+ken, d the feature width and m the feed-forward hidden
+width. Counting projection and matrix-multiplication op-
+erations, one complete block requires
+Ccross = 2(N + K)d2 + 2NKd + 2Ndm,
+(S12)
+Cself = 4Nd2 + 2N 2d + 2Ndm.
+(S13)
+For a 45×80 grid and five people, K = 6 including the null
+token, d = 512 and m = 1024. Four person-token interac-
+tion blocks require 22.75 GMACs compared with 83.28 for
+four dense self-attention blocks, a 72.7% reduction. These
+counts cover projections and matrix multiplications within
+the blocks.
+Including the shared refinement decoder, the four-block
+H-MoGe refiner requires 110.39 GMACs compared with
+171.40 for dense fusion, a 35.6% reduction at the same in-
+put size (Table S13). Both refiners have 16.16M trainable
+parameters. These counts exclude the frozen frontend.
+F.2. Human Prompts for Depth Completion
+Human prompts.
+Human depth samples are concen-
+trated on body surfaces and may share instance-level scale
+bias. PriorDA uses local prompt alignment [38], OMNI-DC
+integrates depth and gradients [51], and Any2Full encodes
+sparse prompts [50]. We evaluate how these mechanisms
+propagate predicted human depth beyond its support.
+Human versus scene error.
+Table S14 reports the com-
+plete regional evaluation, including SLOPER4D. PriorDA,
+OMNI-DC and Any2Full attain mean Human AbsRel of
+24
+
+
+Table S14. Depth completion with human prompts. Each cell is AbsRel / δ1 (%). Means give equal weight to sources: four for Human,
+six for Full and Scene. EgoHumans and MegaScenes human-region targets are excluded from evaluation. LS denotes the released prompt-
+based least-squares post-alignment; both Any2Full rows share the same network forward.
+Method
+Region
+BEDLAM
+BEDLAM2
+EgoBody
+EgoHumans
+SLOPER
+MegaScenes
+Mean
+PriorDA
+Full
+0.5562 / 35.36
+0.4411 / 34.68
+0.3857 / 49.77
+0.3678 / 29.12
+0.6062 / 35.33
+0.3686 / 33.25
+0.4543 / 36.25
+PriorDA
+Human
+0.0581 / 97.57
+0.1171 / 90.17
+0.0538 / 96.56
+n/a
+0.1410 / 85.22
+n/a
+0.0925 / 92.38
+PriorDA
+Scene
+0.5934 / 30.37
+0.4691 / 29.04
+0.4150 / 44.21
+0.3610 / 29.77
+0.6299 / 32.62
+0.3686 / 33.25
+0.4728 / 33.21
+OMNI-DC
+Full
+0.4725 / 35.70
+0.4127 / 37.57
+0.2571 / 54.29
+0.3835 / 24.75
+0.2943 / 47.46
+0.3204 / 42.51
+0.3568 / 40.38
+OMNI-DC
+Human
+0.0402 / 99.36
+0.0960 / 95.88
+0.0434 / 96.94
+n/a
+0.0988 / 88.89
+n/a
+0.0696 / 95.27
+OMNI-DC
+Scene
+0.5067 / 30.51
+0.4424 / 31.44
+0.2818 / 48.76
+0.3779 / 25.05
+0.3061 / 44.97
+0.3204 / 42.51
+0.3726 / 37.21
+Any2Full
+Full
+0.4141 / 42.71
+0.3753 / 41.93
+0.2768 / 60.11
+0.3455 / 33.22
+0.4570 / 40.37
+0.3261 / 38.18
+0.3658 / 42.75
+Any2Full
+Human
+0.0438 / 98.92
+0.0983 / 95.86
+0.0413 / 97.19
+n/a
+0.1400 / 87.51
+n/a
+0.0808 / 94.87
+Any2Full
+Scene
+0.4429 / 38.16
+0.4005 / 36.27
+0.2993 / 55.46
+0.3396 / 34.03
+0.4908 / 37.69
+0.3261 / 38.18
+0.3832 / 39.97
+Any2Full w/o LS
+Full
+0.5733 / 26.23
+0.5063 / 20.23
+0.4162 / 44.24
+0.4782 / 14.46
+0.4699 / 25.41
+0.4862 / 14.28
+0.4883 / 24.14
+Any2Full w/o LS
+Human
+0.1360 / 76.05
+0.2094 / 55.76
+0.0962 / 93.57
+n/a
+0.1716 / 77.48
+n/a
+0.1533 / 75.72
+Any2Full w/o LS
+Scene
+0.6065 / 22.28
+0.5336 / 16.89
+0.4446 / 38.35
+0.4760 / 14.71
+0.4871 / 22.62
+0.4862 / 14.27
+0.5056 / 21.52
+0.0925, 0.0696 and 0.0808, but their Scene AbsRel values
+are 0.4728, 0.3726 and 0.3832. H-MoGe gives 0.0767 and
+0.1307 on the same Human and Scene source sets. Thus the
+completion models can be competitive on human regions
+while leaving substantially larger errors elsewhere. These
+inputs are predicted human surfaces rather than sensor mea-
+surements, so this comparison concerns their use as human-
+prompted refiners, not their performance under their origi-
+nal sensing conditions.
+The two Any2Full rows isolate its released post-
+alignment while sharing the same forward prediction.
+Least-squares alignment lowers Full AbsRel from 0.4883
+to 0.3658 and Scene AbsRel from 0.5056 to 0.3832. We
+use the aligned variant in the main comparison; this benefit
+does not eliminate the gap outside human regions.
+Completion configurations.
+All methods receive RGB
+and the same visible human optical-depth prompts, with
+unsupported pixels set to zero. We retain released prepro-
+cessing and metric-unit restoration. Any2Full uses stage-
+1 ViT-L at a 518-pixel lower-bound resolution; its paired
+rows share one prediction and differ only in released least-
+squares post-alignment.
+PriorDA uses v1.1 conditioned
+ViT-B with a DAv2 ViT-B base, height 518 and official
+local/global alignment.
+OMNI-DC uses OGNIDC with
+source K, padding to multiples of 16, three resolutions and
+one GRU iteration. Predictions are restored to native scor-
+ing coordinates.
+G. Downstream Human Placement
+All depth-guided placement methods start from the same
+SAM3DB+ANNY meshes and retain their articulation and
+body shape.
+BEV uses author-released RH predictions,
+MA-HMR uses the official checkpoint, and Human3R pro-
+cesses each image independently.
+Metrics.
+RH PCDR follows the official evaluator, divid-
+ing correct pairs by the number of matched pairs with
+known depth plus 0.3 times the number of missed people.
+DOA measures ordering accuracy over matched non-tied
+pairs with a 0.2 m tolerance. MuPoTS W-MPJPE measures
+absolute joint error in the calibrated camera frame with-
+out pelvis subtraction or alignment to GT. Root-depth MAE
+measures the absolute pelvis-depth error over matched peo-
+ple.
+Depth-guided optimization.
+The ANNY-fit and DTO
+baselines adapt their depth constraints to the shared initial
+meshes. ANNY-fit optimizes per-person root depths and a
+shared affine mapping to median scene depth, regularized
+by the body-size priors. DTO fits a shared affine mapping
+from observed scene depth to initial root depth, weighted by
+the same priors, and rejects residuals above three standard
+deviations. Its scale-only variant uses the median root-to-
+scene depth ratio. Both retain the initialization when the fit
+has insufficient support or is invalid.
+Scale anomalies.
+RH uses |γi −1|/σi, the relative linear
+mesh-scale change normalized by the body-size tolerance.
+The initial meshes have zero change by definition and are
+excluded from anomaly ranking. OASIS instead uses the
+log-scale statistic in Sec. D.1.
+Camera conversion.
+RH provides no ground-truth focal
+length, so we render the recovered human meshes using
+the focal length that MoGe-3 estimates for each image.
+Its placement and scale-anomaly results therefore include
+camera-estimation error. On MuPoTS, MA-HMR uses cali-
+brated intrinsics in body decoding. For BEV and Human3R,
+we preserve the predicted root projection (u, v) while con-
+25
+
+
+verting to calibrated camera parameters, denoted by primes:
+z′ = z f ′
+f ,
+x′ = u −c′
+x
+f ′x
+z′,
+y′ = v −c′
+y
+f ′y
+z′.
+(S14)
+The resulting translation preserves body pose, shape and
+scale. Human3R retains its original person associations;
+BEV is rematched after conversion.
+H. Limitations
+Remaining human-scale errors.
+In Figure S9(a,b), par-
+tially occluded people remain near a foreground depth layer
+despite a farther human cue. Case (c) has substantial vis-
+ible support yet also retains a scale discrepancy, so small
+support alone does not explain all failures. Errors in recov-
+ered geometry, masks or cameras can also affect the cues;
+reference-relative anomalies alone cannot identify which
+estimate is wrong.
+Preserving scene shape.
+The image in case (b) improves
+in ordinal accuracy despite its local scale discrepancy,
+whereas case (c) worsens. Across OASIS, the > 3σ scale
+anomaly rate relative to the recovered meshes falls from
+41.54% for MoGe-3 to 2.27% for H-MoGe, while WKDR
+on annotated depth pairs rises from 20.17% to 22.39%.
+Where dense metric supervision is unavailable, the coher-
+ence losses use human-calibrated initial depth. This refer-
+ence provides no independent measurement of errors in the
+initial scene shape.
+RGB
+Context
+D₀
+H
+Full
+(a)
+0.86
+18.1
+m
+(b)
+1.2
+38.5
+m
+(c)
+4.7
+14.9
+m
+Figure S9. Remaining human-scale errors despite recovered hu-
+man cues H.
+Enlarged views highlight the target person and
+nearby scene. Depth maps share a logarithmic color scale for each
+example.
+26
