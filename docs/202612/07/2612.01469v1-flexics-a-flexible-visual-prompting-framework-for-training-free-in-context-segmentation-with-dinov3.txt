@@ -1,0 +1,1814 @@
+FlexICS: A Flexible Visual Prompting Framework for Training-Free
+In-Context Segmentation with DINOv3
+Duc T. Nguyen*
+Tien-Dat Tran*
+Huy-Hieu Pham
+Kok-Seng Wong†
+VinUniversity, Vietnam
+{25duc.nt3,dat.tt6,hieu.ph,wong.ks}@vinuni.edu.vn
+*Equal contribution.
+†Corresponding author.
+(a)
+(b)
+Support
+Box
+Scribble
+Points
+Mask
+Query
+FlexICS
+Training-free
+Prediction
+mIoU
++4.17
+Box
++5.14
+Scribble
++7.75
+Points
++10.19
+Mask
+Params (M)
+100
+200
+350
+Box
+20
+30
+40
+50
+40
+100
+300
+1000
+Scribble
+35
+40
+45
+40
+100
+300
+1000
+Points
+35
+40
+45
+50
+40
+100
+300
+1000
+Mask
+30
+40
+50
+60
+40
+100
+300
+1000
+Inference time (ms)
+mIoU (%)
+FlexICS
+SANSA
+DINOv
+SEEM
+FoRIS
+INSID3
+Figure 1. Flexible visual prompting with training-free in-context segmentation. (a) FlexICS transfers a concept from a single support
+image to a query in a different scene using box, scribble, point, or mask prompts. Green arrows indicate absolute mIoU improvements over
+the strongest baseline for each prompt type, in percentage points. (b) Accuracy–efficiency comparisons across the four prompt types. The
+vertical axis reports mIoU averaged over nine datasets; bubble area represents model parameters. Runtime is measured with both support
+and query inputs at 1024 × 1024 resolution.
+Abstract
+In-context segmentation uses annotated reference exam-
+ples to specify target concepts in new images.
+Existing
+approaches either support flexible visual prompts through
+segmentation-trained models but rely on learned segmenta-
+tion priors, or use frozen visual representations for training-
+free inference but often handle only specific prompts or re-
+quire auxiliary segmentation models. We introduce Flex-
+ICS, a training-free method that supports diverse prompts
+with a single frozen DINOv3 backbone.
+FlexICS con-
+verts reference annotations into foreground–background ev-
+idence and transfers target concepts through direct discrim-
+inative inference, without segmentation-specific training or
+auxiliary models. One-shot experiments across semantic,
+part, and personalized segmentation establish new state-
+of-the-art results on diverse datasets and prompts, while
+achieving approximately 9-22× faster inference than IN-
+SID3 and FoRIS in the DINOv3-B.
+1. Introduction
+Image segmentation plays an important role in understand-
+ing visual scenes and supports many applications, includ-
+ing autonomous driving [12, 38, 54], robotics [11, 36, 44],
+medical imaging [8, 21, 33], remote sensing [34, 48, 55],
+and augmented reality [27, 47, 51]. In practice, segmenta-
+tion needs are not limited to fixed semantic categories but
+vary across contexts, ranging from whole objects to fine-
+grained parts or specific instances. In-context segmentation
+(ICS) offers a more flexible approach by using annotated
+reference examples to directly specify the target concept at
+1
+arXiv:2612.01469v1  [cs.CV]  1 Dec 2026
+
+
+inference time. This allows the same model to segment dif-
+ferent concepts at various levels of detail and across diverse
+domains without retraining for each target [14, 31, 37, 50].
+Beyond adapting to diverse visual concepts, the practi-
+cal use of ICS also depends on its ability to support differ-
+ent forms of reference annotations, including points, bound-
+ing boxes, scribbles, and segmentation masks [26]. Many
+existing methods achieve this flexibility through architec-
+tures specifically trained for segmentation or pretrained seg-
+mentation models, and therefore still rely on segmentation
+knowledge learned during training [13, 29, 35, 61]. Mean-
+while, training-free ICS methods use existing visual repre-
+sentations without additional training, but often rely on aux-
+iliary segmentation models such as SAM [32, 56, 57]. More
+recently, INSID3 showed that the dense self-supervised
+features of DINOv3 exhibit strong spatial coherence and
+semantic correspondence, enabling effective ICS with a
+single frozen backbone [14, 46], while ProMi explored
+training-free segmentation from bounding-box annotations
+[11]. However, these methods still mainly focus on specific
+annotation types, while extending support to multiple forms
+of visual prompts through auxiliary models can increase
+architectural complexity and computational cost [14, 17].
+This raises the question of whether a single frozen self-
+supervised backbone can support flexible visual prompting
+for ICS without segmentation-specific training or auxiliary
+segmentation models.
+To answer this question, we propose FlexICS, an ef-
+ficient method that operates entirely without training us-
+ing a frozen DINOv3 backbone.
+FlexICS uses seman-
+tic correspondence across images to identify the target
+concept and the spatial consistency of features to distin-
+guish regions within the query image.
+The core con-
+tribution of FlexICS lies in constructing and transferring
+foreground–background discriminative evidence for direct
+episode-specific inference, rather than introducing a new
+form of linear discriminant analysis.
+Specifically, Flex-
+ICS unifies heterogeneous visual prompts into foreground–
+background evidence on the support image and transfers lo-
+cal boundary contrasts to identify discriminative evidence
+on the unlabeled query. Instead of relying on direct pro-
+totype matching or explicit region construction and refine-
+ment, the method combines statistics from both images to
+estimate a query-adaptive linear discriminator. The entire
+process operates on a single frozen DINOv3 backbone with-
+out segmentation-specific training.
+The main contributions of this work are as follows.
+• We introduce FlexICS, a training-free framework sup-
+porting flexible visual prompts, including points, boxes,
+scribbles, and masks, using a single frozen DINOv3 back-
+bone without segmentation-trained decoders or auxiliary
+segmentation models.
+• We
+propose
+a
+unified
+discriminative
+evidence-
+construction mechanism that converts support prompts
+into
+foreground–background
+evidence
+and
+transfers
+support boundary contrasts to obtain query-specific
+evidence.
+These statistics enable direct estimation of
+a query-adaptive linear discriminator without explicit
+region construction or iterative mask refinement.
+• We evaluate FlexICS across semantic, part, and per-
+sonalized segmentation benchmarks with diverse visual
+prompts. Extensive experiments demonstrate strong seg-
+mentation performance and efficient inference, while
+matched-backbone comparisons and component abla-
+tions assess the contribution of the proposed inference
+mechanism beyond the DINOv3 representations.
+2. Related Work
+In-Context Segmentation.
+Early ICS methods learned
+to transfer reference annotations through image-to-image
+prediction [49, 50] or specialized segmentation decoders
+[31, 37]. Later approaches supported diverse visual prompts
+through learned prompt interpretation, conditional proto-
+types, and adapters [13, 29, 35, 61]. Training-free meth-
+ods instead leverage frozen visual features, often alongside
+pretrained segmentation models such as SAM [32, 56, 57].
+Other approaches directly exploit self-supervised represen-
+tations through region-based inference [14] or prototype-
+based matching for sparse annotations [11, 41]. However,
+flexible prompting often relies on segmentation-trained
+components, while self-supervised-only approaches have
+mainly focused on specific prompt types.
+FlexICS ad-
+dresses this gap by unifying flexible prompt interpretation
+and query-adaptive discriminative inference using a single
+frozen self-supervised backbone.
+Self-Supervised
+Visual
+Representations.
+Self-
+supervised vision models have shown the ability to
+learn representations rich in semantic information and
+spatial structure without annotated labels. DINO revealed
+the natural emergence of object-level information [9],
+while iBOT and VICRegL further improved local feature
+learning [3, 58]. These representations also enable semantic
+correspondence across objects and parts, while organizing
+features into semantically consistent regions [2, 19, 60].
+DINOv2 and DINOv3 further improved the quality of
+dense features, with DINOv3 introducing Gram anchoring
+to preserve spatial structure during training [40, 46].
+In
+addition, recent studies have shown that visual concepts can
+be decoded from frozen representations using simple linear
+decision rules [15, 25]. While these studies mainly explore
+the properties of self-supervised representations, FlexICS
+focuses on how to use them for in-context segmentation,
+where reference information defines the target concept and
+the feature structure of the query image determines how to
+separate regions.
+2
+
+
+DINOv3
+Support Image
+Prompt
+Mask
+Box
+Points
+Scribble
+Prompt Attention
+Complete Mask
+1) Support Prompt Interpretation
+Boundary contrast
+Joint fit + bias
+Query Image
+Prediction
+Query Candidate
+2) Context Conditioned Concept Transfer
+Support Discriminator
+Support
+Query
+Candidate FG
+Candidate BG
+DINOv3
+Figure 2. Overview of FlexICS. Given a support image with a visual prompt and an unlabeled query image, FlexICS performs two stages
+using a single frozen DINOv3 backbone. (1) Support Prompt Interpretation: Self-attention selects foreground-background represen-
+tatives, followed by a linear discriminator to complete support labels. Mask prompts provide labels directly. (2) Context-Conditioned
+Concept Transfer: Support boundary contrasts guide query candidate selection. Support and query evidence are then combined to esti-
+mate the discriminative direction and calibrate the decision bias, producing the final segmentation mask.
+3. Method
+Given a support image Is with a visual prompt Ps and a
+query image Iq, in-context segmentation aims to predict a
+mask c
+Mq corresponding to the concept specified by Ps. As
+shown in Fig. 2, FlexICS performs the process at inference
+time using a single frozen DINOv3 backbone [46].
+We
+extract
+normalized
+final-layer
+patch
+features
+Xs, Xq
+∈
+RN×d for foreground-background discrimi-
+nation.
+We also retain the pre-final-LayerNorm residual
+features Zs, Zq
+∈RN×d to capture local foreground-
+background contrasts.
+Both representations are obtained
+from the same backbone forward pass.
+For sparse
+prompt interpretation, we additionally use the final-block
+self-attention matrix As of the support image.
+Discriminative Inference Formulation.
+DINOv3 pro-
+vides a foundation for concept transfer through spatially co-
+herent representations and semantic correspondence across
+images [46]. Building on these properties, FlexICS per-
+forms concept transfer through direct discriminative infer-
+ence in the frozen feature space.
+Specifically, DINOv3 patch embeddings encode seg-
+mentation information that can be decoded linearly [46].
+Motivated by this property, we formulate foreground-
+background discrimination using a linear decision function
+f(x) = w⊤x + b,
+(1)
+where x ∈Rd denotes a patch embedding, w ∈Rd the
+discriminative direction, and b ∈R the bias. A patch is
+classified as foreground when f(x) > 0. For each episode,
+we estimate w and b from support evidence and unlabeled
+query statistics, without segmentation-specific training or
+gradient-based parameter updates. Hyperparameters are se-
+lected on labeled development data and fixed during evalu-
+ation.
+However, linear decodability alone does not identify the
+discriminator for a prompted concept. Sparse prompts leave
+support labels incomplete, while foreground-background
+statistics may differ between support and query. FlexICS
+addresses these challenges in two stages. Support Prompt
+Interpretation constructs foreground–background evidence
+and completes support labels. Context-Conditioned Con-
+cept Transfer uses the completed labels to guide query-
+specific evidence selection and estimates a discriminator
+from both images.
+3.1. Support Prompt Interpretation
+Different visual prompts provide different foreground-
+background constraints. We unify sparse prompts into a
+set of observed support patches O, whose labels depend on
+the prompt type. Positive points and foreground scribbles
+identify foreground locations, while bounding boxes iden-
+tify background patches entirely outside the box, assuming
+that the box encloses the target object. The remaining labels
+must be inferred, whereas mask prompts provide complete
+labels and bypass this completion process.
+Attention-Guided Evidence Selection.
+Sparse prompts
+provide observed labels for only one class, while estimating
+a foreground-background discriminator requires evidence
+from both classes.
+We leverage DINOv3 self-attention
+3
+
+
+to identify patches associated with the observed locations.
+Its context-dependent patch interactions provide an intra-
+image relational cue for selecting candidates belonging to
+the observed class.
+For each unobserved patch i, we compute its affinity
+to O using the k-th largest symmetrized attention score
+(As,ij + As,ji)/2, where j ∈O and k depends on the
+prompt type. High affinity suggests candidates for the ob-
+served class, while low affinity provides relative evidence
+for the opposite class. Visually related patches tend to in-
+teract more strongly within an image, making low affinity
+a provisional indication of the opposite class rather than a
+verified negative label.
+Since affinity provides relational evidence rather than di-
+rect labels, we retain patches with stronger evidence for the
+initial discriminator estimation. Specifically, we partition
+the affinity scores of eligible unobserved patches into two
+groups by minimizing weighted within-group variance. Let
+¯aH and ¯aL denote the high- and low-affinity group means.
+Patches with ai ≥¯aH are selected as representatives of the
+observed class, while those with ai ≤¯aL represent the op-
+posite class. Observed patches retain their assigned labels,
+and intermediate-affinity patches are excluded from the ini-
+tial estimation.
+Thus,
+self-attention
+provides
+initial
+foreground-
+background representatives without directly assigning
+labels to the entire support image.
+Support Discriminator and Label Completion.
+The se-
+lected representatives cover only part of the support image.
+However, the semantic structure and spatial coherence of
+DINOv3 embeddings motivate treating them as statistical
+anchors for both classes. From these anchors, we estimate a
+discriminative direction that favors foreground-background
+separation relative to within-class variation, extending the
+initial evidence to unlabeled patches.
+Let RF and RB denote the foreground and background
+representative sets. We compute area-weighted class proto-
+types and a class-balanced within-class covariance:
+ωc
+i =
+uc
+i
+P
+j∈Rc uc
+j
+,
+µc =
+X
+i∈Rc
+ωc
+i xs,i,
+Cs = 1
+2
+X
+c∈{F,B}
+X
+i∈Rc
+ωc
+i (xs,i −µc)(xs,i −µc)⊤.
+(2)
+Here, c ∈{F, B}, uc
+i denotes the number of pixels in patch
+i counted for class c, and ωc
+i is the corresponding class-
+normalized weight. For box prompts, foreground weights
+count only pixels inside the box, while background weights
+use the full patch area.
+From these statistics, we estimate the discriminative di-
+rection and bias:
+(Cs + Rs)ws = µF −µB,
+bs = −w⊤
+s
+ (1 −β)µB + βµF
+
+,
+(3)
+where Rs is a diagonal regularizer and β controls the posi-
+tion of the decision boundary between the class prototypes.
+Patches satisfying fs(xs,i) > 0, where fs(x) = w⊤
+s x +
+bs, are assigned to foreground, and the remaining patches
+to background. We enforce the original prompt constraints
+to obtain the completed binary support mask ys ∈{0, 1}N.
+For mask prompts, ys is obtained from the annotation.
+Unlike approaches that convert sparse prompts into
+masks using pretrained segmentation models such as SAM
+[26], this process relies only on the frozen DINOv3
+backbone [46], without auxiliary segmentation models or
+segmentation-specific training.
+3.2. Context-Conditioned Concept Transfer
+From the completed support mask ys, we compute fore-
+ground and background prototypes ps, ns and a class-
+balanced within-class covariance Ws, using uniform patch
+weights within each class. Each query is processed inde-
+pendently using only the support evidence and the current
+unlabeled query, without accessing query ground-truth la-
+bels or sharing statistics across queries.
+Support prototypes summarize the prompted concept,
+but direct query matching relies on absolute feature cor-
+respondence without explicitly capturing the foreground-
+background distinction in the query.
+We instead use
+completed support labels to identify oriented foreground-
+background feature differences and find compatible local
+query differences. Transferring relative contrast provides
+query-specific evidence before fitting the discriminator.
+Boundary-Contrast Query Candidates.
+We begin with
+neighboring support patch pairs crossing the foreground-
+background boundary. Let E∂
+s denote these pairs, oriented
+from foreground f to background b. Using the residual fea-
+tures Zs, we aggregate their local differences into a contrast
+direction:
+h =
+1
+|E∂s |
+X
+(f,b)∈E∂
+s
+zs,f −zs,b
+∥zs,f −zs,b∥2
+.
+(4)
+The direction h summarizes the oriented foreground-
+background contrast associated with the prompted concept
+on the support. We use it to score whether local feature dif-
+ferences in the query exhibit a compatible contrast:
+cuv = h⊤(zq,u −zq,v),
+(5)
+where (u, v) is a query patch pair at a predefined lo-
+cal offset. Subtraction cancels shared feature components,
+4
+
+
+reducing reliance on absolute correspondence.
+As the
+query difference is unnormalized, cuv reflects both con-
+trast alignment and magnitude. Transfer assumes DINOv3
+sufficiently preserves the target’s oriented foreground–
+background contrast across images, which may fail under
+strong context shifts or distractors with similar contrasts.
+We select a small fraction of query edges with the largest
+|cuv|. For each selected pair, the endpoint with the higher
+projection onto h provides foreground evidence, while the
+other provides background evidence.
+These provisional
+candidates reflect support-conditioned local contrasts rather
+than confirmed query labels, and require neither query an-
+notations nor intermediate region construction.
+Using the corresponding normalized features Xq, we ag-
+gregate foreground candidates by the coordinate-wise me-
+dian to obtain pq, and background candidates by the mean
+to obtain nq.
+Joint Discriminator Estimation.
+The support and query
+prototypes provide foreground-background evidence under
+different image contexts. However, combining prototype
+differences alone may yield unstable discriminative direc-
+tions when features vary substantially within each class or
+across images. We therefore combine the prototype differ-
+ences from both images while accounting for within-class
+variation and discrepancies between corresponding proto-
+types:
+δ = 1
+2
+
+(ps −ns) + (pq −nq)
+
+,
+H = Ws + 1
+8(ps −pq)(ps −pq)⊤
++ 1
+8(ns −nq)(ns −nq)⊤+ R.
+(6)
+Here, δ combines discriminative evidence from both im-
+ages. The matrix Ws reduces the influence of directions
+with high within-class variation on the support, while the
+two outer-product terms penalize directions along which
+corresponding support and query prototypes disagree. The
+matrix R is a diagonal regularizer. The factor 1/8 is mo-
+tivated by equal class weighting (1/2) and the between-
+context covariance term (1/4) for equally weighted sup-
+port and query statistics.
+We use support-only within-
+class covariance because query candidate labels are uncer-
+tain, yielding a regularized pooled-covariance approxima-
+tion rather than an empirical pooled covariance.
+The query-adaptive discriminative direction is then ob-
+tained by directly solving
+Hw = δ,
+(7)
+without gradient-based updates.
+Bias Calibration and Prediction.
+Once the query-
+adaptive direction w is estimated, segmentation requires a
+decision threshold. To account for differences between sup-
+port and query projection scores, we determine the bias us-
+ing completed support labels and unlabeled query scores.
+Let si = w⊤xs,i and qi = w⊤xq,i denote the support
+and query projection scores. We define two calibration an-
+chors:
+m = w⊤ps + ns + pq + nq
+4
+,
+τ = arg max
+t
+IoU (⊮[si > t], ys) .
+(8)
+The prototype midpoint m and support-optimal thresh-
+old τ provide complementary threshold references. The lat-
+ter is recomputed for each query-dependent w.
+We combine these anchors as c = (1−α)m+ατ, where
+α follows fixed prompt-backbone configurations, allowing
+context-dependent weighting for selected box or mask set-
+tings. We further define a contrast level g = max( 1
+2w⊤δ, ε)
+and estimate the bias by
+b = arg min
+˜b
+"
+1
+N
+N
+X
+i=1
+ |qi + ˜b| −g
+2 + (˜b + c)2
+#
+.
+(9)
+The first term is a two-margin surrogate for estimated
+contrast, without assuming a two-point query-score distri-
+bution. The second anchors the threshold to support–query
+evidence. We solve this one-dimensional objective without
+iterative mask refinement.
+The query scores are given by f(xq,i) = qi + b. We
+apply a global presence check to reject predictions whose
+foreground features show insufficient semantic compatibil-
+ity with the support foreground. Otherwise, the continuous
+score map is bilinearly upsampled to the original image res-
+olution and thresholded at zero to obtain the mask c
+Mq.
+4. Experiments
+4.1. Experimental Setup
+Benchmarks and metrics.
+We evaluate one-shot in-
+context segmentation with box, point, and mask prompts
+across semantic segmentation (COCO-20i [30, 39], LVIS-
+92i
+[18,
+32],
+CAMO
+[28],
+Chest
+X-Ray
+[8,
+23],
+and CVC-ColonDB [5]), part segmentation (PACO [43]
+and PASCAL-Part [10]), and personalized segmentation
+(DAVIS [42] and PerMIS [45]). Each episode contains one
+reference image and one query image. Dataset-level mIoU
+follows each benchmark’s native protocol, and the reported
+mean weights datasets equally.
+Following the multi-prompt evaluation settings [13, 35],
+applicable methods receive the same reference–query pairs
+and prompts.
+Boxes tightly enclose the reference fore-
+ground, points comprise five fixed-spread positive clicks,
+and masks provide the full reference annotation. Episodes
+5
+
+
+Table 1. One-shot multi-prompt segmentation with box, point, and mask prompts (mIoU in %, ↑). Points use five fixed-spread positive
+points. Gray scores indicate training-dataset overlap and are excluded from per-dataset ranking. The best eligible score is bold with
+light-gray highlighting and the second-best is underlined. Mean averages all nine datasets, including gray scores. FoRIS and INSID3 use
+SAM2 to convert box and point prompts into support masks. #Params counts all loaded models and M denotes millions.
+Semantic
+Part
+Personalized
+Method
+Encoder
+#Params CAMO COCO-20i ColonDB X-Ray LVIS-92i PACO PASCAL DAVIS PerMIS Mean
+Box
+Trained baselines
+SANSA
+SAM2
+251M
+71.43
+67.44
+12.74
+53.53
+26.46
+20.18
+34.82
+52.14
+42.95 42.41
+LabelAnything
+ViT-B
+117M
+53.48
+37.87
+11.79
+31.75
+14.79
+15.65
+31.31
+29.68
+14.38 26.74
+DINOv
+Swin-L
+225M
+29.02
+37.40
+9.49
+31.61
+14.18
+16.76
+33.15
+34.10
+13.15 24.32
+SEEM
+Focal-L
+341M
+20.89
+15.95
+10.39
+37.88
+8.34
+17.25
+31.47
+34.86
+25.37 22.49
+Training-free methods
+FoRIS
+DINOv3-B + SAM2
+310M
+68.02
+47.28
+21.94
+65.47
+25.19
+28.94
+43.74
+53.86
+47.64 44.68
+INSID3
+DINOv3-B + SAM2
+310M
+65.32
+45.59
+16.44
+32.99
+24.62
+26.54
+40.71
+49.41
+47.52 38.79
+FlexICS (Ours) DINOv3-B
+86M
+69.14
+44.43
+40.85
+72.38
+26.02
+29.02
+45.06
+55.01
+57.73 48.85
+Points
+Trained baselines
+SANSA
+SAM2
+251M
+71.42
+69.11
+10.93
+46.28
+26.44
+20.05
+35.43
+50.36
+40.64 41.19
+LabelAnything
+ViT-B
+117M
+53.64
+36.14
+11.56
+32.66
+14.59
+15.76
+31.78
+29.98
+14.97 26.79
+DINOv
+Swin-L
+225M
+47.55
+70.75
+9.57
+37.15
+23.26
+17.90
+35.72
+47.27
+23.90 34.79
+SEEM
+Focal-L
+341M
+50.96
+34.99
+10.68
+41.58
+13.22
+18.97
+34.92
+54.06
+59.40 35.42
+Training-free methods
+FoRIS
+DINOv3-B + SAM2
+310M
+70.30
+50.65
+21.91
+44.82
+27.63
+26.50
+37.93
+53.35
+48.08 42.35
+INSID3
+DINOv3-B + SAM2
+310M
+64.36
+46.71
+16.03
+32.14
+25.10
+24.35
+35.27
+48.74
+47.57 37.81
+FlexICS (Ours) DINOv3-B
+86M
+68.44
+53.73
+39.50
+82.99
+30.30
+32.21
+43.06
+50.47
+50.23 50.10
+Mask
+Trained baselines
+SANSA
+SAM2
+251M
+72.06
+70.14
+13.61
+63.94
+29.75
+21.95
+36.20
+57.02
+48.45 45.90
+LabelAnything
+ViT-B
+117M
+53.38
+45.95
+12.04
+30.69
+18.80
+16.41
+31.05
+35.97
+24.37 29.85
+DINOv
+Swin-L
+225M
+48.12
+71.13
+9.63
+36.77
+23.32
+18.47
+36.37
+47.24
+22.35 34.82
+SEEM
+Focal-L
+341M
+53.06
+37.53
+10.44
+43.11
+14.23
+19.38
+35.62
+55.17
+59.16 36.41
+Training-free methods
+FoRIS
+DINOv3-B
+86M
+71.45
+57.31
+19.03
+64.12
+33.86
+33.69
+51.67
+54.70
+49.11 48.33
+INSID3
+DINOv3-B
+86M
+65.79
+51.76
+15.94
+32.98
+29.93
+28.48
+42.89
+49.36
+46.67 40.42
+FlexICS (Ours) DINOv3-B
+86M
+70.41
+58.17
+43.28
+89.07
+38.89
+38.60
+56.62
+63.46
+68.20 58.52
+and prompts remain fixed across runs.
+Sampling and
+prompt-generation details are given in supplementary Sec-
+tions A.1–A.3.
+We additionally evaluate mask prompting on SUIM [22],
+iSAID [53, 55], MVTec AD [4], Surface, Trans10K-
+v2 [52], PolypGen [1], CVC-ClinicDB [6], ETIS-Larib [7],
+FIVES [24], DeepGlobe [16], and PartImageNet, giving 20
+datasets in total. Video evaluation is reported in supplemen-
+tary Section D.5.
+Baselines.
+The multi-prompt comparison includes trained
+methods SANSA [13], Label Anything [35], DINOv [29],
+and SEEM [61], alongside training-free FoRIS [20] and
+INSID3 [14]. Since the latter two require support masks,
+SAM2 converts their box and point prompts into masks.
+All three self-supervised methods use DINOv3-B/16 in this
+comparison, while FlexICS uses no auxiliary segmenter.
+The extended mask-prompt benchmark additionally
+compares Painter [49], SegGPT [50], SINE [31], Dif-
+fewS [59], SegIC [37], PerSAM [57], Matcher [32], and
+GF-SAM [56].
+Our GF-SAM reproduction uses public
+DINOv3-L/16 and SAM ViT-H checkpoints without IN-
+SID3 feature debiasing. Gray scores mark training-dataset
+overlap and are excluded from per-dataset rankings but re-
+6
+
+
+Table 2. One-shot mask-prompt segmentation (mIoU in %, ↑). Gray scores indicate training-split overlap and are excluded from per-
+dataset ranking. The best eligible score is bold with light-gray highlighting and the second-best is underlined. Mean averages all 20
+datasets, including gray scores. GF-SAM uses our DINOv3-L and SAM reproduction. #Params counts all loaded models and M denotes
+millions.
+Task-specific fine-tuning
+Mask-supervised
+Unsupervised
+Dataset
+Painter [49] SegGPT [50] SINE [31] DiffewS [59] SegIC [37] PerSAM [57] Matcher [32] GF-SAM [56] INSID3 [14] FoRIS [20] FlexICS
+(Ours)
+Encoder
+ViT
+ViT
+DINOv2
+Diffusion
+DINOv2
+SAM DINOv2+SAM DINOv3+SAM
+DINOv3
+DINOv3
+DINOv3
+#Params
+371M
+371M
+323M
+1290M
+433M
+641M
+945M
+944M
+303M
+303M
+303M
+Semantic
+COCO-20i
+32.67
+53.14
+64.49
+71.66
+70.80
+22.02
+51.81
+53.19
+57.60
+60.90
+61.14
+LVIS-92i
+10.57
+19.25
+31.29
+30.51
+39.95
+11.50
+33.00
+34.73
+41.80
+42.80
+45.16
+SUIM
+29.09
+34.90
+50.70
+48.90
+52.50
+28.70
+44.10
+49.37
+54.90
+59.10
+59.39
+iSAID
+23.22
+31.36
+38.33
+43.90
+46.80
+19.20
+35.44
+44.39
+52.10
+53.60
+54.07
+X-Ray
+34.34
+90.29
+41.31
+39.89
+30.79
+32.76
+74.62
+62.78
+78.80
+87.60
+89.37
+CAMO
+62.10
+66.62
+74.30
+65.70
+80.49
+41.35
+62.39
+77.00
+73.49
+73.74
+78.03
+MVTec
+13.72
+51.37
+35.67
+23.46
+11.96
+14.82
+24.84
+38.06
+42.55
+58.73
+62.29
+Surface
+32.11
+53.20
+29.54
+38.21
+27.73
+20.52
+35.91
+52.36
+56.73
+61.66
+64.94
+Trans10K-v2
+23.62
+43.82
+49.51
+58.69
+58.34
+41.08
+53.40
+56.70
+45.58
+52.87
+57.98
+PolypGen
+10.99
+31.03
+13.26
+15.34
+11.28
+11.59
+22.22
+29.87
+35.55
+39.21
+49.46
+ClinicDB
+11.78
+42.54
+15.87
+18.02
+12.87
+11.43
+28.09
+32.53
+37.94
+43.60
+60.23
+ColonDB
+9.71
+43.85
+10.56
+12.84
+9.74
+9.41
+25.02
+28.72
+39.01
+41.73
+51.25
+ETIS
+4.90
+26.71
+5.55
+5.84
+5.05
+4.81
+15.41
+18.22
+26.71
+32.51
+50.23
+Fundus
+9.62
+35.20
+9.83
+9.57
+9.57
+9.58
+9.16
+9.70
+12.18
+19.38
+34.71
+DeepGlobe
+5.97
+23.16
+5.63
+10.66
+8.96
+4.17
+6.37
+13.02
+18.09
+24.80
+24.36
+Part
+PASCAL
+34.66
+39.77
+36.20
+36.56
+39.72
+31.35
+42.90
+45.35
+50.50
+55.80
+57.31
+PACO
+14.10
+13.50
+23.30
+22.80
+25.90
+22.50
+34.70
+33.73
+38.70
+41.90
+42.50
+PartImageNet
+23.54
+33.67
+27.65
+26.97
+28.76
+23.30
+37.52
+31.42
+40.68
+45.78
+49.88
+Personalized
+PerMIS
+15.93
+71.53
+41.20
+31.86
+49.52
+45.68
+63.80
+48.34
+67.00
+58.75
+69.03
+DAVIS
+36.17
+61.52
+51.84
+46.59
+52.58
+48.48
+60.31
+54.64
+56.68
+56.60
+62.55
+Mean
+21.94
+43.32
+32.80
+32.90
+33.67
+22.71
+38.05
+40.71
+46.33
+50.55
+56.19
+tained in dataset means, which summarize the mixed eval-
+uation regimes rather than a strictly disjoint generalization
+setting. Baseline and configuration details appear in supple-
+mentary Sections A.4 and B.1–B.5.
+4.2. Main Results
+Multi-prompt segmentation.
+Table 1 shows that Flex-
+ICS achieves the highest nine-dataset mean with boxes,
+points, and masks, obtaining 48.85, 50.10, and 58.52 mIoU,
+respectively. These improve upon the strongest previous
+means by 4.17, 7.75, and 10.19 points, with the best eligible
+scores on 6/9, 6/9, and 8/9 datasets. Gains extend to Chest
+X-Ray with point prompts (+36.71 points over SANSA) and
+ColonDB with boxes (+18.91 points over FoRIS). With the
+same DINOv3-B backbone and complete support masks,
+FlexICS exceeds FoRIS and INSID3 by 10.19 and 18.10
+points, respectively, showing that its improvement is not
+explained by encoder choice or sparse-support completion
+alone.
+Scribble results and point-count comparisons are
+provided in supplementary Sections D.1 and D.4.
+Extended mask-prompt generalization.
+Table 2 evalu-
+ates 20 mask-prompt datasets with DINOv3-L. FlexICS
+achieves 56.19 mean mIoU, outperforming FoRIS (50.55)
+and INSID3 (46.33). It surpasses FoRIS on 19/20 datasets
+and achieves the best eligible score on 14/20, including all
+three part datasets. Five-shot results are provided in supple-
+mentary Sections D.2–D.3.
+4.3. Inference Efficiency
+Table 3 shows the lowest latency and peak memory usage
+for FlexICS under both prompt types. Relative to INSID3
+and FoRIS, FlexICS is approximately 10.9× and 21.6×
+faster for masks and 8.6× and 16.7× faster for boxes. It
+also requires no auxiliary segmenter for sparse prompts. In
+the separate component profile, concept transfer and thresh-
+old calibration together take only 2.39–2.49 ms per pair
+across the four prompt types, while feature extraction dom-
+inates the measured runtime. Full timing protocols, com-
+ponent measurements, and additional comparisons are pro-
+vided in supplementary Sections E.1–E.4.
+7
+
+
+4.4. Qualitative Results
+Figure 3 illustrates segmentation at different target granu-
+larities. In the selected CAMO examples, FlexICS identi-
+fies the camouflaged target where some baselines miss re-
+gions or include background. On PASCAL-Part, it better
+preserves the annotated aircraft engine rather than expand-
+ing to a larger aircraft region, while the DAVIS examples
+highlight visually similar distractors. Additional compar-
+isons and examples of prompt ambiguity are provided in
+supplementary Sections F.1–F.2.
+CAMO
+Mask
+CAMO
+Box
+CAMO
+Points
+PASCAL-Part
+Mask
+PASCAL-Part
+Box
+PASCAL-Part
+Points
+DAVIS
+Mask
+DAVIS
+Box
+DAVIS
+Points
+Support prompt
+Query
+SANSA
+FoRIS
+INSID3
+FlexICS (Ours)
+Ground truth
+Semantic
+Part
+Personalized
+Figure 3. Qualitative comparison across visual prompts. Exam-
+ples from semantic (CAMO), part (PASCAL-Part), and personal-
+ized (DAVIS) segmentation with mask, box, and point prompts.
+Pink and cyan indicate predicted and ground-truth masks, respec-
+tively.
+4.5. Component Ablation
+We evaluate component removals with a fixed DINOv3-B
+backbone and matched one-shot episodes. Table 4 reports
+box-prompt results on COCO-20i and PASCAL-Part, while
+supplementary Sections C.1–C.2 specify the replacement
+rules and extend the prompt-wise analysis.
+Removing the support discriminator lowers mean mIoU
+from 44.75 to 39.77, supporting the role of discriminative
+support completion. Removing query candidates produces
+the largest decrease, to 28.92, while removing joint covari-
+ance and decision calibration reduces the mean to 41.33 and
+43.99. These matched-backbone results support the com-
+plementary roles of support completion, query-conditioned
+evidence, and calibrated discrimination.
+Supplementary
+Sections C.3–C.7 organize the corresponding evidence, sen-
+sitivity analyses, and statistical details.
+Table 3.
+Inference efficiency with box and mask prompts.
+Measurements use 100 fixed PACO-Part support–query pairs at
+1024 × 1024 on an NVIDIA RTX 5090 with batch size 1 and
+10 warm-up runs. Timing includes fresh support/query encoding,
+prompt processing, segmentation, and output resizing without fea-
+ture caching, but excludes loading, input preprocessing, and data
+transfers. LabelAnything uses FP16 and other methods use BF16.
+D3-B denotes DINOv3-B/16 and SAM2 uses Hiera-L. Peak is
+maximum allocated GPU memory. Best and second-best results
+are bold and underlined.
+Method
+Encoder
+Runtime
+(ms) ↓
+Params
+(M) ↓
+Peak
+(GB) ↓
+Box
+SANSA
+SAM2
+55.63
+250.63
+1.84
+LabelAnything
+ViT-B/16
+52.66
+117.11
+3.07
+DINOv
+Swin-L
+256.67
+224.62
+5.88
+SEEM
+Focal-L
+122.33
+341.18
+2.29
+FoRIS [20]
+D3-B + SAM2
+707.66
+310.10
+2.35
+INSID3 [14]
+D3-B + SAM2
+362.01
+310.10
+2.35
+FlexICS (Ours)
+D3-B
+42.28
+85.67
+0.73
+Mask
+SANSA
+SAM2
+55.63
+250.63
+1.85
+LabelAnything
+ViT-B/16
+52.80
+117.11
+3.07
+DINOv
+Swin-L
+256.88
+224.62
+5.88
+SEEM
+Focal-L
+121.86
+341.18
+2.29
+FoRIS [20]
+D3-B
+696.77
+85.67
+1.11
+INSID3 [14]
+D3-B
+351.26
+85.67
+1.09
+FlexICS (Ours)
+D3-B
+32.22
+85.67
+0.54
+Table 4.
+Component ablations with box prompts (mIoU in
+%, ↑).
+All variants use the same frozen DINOv3-B backbone
+and matched one-shot episodes on COCO-20i and PASCAL-Part.
+Mean denotes the unweighted average over the two datasets. Best
+scores are bold with light-gray highlighting, and second-best
+scores are underlined.
+Variant
+COCO-20i
+PASCAL-Part
+Mean
+w/o Support discriminant
+37.78
+41.76
+39.77
+w/o Query candidates
+28.71
+29.12
+28.92
+w/o Joint covariance
+41.59
+41.07
+41.33
+w/o Decision calibration
+43.39
+44.58
+43.99
+FlexICS (Ours)
+44.43
+45.06
+44.75
+5. Conclusion
+We present FlexICS, a training-free approach to in-context
+segmentation that supports diverse visual prompts us-
+ing a single frozen DINOv3 backbone.
+By combining
+attention-guided evidence selection with direct discrimina-
+tive inference, FlexICS transfers target concepts without
+segmentation-specific training or auxiliary models. Exper-
+iments demonstrate strong generalization across tasks and
+8
+
+
+domains with substantially lower inference costs, show-
+ing that frozen self-supervised representations can support
+flexible segmentation through directly estimated decision
+boundaries. However, FlexICS may struggle with ambigu-
+ous prompts or foreground–background features that resist
+linear separation. It predicts one binary target mask at a
+time rather than jointly segmenting multiple concepts or in-
+stances. It also handles one target concept at a time, leav-
+ing multi-concept and instance-level segmentation for fu-
+ture work. Advances in self-supervised representations may
+further improve its robustness and flexibility.
+References
+[1] Sharib Ali, Debesh Jha, Noha Ghatwary, Stefano Realdon,
+Renato Cannizzaro, Osama E Salem, Dominique Lamarque,
+Christian Daul, Michael A Riegler, Kim V Anonsen, et al.
+A multi-centre polyp detection and segmentation dataset for
+generalisability assessment. Scientific Data, 10(1):75, 2023.
+6
+[2] Shir Amir, Yossi Gandelsman, Shai Bagon, and Tali Dekel.
+Deep vit features as dense visual descriptors. ECCVW What
+is Motion For?, 2022. 2
+[3] Adrien Bardes, Jean Ponce, and Yann LeCun. Vicregl: Self-
+supervised learning of local visual features. In Advances in
+Neural Information Processing Systems, 2022. 2
+[4] Paul Bergmann, Michael Fauser, David Sattlegger, and
+Carsten Steger.
+Mvtec ad—a comprehensive real-world
+dataset for unsupervised anomaly detection.
+In 2019
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 9584–9592. IEEE, 2019. 6
+[5] Jorge Bernal, Javier S´anchez, and Fernando Vilarino. To-
+wards automatic polyp detection with a polyp appearance
+model. Pattern Recognition, 45(9):3166–3182, 2012. 5
+[6] Jorge
+Bernal,
+F
+Javier
+S´anchez,
+Gloria
+Fern´andez-
+Esparrach, Debora Gil, Cristina Rodr´ıguez, and Fernando
+Vilari˜no.
+Wm-dova maps for accurate polyp highlighting
+in colonoscopy: Validation vs. saliency maps from physi-
+cians. Computerized medical imaging and graphics, 43:99–
+111, 2015. 6
+[7] Jorge Bernal, Nima Tajkbaksh, Francisco Javier Sanchez,
+Bogdan J Matuszewski, Hao Chen, Lequan Yu, Quentin
+Angermann, Olivier Romain, Bjørn Rustad, Ilangko Balas-
+ingham, et al.
+Comparative validation of polyp detection
+methods in video colonoscopy: results from the miccai 2015
+endoscopic vision challenge. IEEE transactions on medical
+imaging, 36(6):1231–1249, 2017. 6
+[8] Sema Candemir, Stefan Jaeger, Kannappan Palaniappan,
+Jonathan P Musco, Rahul K Singh, Zhiyun Xue, Alexandros
+Karargyris, Sameer Antani, George Thoma, and Clement J
+McDonald. Lung segmentation in chest radiographs using
+anatomical atlases with nonrigid registration. IEEE transac-
+tions on medical imaging, 33(2):577–590, 2013. 1, 5
+[9] Mathilde Caron, Hugo Touvron, Ishan Misra, Herv´e J´egou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing properties in self-supervised vision transformers.
+In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 9650–9660, 2021. 2
+[10] Xianjie Chen, Roozbeh Mottaghi, Xiaobai Liu, Sanja Fi-
+dler, Raquel Urtasun, and Alan Yuille.
+Detect what you
+can: Detecting and representing objects using holistic mod-
+els and body parts. In Proceedings of the IEEE conference on
+computer vision and pattern recognition, pages 1971–1978,
+2014. 5
+[11] Florent Chiaroni, Ali Ayub, and Ola Ahmad.
+Promi: An
+efficient prototype-mixture baseline for few-shot segmenta-
+tion with bounding-box annotations. In 2025 IEEE Inter-
+national Conference on Robotics and Automation (ICRA),
+pages 1669–1676. IEEE, 2025. 1, 2
+[12] Marius Cordts, Mohamed Omran, Sebastian Ramos, Timo
+Rehfeld,
+Markus Enzweiler,
+Rodrigo Benenson,
+Uwe
+Franke, Stefan Roth, and Bernt Schiele.
+The cityscapes
+dataset for semantic urban scene understanding. In Proceed-
+ings of the IEEE conference on computer vision and pattern
+recognition, pages 3213–3223, 2016. 1
+[13] Claudia Cuttano, Gabriele Trivigno, Giuseppe Averta, and
+Carlo Masone. Sansa: Unleashing the hidden semantics in
+sam2 for few-shot segmentation. Advances in Neural Infor-
+mation Processing Systems, 38:118923–118957, 2025. 2, 5,
+6
+[14] Claudia Cuttano, Gabriele Trivigno, Christoph Reich, Daniel
+Cremers, Carlo Masone, and Stefan Roth. Insid3: Training-
+free in-context segmentation with dinov3. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 21638–21648, 2026. 2, 6, 7, 8
+[15] Timoth´ee Darcet, Federico Baldassarre, Maxime Oquab,
+Julien Mairal, and Piotr Bojanowski. Cluster and predict la-
+tent patches for improved masked image modeling. Trans-
+actions on Machine Learning Research, 2025. 2
+[16] Ilke Demir, Krzysztof Koperski, David Lindenbaum, Guan
+Pang, Jing Huang, Saikat Basu, Forest Hughes, Devis Tuia,
+and Ramesh Raskar. Deepglobe 2018: A challenge to parse
+the earth through satellite images. In 2018 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition Work-
+shops (CVPRW), pages 172–17209. IEEE, 2018. 6
+[17] Miguel Espinosa, Chenhongyi Yang, Linus Ericsson, Steven
+McDonagh, and Elliot J Crowley. No time to train! training-
+free reference-based instance segmentation. arXiv preprint
+arXiv:2507.02798, 2025. 2
+[18] Agrim Gupta, Piotr Dollar, and Ross Girshick.
+Lvis: A
+dataset for large vocabulary instance segmentation. In 2019
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 5351–5359. IEEE, 2019. 5
+[19] Mark Hamilton, Zhoutong Zhang, Bharath Hariharan, Noah
+Snavely, and William T. Freeman. Unsupervised semantic
+segmentation by distilling feature correspondences. In In-
+ternational Conference on Learning Representations, 2022.
+2
+[20] Ming Hu, Jianfu Yin, Mingyu Dou, Miaomiao Zhang, Yao
+Wang, Cong Hu, Bingliang Hu, and Quan Wang. Foris: Pro-
+gressive foreground refinement for training-free in-context
+segmentation. arXiv preprint arXiv:2609.03384, 2026. 6, 7,
+8
+9
+
+
+[21] Fabian Isensee, Paul F Jaeger, Simon AA Kohl, Jens Pe-
+tersen, and Klaus H Maier-Hein. nnu-net: a self-configuring
+method for deep learning-based biomedical image segmen-
+tation. Nature methods, 18(2):203–211, 2021. 1
+[22] Md Jahidul Islam, Chelsey Edge, Yuyang Xiao, Peigen Luo,
+Muntaqim Mehtaz, Christopher Morse, Sadman Sakib Enan,
+and Junaed Sattar. Semantic segmentation of underwater im-
+agery: Dataset and benchmark. In 2020 IEEE/RSJ interna-
+tional conference on intelligent robots and systems (IROS),
+pages 1769–1776. IEEE, 2020. 6
+[23] Stefan Jaeger, Alexandros Karargyris, Sema Candemir, Les
+Folio, Jenifer Siegelman, Fiona Callaghan, Zhiyun Xue,
+Kannappan Palaniappan, Rahul K Singh, Sameer Antani,
+et al. Automatic tuberculosis screening using chest radio-
+graphs. IEEE transactions on medical imaging, 33(2):233–
+245, 2013. 5
+[24] Kai Jin, Xingru Huang, Jingxing Zhou, Yunxiang Li, Yan
+Yan, Yibao Sun, Qianni Zhang, Yaqi Wang, and Juan Ye.
+Fives: A fundus image dataset for artificial intelligence based
+vessel segmentation. Scientific data, 9(1):475, 2022. 6
+[25] Yannis Kaltampanidis, Alexandros Doumanoglou, and Dim-
+itrios Zarpalas.
+Which direction to choose?
+an analysis
+on the representation power of self-supervised vits in down-
+stream tasks. In World Conference on Explainable Artificial
+Intelligence, pages 376–399. Springer, 2025. 2
+[26] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao,
+Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer White-
+head, Alexander C Berg, Wan-Yen Lo, et al. Segment any-
+thing. In 2023 IEEE/CVF international conference on com-
+puter vision (ICCV), pages 3992–4003. IEEE, 2023. 2, 4
+[27] Tae-young Ko and Seung-ho Lee. Novel method of semantic
+segmentation applicable to augmented reality. Sensors, 20
+(6):1737, 2020. 1
+[28] Trung-Nghia Le, Tam V Nguyen, Zhongliang Nie, Minh-
+Triet Tran, and Akihiro Sugimoto. Anabranch network for
+camouflaged object segmentation. Computer vision and im-
+age understanding, 184:45–56, 2019. 5
+[29] Feng Li, Qing Jiang, Hao Zhang, Tianhe Ren, Shilong Liu,
+Xueyan Zou, Huaizhe Xu, Hongyang Li, Jianwei Yang,
+Chunyuan Li, Lei Zhang, and Jianfeng Gao.
+Visual in-
+context prompting. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+12861–12871, 2024. 2, 6
+[30] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays,
+Pietro Perona, Deva Ramanan, Piotr Doll´ar, and C Lawrence
+Zitnick. Microsoft coco: Common objects in context. In
+European conference on computer vision, pages 740–755.
+Springer, 2014. 5
+[31] Yang Liu, Chenchen Jing, Hengtao Li, Muzhi Zhu, Hao
+Chen, Xinlong Wang, and Chunhua Shen. A simple image
+segmentation framework via in-context examples. Advances
+in Neural Information Processing Systems, 37:25095–25119,
+2024. 2, 6, 7
+[32] Yang Liu, Muzhi Zhu, Hengtao Li, Hao Chen, Xinlong
+Wang, and Chunhua Shen.
+Matcher: Segment anything
+with one shot using all-purpose feature matching.
+In In-
+ternational Conference on Learning Representations, pages
+17904–17925, 2024. 2, 5, 6, 7
+[33] Jun Ma, Yuting He, Feifei Li, Lin Han, Chenyu You, and
+Bo Wang.
+Segment anything in medical images.
+Nature
+communications, 15(1):654, 2024. 1
+[34] Emmanuel Maggiori, Yuliya Tarabalka, Guillaume Charpiat,
+and Pierre Alliez. Can semantic labeling methods general-
+ize to any city? the inria aerial image labeling benchmark.
+In 2017 IEEE International geoscience and remote sensing
+symposium (IGARSS), pages 3226–3229. IEEE, 2017. 1
+[35] Pasquale De Marinis, Nicola Fanelli, Raffaele Scaringi,
+Emanuele Colonna, Giuseppe Fiameni, Gennaro Vessio, and
+Giovanna Castellano.
+Label anything:
+Multi-class few-
+shot semantic segmentation with visual prompts. In ECAI
+2025: 28th European Conference on Artificial Intelligence
+25-30 October 2025, Bologna, Italy-Including 14th Confer-
+ence on Prestigious Applications of Intelligent Systems (PAIS
+2025) Proceedings, pages 4016–4023. SAGE Publications, 1
+Oliver’s Yard, 55 City Road, London, EC1Y 1SP, 2025. 2, 5,
+6
+[36] John McCormac, Ankur Handa, Andrew Davison, and Ste-
+fan Leutenegger. Semanticfusion: Dense 3d semantic map-
+ping with convolutional neural networks. In 2017 IEEE In-
+ternational Conference on Robotics and automation (ICRA),
+pages 4628–4635. IEEE, 2017. 1
+[37] Lingchen Meng, Shiyi Lan, Hengduo Li, Jose M Alvarez,
+Zuxuan Wu, and Yu-Gang Jiang.
+Segic: Unleashing the
+emergent correspondence for in-context segmentation.
+In
+European Conference on Computer Vision, pages 203–220.
+Springer, 2024. 2, 6, 7
+[38] Gerhard Neuhold, Tobias Ollmann, Samuel Rota Bulo, and
+Peter Kontschieder. The mapillary vistas dataset for semantic
+understanding of street scenes. In Proceedings of the IEEE
+international conference on computer vision, pages 4990–
+4999, 2017. 1
+[39] Khoi Nguyen and Sinisa Todorovic. Feature weighting and
+boosting for few-shot segmentation. In 2019 IEEE/CVF in-
+ternational conference on computer vision (ICCV), pages
+622–631. IEEE, 2019. 5
+[40] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy V.
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel HAZIZA, Francisco Massa, Alaaeldin El-Nouby,
+Mido Assran, Nicolas Ballas, Wojciech Galuba, Russell
+Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael
+Rabbat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herve Je-
+gou, Julien Mairal, Patrick Labatut, Armand Joulin, and Pi-
+otr Bojanowski. DINOv2: Learning robust visual features
+without supervision. Transactions on Machine Learning Re-
+search, 2024. Featured Certification. 2
+[41] Kirill Paramonov, Jia-Xing Zhong, Umberto Michieli, Ji-
+joong Moon, and Mete Ozay. Swiss dino: Efficient and ver-
+satile vision framework for on-device personal object search.
+In 2024 IEEE/RSJ International Conference on Intelligent
+Robots and Systems (IROS), pages 2564–2571. IEEE, 2024.
+2
+[42] Federico Perazzi, Jordi Pont-Tuset, Brian McWilliams, Luc
+Van Gool, Markus Gross, and Alexander Sorkine-Hornung.
+A benchmark dataset and evaluation methodology for video
+object segmentation. In Proceedings of the IEEE conference
+10
+
+
+on computer vision and pattern recognition, pages 724–732,
+2016. 5
+[43] Vignesh Ramanathan, Anmol Kalia, Vladan Petrovic, Yi
+Wen, Baixue Zheng, Baishan Guo, Rui Wang, Aaron Mar-
+quez, Rama Kovvuri, Abhishek Kadian, et al. Paco: Parts
+and attributes of common objects.
+In 2023 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 7141–7151. IEEE, 2023. 5
+[44] Antoni Rosinol, Marcus Abate, Yun Chang, and Luca Car-
+lone. Kimera: an open-source library for real-time metric-
+semantic localization and mapping. In 2020 IEEE interna-
+tional conference on robotics and automation (ICRA), pages
+1689–1696. IEEE, 2020. 1
+[45] Dvir Samuel, Rami Ben-Ari, Matan Levy, Nir Darshan, and
+Gal Chechik.
+Where’s waldo: Diffusion features for per-
+sonalized segmentation and retrieval. Advances in Neural
+Information Processing Systems, 37:128160–128181, 2024.
+5
+[46] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Fed-
+erico Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khali-
+dov, Marc Szafraniec, Seung Eun Yi, Michael Ramamon-
+jisoa, Francisco Massa, Daniel HAZIZA, Luca Wehrstedt,
+Jianyuan Wang, Timoth´ee Darcet, Th´eo Moutakanni, Leonel
+Sentana, Claire Roberts, Andrea Vedaldi, Jamie Tolan, John
+Brandt, Camille Couprie, Julien Mairal, Herve Jegou, Patrick
+Labatut, and Piotr Bojanowski. DINOv3. Transactions on
+Machine Learning Research, 2026. Featured Certification.
+2, 3, 4
+[47] Mikhail Sizintsev, Niluthpol Chowdhury Mithun, Han-Pang
+Chiu, Supun Samarasekera, and Rakesh Kumar. Long-range
+augmented reality with dynamic occlusion rendering. IEEE
+Transactions on Visualization and Computer Graphics, 27
+(11):4236–4244, 2021. 1
+[48] Junjue Wang, Zhuo Zheng, Ailong Ma, Xiaoyan Lu, and
+Yanfei Zhong. LoveDA: A remote sensing land-cover dataset
+for domain adaptive semantic segmentation.
+In Thirty-
+fifth Conference on Neural Information Processing Systems
+Datasets and Benchmarks Track (Round 2), 2021. 1
+[49] Xinlong Wang, Wen Wang, Yue Cao, Chunhua Shen, and
+Tiejun Huang. Images speak in images: A generalist painter
+for in-context visual learning. In 2023 IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 6830–6839. IEEE, 2023. 2, 6, 7
+[50] Xinlong Wang, Xiaosong Zhang, Yue Cao, Wen Wang,
+Chunhua Shen, and Tiejun Huang. Seggpt: Segmenting ev-
+erything in context. arXiv preprint arXiv:2304.03284, 2023.
+2, 6, 7
+[51] Jamie Watson, Mohamed Sayed, Zawar Qureshi, Gabriel J
+Brostow, Sara Vicente, Oisin Mac Aodha, and Michael Fir-
+man.
+Virtual occlusions through implicit depth.
+In 2023
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 9053–9064. IEEE, 2023. 1
+[52] Enze Xie, Wenjia Wang, Wenhai Wang, Peize Sun, Hang Xu,
+Ding Liang, and Ping Luo. Segmenting transparent object in
+the wild with transformer. arXiv preprint arXiv:2101.08461,
+2021. 6
+[53] Xiwen Yao, Qinglong Cao, Xiaoxu Feng, Gong Cheng, and
+Junwei Han.
+Scale-aware detailed matching for few-shot
+aerial image semantic segmentation. IEEE Transactions on
+Geoscience and Remote Sensing, 60:1–11, 2021. 6
+[54] Fisher Yu, Haofeng Chen, Xin Wang, Wenqi Xian, Yingying
+Chen, Fangchen Liu, Vashisht Madhavan, and Trevor Dar-
+rell. Bdd100k: A diverse driving dataset for heterogeneous
+multitask learning. In 2020 IEEE/CVF conference on com-
+puter vision and pattern recognition (CVPR), pages 2633–
+2642. IEEE, 2020. 1
+[55] Syed Waqas Zamir, Aditya Arora, Akshita Gupta, Salman
+Khan, Guolei Sun, Fahad Shahbaz Khan, Fan Zhu, Ling
+Shao, Gui-Song Xia, and Xiang Bai. isaid: A large-scale
+dataset for instance segmentation in aerial images.
+arXiv
+preprint arXiv:1905.12886, 2019. 1, 6
+[56] Anqi Zhang, Guangyu Gao, Jianbo Jiao, Chi H Liu, and Yun-
+chao Wei. Bridge the points: Graph-based few-shot segment
+anything semantically. Advances in neural information pro-
+cessing systems, 37:33232–33261, 2024. 2, 6, 7
+[57] Renrui Zhang, Zhengkai Jiang, Ziyu Guo, Shilin Yan, Junt-
+ing Pan, Hao Dong, Yu Qiao, Gao Peng, and Hongsheng Li.
+Personalize segment anything model with one shot. In In-
+ternational Conference on Learning Representations, pages
+18250–18279, 2024. 2, 6, 7
+[58] Jinghao Zhou, Chen Wei, Huiyu Wang, Wei Shen, Cihang
+Xie, Alan Yuille, and Tao Kong. ibot: Image bert pre-training
+with online tokenizer. In International Conference on Learn-
+ing Representations, 2022. 2
+[59] Muzhi Zhu, Yang Liu, Zekai Luo, Chenchen Jing, Hao Chen,
+Guangkai Xu, Xinlong Wang, and Chunhua Shen. Unleash-
+ing the potential of the diffusion model in few-shot semantic
+segmentation. Advances in Neural Information Processing
+Systems, 37:42672–42695, 2024. 6, 7
+[60] Adrian Ziegler and Yuki M. Asano. Self-supervised learning
+of object parts for semantic segmentation. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 14502–14511, 2022. 2
+[61] Xueyan Zou, Jianwei Yang, Hao Zhang, Feng Li, Linjie Li,
+Jianfeng Wang, Lijuan Wang, Jianfeng Gao, and Yong Jae
+Lee. Segment everything everywhere all at once. In Ad-
+vances in Neural Information Processing Systems, 2023. 2,
+6
+11

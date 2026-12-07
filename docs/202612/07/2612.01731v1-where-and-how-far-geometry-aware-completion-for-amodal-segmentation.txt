@@ -1,0 +1,999 @@
+Where and How Far: Geometry-Aware Completion for Amodal Segmentation
+Xinyue Chen, Jiayuan Huang, Chao Wang,
+Chengan Che, Sophia Tsoka, Luis C. Garcia-Peraza-Herrera
+Department of Informatics, King’s College London, UK
+xinyue.1.chen@kcl.ac.uk, jiayuan.1.huang@kcl.ac.uk, chao.wang@kcl.ac.uk,
+chengan.che@kcl.ac.uk, sophia.tsoka@kcl.ac.uk, luis_c.garcia_peraza_herrera@kcl.ac.uk
+Abstract
+Amodal segmentation, which aims to predict the complete
+object mask covering both visible and occluded regions, is
+important for understanding full object structure and spatial
+extent in complex scenes. Direct amodal prediction is under-
+constrained, since the visible observation is consistent with
+many complete shapes. Recent completion-first methods alle-
+viate this ambiguity by synthesizing the whole-object appear-
+ance using generative priors, but provide little explicit geome-
+try for where the object could continue and where completion
+could stop. We observe that occluded regions attach to specific
+segments of the visible contour and vary widely in extent, so
+neither uniform nor fixed-range expansion can recover them.
+Guided by this analysis, we propose GEODE, a GEOmetry-
+aware completion-first framework that makes geometry ex-
+plicit during both object completion and mask DEcoding
+through a two-stage proposal-and-anchoring design. During
+object completion, GEODE generates the whole-object shape
+jointly with appearance to capture variable extents, and uses
+the shape to guide appearance synthesis. During mask decod-
+ing, it predicts a positive-boundary map marking the visible-
+contour segments where the object continues behind an oc-
+cluder and conditions amodal mask prediction on it. Without
+COCO-A supervision, our completion-only model achieves
+state-of-the-art zero-shot performance, with the largest gain
+on KINS invisible mIoU (+14.75 pp). Adapted to COCO-
+A alone, the full GEODE outperforms the previous state of
+the art on COCO-A and the unseen BSDS-A benchmark by
+1.75 pp and 2.81 pp in invisible mIoU, respectively. Overall,
+GEODE shows that a generative whole-object proposal and an
+explicit positive-boundary map provide complementary evi-
+dence for recovering occluded objects.
+1
+Introduction
+Inferring the complete physical extent of objects from par-
+tially occluded observations remains a key challenge in ro-
+bust scene understanding and robotic perception (Yang et al.
+2025; Ozguroglu et al. 2024; Gao et al. 2023; Li et al. 2022;
+Li and Malik 2016; Zhu et al. 2017). This capability is critical
+across a spectrum of high-stakes applications, from collision
+avoidance in autonomous driving (Sekkat et al. 2024; Bre-
+itenstein and Fingscheidt 2022; Qi et al. 2019) to seamless
+digital-physical interactions in augmented reality (Ao et al.
+2025; Xu, Zhang, and Shi 2024) and safe clinical deploy-
+ment of medical robotics (Shi et al. 2025), where accurately
+anticipating hazardous anatomical structures hidden beneath
+surgical instruments or overlapping tissue is of paramount
+importance (Ho et al. 2026). Amodal segmentation formal-
+izes this perceptual ability by requiring a model to predict
+the full object mask, including both visible and occluded
+regions.
+Despite its significance, amodal segmentation remains
+formidably challenging due to severe data limitations
+and fundamental geometric ambiguities. First, amodal
+datasets (Zhu et al. 2017; Qi et al. 2019; Mohan and Valada
+2022; Follmann et al. 2019) are several orders of magnitude
+smaller than conventional segmentation datasets (Lin et al.
+2014), and expert annotations for occluded parts are inher-
+ently subjective, often conflicting when depicting regions
+with complex shapes and large occlusions (Zhu et al. 2017).
+Second, predicting invisible geometry is an inherently ill-
+posed and under-constrained problem. That is, a single visi-
+ble mask can be physically consistent with multiple plausible
+occluded regions. Consequently, accurate occlusion reason-
+ing is severely hindered by substantial shape ambiguity.
+Scarcity of real-world annotations is alleviated in recent
+state-of-the-art methods that leverage generative models and
+synthetic data. For example, pix2gestalt (Ozguroglu et al.
+2024) utilizes a synthetic dataset and a conditional latent dif-
+fusion model to hallucinate whole-object appearances, while
+SDAmodal (Zhan et al. 2024) exploits a pretrained Stable
+Diffusion (Rombach et al. 2022) model as a feature extractor
+to harness large-scale generative priors. However, as these
+generative approaches are primarily optimized for RGB ap-
+pearance realism and texture continuity, they inherently en-
+tangle underlying shape with color and texture and over-
+look the fundamental role of object boundaries in occlusion
+reasoning (Sec. 3). These limitations leave two coupled geo-
+metric questions unresolved: where the object could continue
+behind an occluder, and how far the completion should ex-
+tend. As occluded regions are physically anchored to specific
+segments of the visible contour, identifying these segments
+(positive boundary, Figure 1) reveals the direction of ex-
+pansion, thereby significantly constraining the vast space of
+plausible amodal completions. Depth information provides
+ordered geometric evidence that can help distinguish posi-
+tive boundaries and explicitly guide the accurate expansion
+of the segmentation mask to the occluded region. However,
+identifying these segments alone does not determine how far
+completion should extend, because completion extent varies
+arXiv:2612.01731v1  [cs.CV]  1 Dec 2026
+
+
+widely. This motivates an explicit shape representation that
+carries extent information.
+In view of the above, we propose GEODE, a geometry-
+aware completion-first framework with a two-stage proposal-
+and-anchoring design. GEODE makes geometry explicit at
+both stages in complementary roles. During object com-
+pletion, it jointly denoises a signed-distance-field (SDF)
+shape state with whole-object appearance to form a glob-
+ally coherent proposal that represents variable completion
+extent, and uses the evolving shape estimate to guide appear-
+ance synthesis. During mask decoding, it uses a predicted
+positive-boundary map to anchor the completion proposal
+to the corresponding visible-contour segments. By combin-
+ing a generative whole-object proposal with this predicted
+positive-boundary map, our design reduces the model’s re-
+liance on appearance alone. We refer to the completion-only
+model, evaluated without downstream amodal supervision,
+as GEODE-Comp, and reserve GEODE for the full two-stage
+model trained with COCO-A supervision. Our contributions
+are summarized as follows:
+• Empirical Analysis. We provide an analysis showing that
+occluded regions are not uniformly distributed, but in-
+stead attach to a localized subset of the visible contour
+that can be predicted from geometry, while the extent
+varies widely. We further show that an explicit SDF pre-
+serves this extent information under latent compression
+more effectively than appearance-only or binary states.
+• GEODE Framework. We propose a geometry-aware
+completion-first framework in which the complete shape
+is generated jointly with appearance rather than rep-
+resented only implicitly in RGB. Amodal decoding is
+then conditioned on the predicted positive-boundary map,
+which anchors the whole-object proposal to the visible
+contour.
+• State-of-the-Art Performance. We show that GEODE-
+Comp sets a new state of the art on amodal segmentation
+benchmarks (COCO-A, BSDS-A, and KINS) in the zero-
+shot setting, with a significant invisible mIoU increase of
+14.75 percentage points on KINS.
+2
+Related Work
+2.1
+Amodal segmentation and amodal completion
+Amodal segmentation aims to predict a mask that covers
+both visible and occluded parts of the whole object. Ex-
+tending conventional modal segmentation, prior work has
+studied this problem at different levels, including amodal in-
+stance segmentation (Li and Malik 2016), semantic amodal
+segmentation (Zhu et al. 2017), and amodal panoptic seg-
+mentation (Mohan and Valada 2022). Across these settings,
+the model should infer invisible object regions from par-
+tial visible evidence, surrounding context, and learned shape
+priors. Amodal completion is closely related to amodal seg-
+mentation, but this term is used with slightly different mean-
+ings across the literature. Some works (Ling et al. 2020;
+Zheng et al. 2021; Zhan et al. 2024) treat amodal comple-
+tion as mask-level completion, where the visible mask of
+the target object is given and the goal is to infer its amodal
+mask. Other works (Bowen et al. 2021; Xu, Zhang, and Shi
+2024; Ozguroglu et al. 2024) define amodal completion at
+the appearance level, aiming to synthesize the full appear-
+ance of occluded objects. In addition, Zhan et al. (Zhan et al.
+2020) propose a scene de-occlusion framework that jointly
+addresses both mask and appearance completion. Many ear-
+lier approaches (Chen et al. 2023; Li et al. 2023; Ling et al.
+2020; Sun, Kortylewski, and Yuille 2022; Xiao et al. 2021;
+Gao et al. 2023) learn to extrapolate occluded regions from
+visible cues using supervised annotations and, in some cases,
+category-specific shape priors. This dependence can limit
+transfer beyond the categories and domains represented dur-
+ing training. For instance, Xiao et al. (Xiao et al. 2021) and
+C2F-Seg (Gao et al. 2023) leverage category-specific shape
+priors to predict plausible amodal masks, which limits their
+ability to generalize to the zero-shot setting. More recently,
+foundation-model-based methods (Ozguroglu et al. 2024;
+Liu et al. 2025; Tai et al. 2025) have explored amodal seg-
+mentation on top of large pretrained backbones with synthetic
+training data, enabling evaluation on real-world downstream
+datasets without adaptation using their amodal annotations.
+2.2
+Completion-first amodal segmentation
+A recent and effective paradigm for amodal segmentation
+is completion-first amodal segmentation, where the model
+first reconstructs the whole object from its visible region and
+then derives the amodal mask from the synthesized whole
+object. Pix2gestalt (Ozguroglu et al. 2024) is a representa-
+tive completion-first method. It adopts a conditional latent
+diffusion model to synthesize whole-object appearance from
+partial observations and then obtains amodal masks from
+the synthesized completion. Related to this paradigm, Ao
+et al. (Ao et al. 2025) further explore open-world amodal
+appearance completion and introduce a training-free frame-
+work that combines language-guided object localization, oc-
+clusion analysis, and diffusion-based inpainting to complete
+objects specified by flexible text queries.
+2.3
+Diffusion priors and geometry-aware
+occlusion reasoning
+Diffusion models (Ho, Jain, and Abbeel 2020; Song et al.
+2020) have become powerful generative priors for image
+synthesis. Latent diffusion models (Rombach et al. 2022)
+further improve efficiency by performing denoising in the
+latent space of a pretrained autoencoder and support flexible
+conditioning mechanisms for image generation, inpainting,
+and other synthesis tasks. These properties make diffusion
+models attractive for amodal completion, where the goal is to
+generate plausible invisible regions under occlusion. Exist-
+ing methods use diffusion priors either to synthesize whole-
+object appearance (Ozguroglu et al. 2024) or to provide pre-
+trained features for mask prediction (Zhan et al. 2024). How-
+ever, plausible appearance completion does not necessarily
+guarantee accurate amodal mask prediction, especially when
+the task requires precise reasoning about where the object
+should continue.
+Occlusion reasoning is inherently geometric, depending
+not only on object appearance but also on scene layout,
+
+
+boundaries, relative depth, and structural continuity. Recent
+depth foundation models (Yang et al. 2024a,b; Lin et al.
+2025) provide geometry-aware representations that gener-
+alize across diverse scenes. In this work, we use comple-
+mentary geometric representations at the two stages: an ex-
+plicit shape state represents complete shape and extent during
+diffusion-based completion, while a positive-boundary pre-
+dictor converts frozen depth features into a compact positive-
+boundary cue for mask decoding.
+3
+Motivating Analysis
+Previous amodal completion infers an object’s full extent
+from its visible part. We argue that this framing misses a fun-
+damental structural property of the task: occluded regions are
+not uniformly distributed around the visible object, but ex-
+tend in specific directions and by varying amounts. Through
+two observations, we establish (i) that the occluded region
+attaches to a subset of visible contour, which can be pre-
+dicted from geometry features, and (ii) that an appearance-
+only completion lacks continuous distance representations
+that preserve extent information under spatial compression.
+3.1
+Occluded regions attach to specific contour
+segments that can be predicted from geometry
+Let mv, ma ∈{0, 1}H×W denote the visible and amodal
+masks, with mv ≤ma, and let mo = ma \ mv denote
+the occluded region. We write ∂mv for the visible contour.
+At the analysis resolution 256 × 256, we define the positive
+boundary as b+ = ∂mv ∩Dilate(mo, 4) and the remaining
+visible contour as b−= ∂mv \ b+. Thus, b+ specifies the
+contour segments to which mo attaches. Because RGB values
+have no ordered front-back semantics, local RGB contrast
+cannot by itself determine occlusion order. Relative depth
+provides such an ordered cue.
+On COCO-A, b+ occupies only 45.0% of the visible con-
+tour on average. The occluded region attaches through a
+limited contour subset rather than arising from uniform ex-
+pansion around the entire visible object. Correctly locating
+b+ is consequently important for deciding where completion
+may continue.
+The ground-truth positive boundary is unavailable at infer-
+ence. We train the same supervised predictor to recover b+
+from the image and mv with varying geometry evidence:
+none, the depth descriptor derived from DA3 (Lin et al.
+2025), or frozen DA3 intermediate features. We evaluate b+
+with boundary-tolerant F1 at a two-pixel tolerance. Formal
+definitions are provided in the supplement.
+We obtained the results on COCO-A test set: baseline
+without the geometric input achieves 0.776 b+ F1, and DA3
+features improve b+ F1 over explicit DA3 depth descriptor,
+reaching 0.878 rather than 0.852 b+ F1. This shows that the
+intermediate representation from the depth estimator retains
+positive-boundary evidence that is weakened in its scalar
+depth output. A broader comparison of DA3 with alternative
+representations is provided in the supplement.
+Visible 𝑚!
+Positive Boundary 𝒃"
+Negative Boundary 𝒃#
+(a) Positive-boundary illustration
+Visible 𝒎𝒗
+(b) Geometry makes 𝒃# predictable
+RGB
+Depth
+Visible Region
+Occluded Region
+Positive-Boundary Prediction (𝒃"𝑭𝟏↑)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+RGB + 𝒎𝒗
++ depth
++ features
+0.776
+0.852
+0.878
+similar appearance
+→ambiguous 𝑏#
+target farther |
+occluder nearer
+→observable 𝑏#
+Occluded 𝒎𝒐
+Figure 1: Positive-boundary localization. The target and
+occluder are shown with the same RGB. Local RGB contrast
+does not determine their front-back order, whereas depth
+provides an ordered cue for identifying the visible-contour
+segments b+ where the target continues behind the occluder.
+3.2
+An explicit SDF preserves shape extent under
+latent compression
+b+ identifies where completion may attach, but it does not
+determine how far the expansion continues. For p ∈b+,
+the local extent e(p) = dist(p, ∂ma) has a median of 11px
+and a 90th percentile of 55px on COCO-A, showing that a
+fixed expansion from b+ cannot recover the occluded region.
+We therefore infer a spatially varying yet globally coher-
+ent complete-shape proposal rather than extend each point
+independently. A controlled diagnostic in the supplement
+further shows that providing ground-truth b+ largely alle-
+viates wrong-direction expansion but still leaves substantial
+overshoot past the far amodal boundary.
+Completion models such as pix2gestalt (Ozguroglu et al.
+2024) already provide a whole-object appearance prior by
+conditioning RGB diffusion on spatial VAE encodings of the
+input image and mv, together with a global CLIP embed-
+ding. However, mv describes only the observed silhouette,
+the CLIP embedding is global and non-spatial, and an RGB-
+only denoising objective does not require the latent state to
+encode the complete shape explicitly. As a result, geometry
+cues may be present in the appearance latent, but only in a
+representation entangled with color and texture.
+To analyze the representational gap, we construct three
+states for the same whole-object training instance at the
+common 32 × 32 latent resolution: zx
+0 = sE(xtar), zbin
+0
+=
+P(ma), zs
+0 = γP(SDF(ma)), where xtar is the whole-
+object appearance target, E is the frozen VAE encoder, P is
+8× average pooling, and s and γ are the appearance- and
+shape-channel scale factors. We use the deterministic poste-
+rior mean rather than a sampled VAE latent, thereby isolating
+representational content from VAE sampling noise. At each
+p ∈b+, a ridge regressor predicts e(p) from the four-channel
+appearance latent, whereas the single-channel binary and
+SDF states are evaluated directly.
+Two representational limits emerge (see the supplement).
+First,theappearance statezx
+0 recoverse(p)substantially more
+weakly than an explicit shape channel, suggesting that an
+RGB-only state carries complete geometry only implicitly,
+
+
+entangled with color and texture. We next ask which explicit
+shape representation is suitable for the latent bottleneck. A
+binary amodal mask only indicates whether each location
+belongs to the object. Its local value saturates (i.e., 1) once
+a latent cell lies entirely inside the object, regardless of how
+far it is from the boundary, whereas the pooled SDF keeps
+varying with distance to the amodal contour. This motivates
+using an SDF as the explicit shape representation during
+completion.
+4
+Method
+4.1
+Problem definition
+Given an RGB image x ∈RH×W ×3 and the visible mask
+mv ∈{0, 1}H×W of a target object, our goal is to predict
+its amodal mask ma ∈{0, 1}H×W , covering both visible
+and occluded regions. The amodal mask can be written as
+ma = mv ∪mo, where mo ∈{0, 1}H×W denotes the mask
+of the occluded object part. The task is formulated as ˆma ≈
+fθ(x, mv), where ˆma is the predicted amodal mask and fθ
+denotes the amodal segmentation model.
+4.2
+Method overview
+As shown in Figure 2, GEODE follows a proposal-and-
+anchoring pipeline. First, the disentangled completion mod-
+ule denoises a complete SDF shape channel jointly with the
+appearance latent, and the shape estimate guides appearance
+synthesis at every denoising step (Sec. 4.3). Second, a su-
+pervised positive-boundary predictor P+ predicts ˆb+. The
+mask decoder combines this map with the completion pro-
+posal, the image latent, and mv to predict the amodal mask
+directly (Sec. 4.4). The training objectives are described in
+Sec. 4.5. The completion stage can also operate indepen-
+dently as GEODE-Comp: without COCO-A supervision, it
+extracts an amodal mask by thresholding non-white pixels in
+the decoded whole-object RGB.
+4.3
+Disentangled completion
+This stage produces a globally coherent whole-object pro-
+posal that makes complete shape explicit. Motivated by
+Sec. 3.2, we augment the appearance latent with a signed-
+distance-field (SDF) shape channel and denoise the two
+jointly, so the evolving shape estimate can guide appearance
+synthesis. Here disentanglement refers to separating shape
+from appearance across the latent state and output heads
+while still denoising them jointly.
+Concretely, the completion module is built on a pretrained
+image-conditioning latent diffusion model (Ozguroglu et al.
+2024). Let E and D denote the pretrained VAE encoder and
+decoder. Given an occluded image x and its corresponding
+whole-object appearance target xtar, we encode the latter
+as zx
+0 = sE(xtar), where s is the pretrained latent scale
+factor. We represent the corresponding complete structure by
+a signed distance field and construct zs
+0 = γP
+ SDF(ma)
+
+,
+γ = 4. The joint clean target is z0 = [zx
+0; zs
+0]. The SDF
+provides a spatial target for the complete shape, which is
+inferred jointly with appearance from (x, mv).
+Following the standard diffusion forward process, we sam-
+ple a timestep t and Gaussian noise ϵ = [ϵx; ϵs] and form
+zt = √¯αt z0 + √1 −¯αt ϵ, where ¯αt is the cumulative noise
+schedule. We encode the occluded image and visible mask
+as spatial conditions zx
+v and zm
+v , and obtain the image-level
+condition eclip = Ec(x) from a frozen CLIP image encoder
+Ec. A shared U-Net backbone produces a feature map ht.
+Two output heads then predict shape and appearance noise:
+hs = Hs(ht), ˆϵs = Ws(hs), (af, bf) = Wf(hs),
+ˆϵr = Hr
+ (1 + af) ⊙ht + bf
+
+.
+(1)
+Here, Hs and WS form the shape head, Wf predicts the
+scale residual af and shift bf used for feature-wise linear
+modulation (FiLM) (Perez et al. 2018), and Hr denotes the
+RGB head. During completion training, with probability 0.5,
+we feed a detached one-step estimate of zs
+0 back to the U-Net
+as shape self-conditioning (Chen, Zhang, and Hinton 2022).
+The shape head is computed first and modulates the ap-
+pearance head through FiLM, so appearance is synthesized
+conditioned on the current shape estimate. The shape chan-
+nel is part of the joint diffusion state: it is refined with ap-
+pearance and carried across denoising steps by shape self-
+conditioning, so it also conditions generation at inference.
+At inference, both latent components are sampled jointly
+from Gaussian noise by a K-step DDIM reverse process, pro-
+ducing the RGB latent ˆzx
+0 and the SDF shape channel ˆzs
+0. The
+sampled RGB and shape components form a whole-object
+completion proposal for the mask decoder. The shape chan-
+nel provides explicit structural evidence rather than serving
+directly as the final segmentation output. The RGB compo-
+nent is decoded for visualization: ˆxtar = D(ˆzx
+0/s).
+4.4
+Positive-boundary-guided mask decoding
+The completion stage provides a whole-object proposal con-
+ditioned on x and mv. This conditioning anchors the proposal
+to the visible portion of the target object, but generative plau-
+sibility does not guarantee that its occluded region attaches
+to the correct contour segments. Following Secs. 3.1 and 3.2,
+we combine this proposal with a predicted positive-boundary
+map that explicitly localizes the relevant contour segments.
+Given x, a frozen DA3 encoder (Lin et al. 2025) first
+extracts g = Φgeo(x). A supervised positive-boundary pre-
+dictor P+ then combines g with x and mv to produce
+ˆb+ = P+(x, mv, g) ∈[0, 1]H×W .
+(2)
+P+ is trained on the positive-boundary target defined in
+Sec. 3, then frozen during segmentation adaptation.
+We also encode the observed image as zx
+v = sE(x) to
+retain direct appearance evidence that need not be reproduced
+exactly by the generative proposal. Let U(·) denote bilinear
+alignment to the decoder resolution. The decoder input is
+u0 = [U(ˆzx
+0); U(ˆzs
+0); U(zx
+v); mv; ˆb+],
+pa = Dseg(u0).
+(3)
+Thus, u0 has 11 channels. These inputs play complementary
+roles: (ˆzx
+0, ˆzs
+0) provides a global appearance-and-shape pro-
+posal, zx
+v preserves observed appearance, ˆb+ provides a local
+positive-boundary constraint, and mv identifies the known
+object region. The decoder predicts the complete amodal
+mask directly: ˆma = I[σ(pa) > τ], where τ = 0.5 is the
+mask threshold. Ground-truth b+ is used only to train P+.
+
+
+ℰ
+ℰ𝑐
+Latent Diffusion U-Net🔥
+C
+C
+VAE
+Encoder
+𝑥
+𝑚!
+𝑥"#$
+𝑚#
+CLIP Encoder
+𝑧!
+%
+𝑧!
+&
+𝑧'
+%
+𝑧'
+(
+𝑧'
+𝑧)̂
+𝜖$̂
+𝜖(̂
+𝑧'
+(
+𝑧
+𝓛𝑴𝑺𝑬
+𝒓
+𝓛𝑴𝑺𝑬
+𝒔
+Diffusion Process
+Denoising Process
+C
+Concatenation
+RGB 
+Head 
+Output
+Shape 
+Head 
+Output
+FiLM Modulation
+SDF +
+AvgPool
+𝑈(̂𝑧'
+()
+Segmentation U-Net
+𝑥
+𝑚!
+𝓛𝒔𝒆𝒈= 𝓛𝑩𝑪𝑬+ 𝓛𝑫𝒊𝒄𝒆
+*𝑚#
+🔥
+DA3 Encoder
+🔥
+Trainable
+Frozen
+Completion Stage
+Segmentation Stage
+𝑏* Predictor
+𝑈(̂𝑧'
+%)
+𝑚!
+C
+,𝑏*
+𝑈(𝑧!
+%)
+C
+Figure 2: Overview of GEODE. Completion Stage (left): Given the input image x and visible mask mv, a CLIP image encoder
+(Ec) and a VAE encoder produce the conditioning signals. An amodal signed distance field is pooled to form the latent shape
+target zs
+0. The diffusion U-Net denoises the joint target [zx
+0; zs
+0] with an RGB head and a shape head. Shape features modulate the
+RGB head through FiLM, allowing the evolving structural representation to guide appearance synthesis. Segmentation Stage
+(right): A frozen predictor converts DA3 features into the positive-boundary probability map ˆb+. A U-Net decoder combines
+the K-step RGB–shape completion latent with the observed-image latent, mv, and ˆb+ to predict the amodal mask ˆma.
+4.5
+Training objectives
+GEODE is optimized in two stages. The first stage trains
+the disentangled completion model on paired occluded and
+whole-object images. Before the second stage, we train
+the positive-boundary predictor from Sec. 3.1 on COCO-
+A and freeze it as P+. Its positive-boundary objective is the
+sum of class-balanced BCE and soft Dice losses within a
+narrow visible-contour band, then the predictor is frozen.
+The second stage freezes the completion model and trains
+the positive-boundary-guided decoder for amodal segmen-
+tation. In the first stage, both noise components use the
+standard ϵ-prediction objective, Lrgb = E ∥ϵr −ˆϵr∥2
+2 and
+Lshape = E ∥ϵs −ˆϵs∥2
+2. To preserve the SDF sign struc-
+ture in image space, we recover the clean shape ˆzs
+0 = (zs
+t −
+√1 −¯αt ˆϵs)/√¯αt and apply a sigmoid to obtain ˆms, giving
+an auxiliary loss Laux = LDice( ˆms, ma)+ξLBCE( ˆms, ma).
+The complete first-stage objective is
+Lcomp = Lrgb + λsLshape + λa¯αtLaux.
+(4)
+Weighting the auxiliary term by ¯αt reduces its influence
+when the clean shape estimate is unreliable at high noise
+levels. We use λs = 1, λa = 0.5, and ξ = 0.5.
+In the second stage, the decoder predicts the amodal prob-
+ability map σ(pa) and is supervised directly by ma. We
+optimize a weighted BCE together with soft Dice,
+Lseg = Lw
+BCE(pa, ma) + λdLDice(σ(pa), ma),
+(5)
+where λd = 1. During this stage, only the segmentation
+decoder is optimized. The decoder receives the final latent
+produced by the same K-step DDIM process used at evalu-
+ation, so it learns from an aligned sampled proposal without
+adapting the generative prior to COCO-A.
+5
+Experiments
+5.1
+Experimental setup
+Datasets.
+We train the whole-object completion model on
+the pix2gestalt occlusion dataset (Ozguroglu et al. 2024)
+(837K synthetically occluded and whole-object image pairs)
+and evaluate downstream amodal segmentation on three real-
+world benchmarks. COCO-A (Zhu et al. 2017) is our main
+benchmark: 5,000 COCO (Lin et al. 2014) images split
+2,500/1,250/1,250 for training, validation, and testing. We
+further report on the BSDS-A (Zhu et al. 2017) 200-image
+and KINS (Qi et al. 2019) 7,517-image test splits. Inputs
+are resized to 256×256. GEODE-Comp runs only the SDF-
+guided completion stage on the pix2gestalt occlusion dataset,
+and GEODE additionally trains P+ and the mask decoder on
+COCO-A only, so BSDS-A and KINS results measure cross-
+dataset transfer.
+Evaluation metrics.
+Following prior work (Ozguroglu
+et al. 2024; Zhan et al. 2024), we report dataset-level mean
+IoU (mIoU). Amodal mIoU is computed as P
+i | ˆ
+Ma,i ∩
+Ma,i|/ P
+i | ˆ
+Ma,i ∪Ma,i|. Because this score can be dom-
+inated by the visible region, we also report invisible mIoU
+on the occluded region Minv,i = Ma,i \ Mv,i following
+SDAmodal (Zhan et al. 2024), computed as P
+i | ˆ
+Minv,i ∩
+Minv,i|/ P
+i | ˆ
+Minv,i ∪Minv,i| with ˆ
+Minv,i = ˆ
+Ma,i \ Mv,i.
+Implementation details.
+GEODE is trained in two stages
+on 2 NVIDIA A100 GPUs with AdamW and an effective
+batch size of 128. Stage 1 fine-tunes the completion model
+on the pix2gestalt dataset for 10 epochs (lr 1×10−5, 100-step
+
+
+Method
+Zero-shot
+COCO-A
+BSDS-A
+KINS
+Amodal
+Invisible
+Amodal
+Invisible
+Amodal
+Invisible
+pix2gestalt∗(Ozguroglu et al. 2024)
+✓
+81.75
+52.22
+82.42
+55.97
+74.08
+22.62
+GEODE-Comp (ours)
+✓
+83.93
+54.98
+84.24
+56.08
+75.91
+37.37
+SDAmodal∗(Zhan et al. 2024)
+90.73
+71.65
+88.09
+66.05
+91.61
+47.00
+SAMBA† (Liu et al. 2025)
+84.92
+57.80
+79.61
+56.00
+84.34
+50.71
+GEODE (ours)
+91.99
+73.40
+89.50
+68.86
+88.77
+49.70
+Table 1: Quantitative comparison with previous methods. We report amodal and invisible mIoU on three datasets, grouped
+by supervision setting. GEODE-Comp consists only of our completion stage and obtains its mask by thresholding, without
+COCO-A supervision. GEODE is the full two-stage model adapted with COCO-A amodal annotations, so its BSDS-A and
+KINS columns measure cross-dataset transfer. Results marked with † are reproduced by us under the same evaluation protocol.
+Results marked with ∗are evaluated with official code or checkpoint. Best result within each group is in bold.
+linear warm-up). Stage 2 trains the mask decoder on COCO-
+A for 25 epochs (lr 1 × 10−4, warm-up then cosine decay).
+Both training and evaluation build the decoder input with the
+same K = 8 deterministic DDIM steps (η = 0, guidance
+scale 3). At test time, we draw three samples and aggregate
+them by per-pixel majority vote, evaluate with EMA weights,
+and binarize the predicted amodal probability at τ = 0.5.
+5.2
+Performance comparison
+Table 1 compares GEODE-Comp in the zero-shot setting and
+GEODE in the supervised setting against prior methods on
+COCO-A, BSDS-A, and KINS.
+Zero-shot evaluation.
+As shown in Table 1, GEODE-
+Comp outperforms the baseline pix2gestalt (Ozguroglu et al.
+2024) on COCO-A by 2.18 pp and 2.76 pp in amodal and in-
+visible mIoU, respectively. On KINS, where objects are heav-
+ily truncated street-scene instances, GEODE-Comp achieves
+a larger improvement of 14.75 pp in invisible mIoU over
+pix2gestalt. These gains show that explicit complete-shape
+priors help most in heavily occluded domains. Qualitatively
+(Figure 3), pix2gestalt tends to over- or under-extend the
+completed appearance, and these errors are inherited by its
+thresholded mask. GEODE-Comp produces more accurate
+masks with the help of the explicit shape representation.
+Supervised adaptation.
+When adapted to COCO-A using
+amodal annotations, GEODE achieves 91.99 amodal mIoU
+and 73.40 invisible mIoU, surpassing SDAmodal (Zhan et al.
+2024) which uses a strong Stable Diffusion 2.1 (Rombach
+et al. 2022) as the feature extractor. The gains are also re-
+flected qualitatively: as shown in Figure 4, GEODE expands
+the visible mask toward the positive-boundary side, the phys-
+ically plausible direction of occlusion reasoning, producing
+more accurate amodal predictions.
+5.3
+Analysis
+Ablation of core components.
+Table 2 evaluates the con-
+tribution of each component by progressively adding the
+SDF shape branch, mask decoder, and predicted positive-
+boundary map to the baseline. The SDF branch improves
+amodal/invisible mIoU by 2.18/2.76 pp, indicating that ex-
+plicit shape modeling benefits completion. Adding the mask
+SDF branch Mask decoder Pred. b+ Amodal Invisible
+81.75
+52.22
+✓
+83.93
+54.98
+✓
+85.03
+57.68
+✓
+✓
+86.29
+59.19
+✓
+✓
+✓
+91.99
+73.40
+Table 2: Ablation of core components. Masks in the top
+two rows are read directly from the completion model via
+thresholding, and the rest from the learned decoder. Amodal
+and invisible mIoU (%) on COCO-A. Best in bold.
+decoder gives a larger gain (+3.28/+5.46 pp over the base-
+line), showing the benefit of adapting the completion repre-
+sentation to mask prediction. Finally, the predicted ˆb+ input
+yields a further 5.70/14.21 pp improvement in amodal/in-
+visible mIoU, demonstrating the benefit of explicit evidence
+to correct location errors in the generative proposal.
+Is the generative proposal necessary for amodal de-
+coding?
+In Table 2, the two largest effects both sit on
+the decoder side: the learned decoder alone already lifts
+the baseline to 85.03/57.68, and the predicted positive-
+boundary map contributes the single largest increment,
++5.70/+14.21 pp in amodal/invisible mIoU on top of the
+SDF branch and mask decoder. Since the decoder and ˆb+
+together account for most of the improvement, it is natural
+to ask whether the generative completion proposal still con-
+tributes anything beyond them. To test this, we evaluate a
+no-completion variant in which the decoder is given only
+the image, the visible mask mv, and the predicted positive-
+boundary map ˆb+, but not the completion latent U(ˆzx
+0, ˆzs
+0).
+Removing the proposal lowers performance to 85.92 amodal
+and 67.03 invisible mIoU, compared with 91.99/73.40 for
+the full model, showing that the generative proposal pro-
+vides extent evidence that the decoder cannot recover from
+(x, mv,ˆb+) alone.
+Why predict b+ instead of fusing geometry features?
+The key design choice is the interface between the geom-
+etry model and the mask decoder. Raw DA3 features are rich
+
+
+Input Image
+Input Modal Mask
+pix2gestalt
+pix2gestalt
+Ours
+Ours
+GT Amodal Mask
+Figure 3: Qualitative comparison with completion-first pix2gestalt. We visualize both completed object appearance and the
+RGB-thresholded amodal mask. All samples are from COCO-A (Zhu et al. 2017).
+Input Image
+Input Modal Mask
+SDAmodal
+SAMBA
+Ours
+GT Amodal Mask
+Figure 4: Qualitative comparison with COCO-A-adapted methods. Amodal masks predicted by SDAmodal, SAMBA, and
+our GEODE on COCO-A (Zhu et al. 2017).
+but describe the entire scene, leaving the decoder to identify
+the task-relevant directions from a high-dimensional tensor.
+Instead, predicted b+ provides the single observable quan-
+tity identified by our motivating analysis as one interpretable
+channel. Feeding the decoder this predicted map rather than
+the raw DA3 features improves invisible mIoU by 2.91 pp
+and amodal mIoU by 0.40 pp.
+6
+Conclusion
+We present GEODE, a geometry-aware two-stage framework
+for amodal segmentation. Our analysis identifies two comple-
+mentary constraints: the completion should capture a plau-
+sible global shape and attach to the correct segments of the
+visible contour. GEODE follows a proposal-and-anchoring
+design. An SDF-guided diffusion state proposes the complete
+shape jointly with appearance, conditioned on the image and
+visible mask, and a frozen geometry module predicts ˆb+
+so that the mask decoder can anchor and correct this pro-
+posal. These two stages combine a global completion pro-
+posal with local evidence about where the object continues
+behind the occluder. Experiments show that GEODE-Comp
+outperforms the state of the art in the zero-shot setting, estab-
+lishing the benefit of making shape explicit during generative
+completion. With COCO-A supervision, the full GEODE
+model achieves competitive performance by combining this
+proposal with positive-boundary-guided mask decoding.
+Limitation and future work.
+Supervised fine-tuning on a
+specific dataset reduces cross-domain transferability, as the
+learned geometric priors may overfit to the source distribu-
+tion. Future work will explore domain-agnostic geometric
+representations to improve robustness and extend the frame-
+work to video amodal segmentation, where temporal conti-
+nuity offers additional constraints for occlusion reasoning.
+
+
+References
+Ao, J.; Jiang, Y.; Ke, Q.; and Ehinger, K. A. 2025. Open-
+world amodal appearance completion.
+In Proceedings of
+the Computer Vision and Pattern Recognition Conference,
+6490–6499.
+Bowen, R. S.; Chang, H.; Herrmann, C.; Teterwak, P.; Liu, C.;
+and Zabih, R. 2021. Oconet: Image extrapolation by object
+completion. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2307–2317.
+Breitenstein, J.; and Fingscheidt, T. 2022.
+Amodal
+cityscapes: a new dataset, its generation, and an amodal
+semantic segmentation challenge baseline. In 2022 IEEE
+Intelligent Vehicles Symposium (IV), 1018–1025. IEEE.
+Chen, J.; Niu, L.; Zhang, J.; Si, J.; Qian, C.; and Zhang,
+L. 2023. Amodal instance segmentation via prior-guided ex-
+pansion. In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 37, 313–321.
+Chen, T.; Zhang, R.; and Hinton, G. 2022.
+Analog bits:
+Generating discrete data using diffusion models with self-
+conditioning. arXiv preprint arXiv:2208.04202.
+Follmann, P.; König, R.; Härtinger, P.; Klostermann, M.; and
+Böttger, T. 2019. Learning to see the invisible: End-to-end
+trainable amodal instance segmentation. In 2019 IEEE Win-
+ter Conference on Applications of Computer Vision (WACV),
+1328–1336. IEEE.
+Gao, J.; Qian, X.; Wang, Y.; Xiao, T.; He, T.; Zhang, Z.;
+and Fu, Y. 2023. Coarse-to-fine amodal segmentation with
+shape prior. In Proceedings of the IEEE/CVF international
+conference on computer vision, 1262–1271.
+Ho, J.; Jain, A.; and Abbeel, P. 2020. Denoising diffusion
+probabilistic models. Advances in neural information pro-
+cessing systems, 33: 6840–6851.
+Ho, N.; Le, L.; Nguyen, T.-H.; Nguyen, T.; Liu, X.; and Bagci,
+U. 2026. Seeing Through the Tool: A Controlled Benchmark
+for Occlusion Robustness in Foundation Segmentation Mod-
+els. arXiv preprint arXiv:2604.11711.
+Li, K.; and Malik, J. 2016.
+Amodal instance segmenta-
+tion. In European Conference on Computer Vision, 677–693.
+Springer.
+Li, Z.; Ye, W.; Jiang, T.; and Huang, T. 2022. 2D amodal in-
+stance segmentation guided by 3D shape prior. In European
+Conference on Computer Vision, 165–181. Springer.
+Li, Z.; Ye, W.; Jiang, T.; and Huang, T. 2023. GIN: Generative
+invariant shape prior for amodal instance segmentation. IEEE
+Transactions on Multimedia, 26: 3924–3936.
+Lin, H.; Chen, S.; Liew, J.; Chen, D. Y.; Li, Z.; Shi, G.; Feng,
+J.; and Kang, B. 2025. Depth anything 3: Recovering the vi-
+sual space from any views. arXiv preprint arXiv:2511.10647.
+Lin, T.-Y.; Maire, M.; Belongie, S.; Hays, J.; Perona, P.;
+Ramanan, D.; Dollár, P.; and Zitnick, C. L. 2014. Microsoft
+coco: Common objects in context. In European conference
+on computer vision, 740–755. Springer.
+Ling, H.; Acuna, D.; Kreis, K.; Kim, S. W.; and Fidler, S.
+2020. Variational amodal object completion. Advances in
+Neural Information Processing Systems, 33: 16246–16257.
+Liu, Z.; Qiao, L.; Chu, X.; Ma, L.; and Jiang, T. 2025. To-
+wards efficient foundation model for zero-shot amodal seg-
+mentation. In Proceedings of the Computer Vision and Pat-
+tern Recognition Conference, 20254–20264.
+Mohan, R.; and Valada, A. 2022. Amodal panoptic seg-
+mentation. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 21023–21032.
+Ozguroglu, E.; Liu, R.; Surís, D.; Chen, D.; Dave, A.; Tok-
+makov, P.; and Vondrick, C. 2024.
+pix2gestalt: Amodal
+segmentation by synthesizing wholes. In 2024 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 3931–3940. IEEE Computer Society.
+Perez, E.; Strub, F.; De Vries, H.; Dumoulin, V.; and
+Courville, A. 2018. Film: Visual reasoning with a general
+conditioning layer. In Proceedings of the AAAI conference
+on artificial intelligence, volume 32.
+Qi, L.; Jiang, L.; Liu, S.; Shen, X.; and Jia, J. 2019. Amodal
+instance segmentation with kins dataset. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 3014–3023.
+Rombach, R.; Blattmann, A.; Lorenz, D.; Esser, P.; and Om-
+mer, B. 2022. High-resolution image synthesis with latent
+diffusion models. In Proceedings of the IEEE/CVF confer-
+ence on computer vision and pattern recognition, 10684–
+10695.
+Sekkat, A. R.; Mohan, R.; Sawade, O.; Matthes, E.; and
+Valada, A. 2024. Amodalsynthdrive: A synthetic amodal
+perception dataset for autonomous driving. IEEE Robotics
+and Automation Letters, 9(11): 9597–9604.
+Shi, R.; Liu, Z.; Duan, L.; and Jiang, T. 2025. Amodal seg-
+mentation for laparoscopic surgery video instruments. Sens-
+ing and Imaging, 26(1): 79.
+Song, Y.; Sohl-Dickstein, J.; Kingma, D. P.; Kumar, A.; Er-
+mon, S.; and Poole, B. 2020. Score-based generative model-
+ing through stochastic differential equations. arXiv preprint
+arXiv:2011.13456.
+Sun, Y.; Kortylewski, A.; and Yuille, A. 2022. Amodal seg-
+mentation through out-of-task and out-of-distribution gen-
+eralization with a Bayesian model. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 1215–1224.
+Tai, W.-E.; Shih, Y.-L.; Sun, C.; Wang, Y.-C. F.; and Chen,
+H.-T. 2025. Segment anything, even occluded. In Proceed-
+ings of the Computer Vision and Pattern Recognition Con-
+ference, 29385–29394.
+Xiao, Y.; Xu, Y.; Zhong, Z.; Luo, W.; Li, J.; and Gao, S. 2021.
+Amodal segmentation based on visible region segmentation
+and shape prior. In Proceedings of the AAAI Conference on
+Artificial Intelligence, volume 35, 2995–3003.
+Xu, K.; Zhang, L.; and Shi, J. 2024. Amodal completion
+via progressive mixed context diffusion. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 9099–9109.
+Yang, L.; Kang, B.; Huang, Z.; Xu, X.; Feng, J.; and Zhao, H.
+2024a. Depth anything: Unleashing the power of large-scale
+unlabeled data. In Proceedings of the IEEE/CVF conference
+on computer vision and pattern recognition, 10371–10381.
+
+
+Yang, L.; Kang, B.; Huang, Z.; Zhao, Z.; Xu, X.; Feng, J.;
+and Zhao, H. 2024b. Depth anything v2. Advances in Neural
+Information Processing Systems, 37: 21875–21911.
+Yang, Y.; Guo, Y.-C.; Huang, Y.; Zou, Z.-X.; Yu, Z.; Li, Y.;
+Cao, Y.-P.; and Liu, X. 2025. Holopart: Generative 3d part
+amodal segmentation. arXiv preprint arXiv:2504.07943.
+Zhan, G.; Zheng, C.; Xie, W.; and Zisserman, A. 2024.
+Amodal ground truth and completion in the wild. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, 28003–28013.
+Zhan, X.; Pan, X.; Dai, B.; Liu, Z.; Lin, D.; and Loy, C. C.
+2020. Self-supervised scene de-occlusion. In Proceedings
+of the IEEE/CVF conference on computer vision and pattern
+recognition, 3784–3792.
+Zheng, C.; Dao, D.-S.; Song, G.; Cham, T.-J.; and Cai, J.
+2021. Visiting the invisible: Layer-by-layer completed scene
+decomposition. International Journal of Computer Vision,
+129(12): 3195–3215.
+Zhu, Y.; Tian, Y.; Metaxas, D.; and Dollár, P. 2017. Semantic
+amodal segmentation. In Proceedings of the IEEE conference
+on computer vision and pattern recognition, 1464–1472.

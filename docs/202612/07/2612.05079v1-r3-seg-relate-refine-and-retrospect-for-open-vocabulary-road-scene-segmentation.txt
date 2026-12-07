@@ -1,0 +1,2348 @@
+R3-Seg: Relate, Refine, and Retrospect
+for Open-Vocabulary Road-Scene Segmentation
+Dianyu Yin1, Guanxi Fu, Mengfan Liu1, Xuefei Yu, Hesheng Wang1*
+1Shanghai Jiaotong University (sjtu.edu.cn)
+R³-seg
+0
+20
+40
+60
+29.17
+0.02
+49.49
+Unseen
+dino.txt
+7-class FT
+R³-Seg
+0
+5
+10
+10.76
+6.81
+dino.txt
+R³-Seg
+0
+5
+10
+11.68
+7.26
+dino.txt
+R³-Seg
+0
+5
+10
+6.65
+4.44
+dino.txt
+R³-Seg
+0
+20
+40
+60
+30.10
+58.24
+Domain Shift
+dino.txt
+R³-Seg
+Figure 1. R3-Seg: robustness and cross-domain transfer. Left: selected qualitative comparisons under reduced brightness (blue)
+and contrast (pink), together with two Cityscapes-to-VOC transfer examples (yellow). Prediction pairs show dino.txt (left) and
+R3-Seg (right). Right: Unseen reports Cityscapes unseen-class mIoU (↑), comparing pretrained dino.txt, seven-class fine-tuning,
+and our model. The three VOC class-pair plots report pairwise confusion rates (↓), illustrating improved discrimination between
+semantically similar categories. Domain Shift reports the unweighted mean mIoU over ACDC, BDD100K, and Mapillary Vistas
+(↑). All transfer results are obtained without target-dataset fine-tuning. Scores are percentages.
+Abstract
+Open-vocabulary road-scene segmentation,
+gaining
+much attention in autonomous driving recently, requires
+generalization to both unseen categories and new vi-
+sual domains.
+However, appearance shifts can dis-
+rupt the pretrained alignment between pixel features
+and category semantics. Supervision over a limited set
+of categories can also bias adaptation toward super-
+vised classes.
+To address these challenges, we pro-
+pose R3-Seg, a model that uses category relations to
+transfer semantic knowledge beyond supervised classes,
+while preserving pretrained pixel-semantic alignment.
+It integrates a graph attention network, refinement of
+pixel-category alignment, and cross-view knowledge
+retrospection to enhance cross-domain and unseen-
+category generalization. Across the Cityscapes, ACDC,
+BDD100K, and Mapillary Vistas datasets, R3-Seg ob-
+tains average mIoUs of 59.92% and 62.07% under the
+inductive and transductive protocols, respectively. Both
+averages are the highest among the compared methods.
+Meanwhile, R3-Seg retains over 95% of its clean-input
+mIoU under an 80% reduction in either brightness or
+contrast, which demonstrates strong stability and ro-
+bustness.
+*Corresponding author.
+1. Introduction
+Semantic segmentation supports visual perception for
+autonomous driving by segmenting objects and regions
+in road scenes at the pixel level. In real-world scenes, re-
+liable segmentation models should be capable of adapt-
+ing to changing environments and recognizing unfa-
+miliar objects beyond those annotated during training.
+However, due to variations in weather, illumination, and
+location, the visual–language alignment established dur-
+ing pretraining can be easily disrupted [25], while super-
+vision over a limited set of categories can bias task adap-
+tation toward the training vocabulary [28]. These chal-
+lenges highlight the need for open-vocabulary semantic
+segmentation methods that generalize to both new envi-
+ronments and unseen categories.
+Recent OVSS methods have improved the quality
+of domain-shift segmentation through prompt tuning of
+pretrained models and refinement of pixel–text similar-
+ity maps. These advances support recognition beyond
+annotated categories and improve robustness to domain
+shifts [25, 28]. However, these approaches do not fully
+exploit the rich semantic information encoded in cate-
+gory text representations, particularly the relationships
+between different categories that could support vocabu-
+lary generalization. A central challenge is to generalize
+relational patterns learned from seen categories to sup-
+port semantic knowledge transfer to unseen categories.
+1
+arXiv:2612.05079v1  [cs.CV]  3 Dec 2026
+
+
+This transfer should also preserve original reliable pixel-
+level visual–language alignment.
+To address these challenges, we propose R3-Seg, a
+unified framework that integrates vocabulary transfer,
+dense visual–language correspondence, and scene trans-
+fer. The main contributions of R3-Seg are as follows:
+• We develop relation-guided vocabulary expansion to
+support recognition of categories beyond the anno-
+tated training set.
+• We combine scene adaptation with spatial and seman-
+tic refinement to improve segmentation consistency
+and reduce ambiguity between categories.
+• We introduce knowledge retrospection to preserve
+pretrained semantics and support generalization to
+new visual domains.
+We
+evaluate
+R3-Seg
+on
+Cityscapes,
+ACDC,
+BDD100K, and Mapillary Vistas using pixel annota-
+tions for only seven Cityscapes categories. Under the
+inductive protocol (unseen class names withheld during
+training), R3-Seg obtains mIoU scores of 64.96%,
+57.40%, 54.26%, and 63.07% on the four datasets
+respectively. It achieves state-of-the-art mIoU among
+the compared methods on all four datasets, exceeding
+the strongest compared baseline by an average of 2.97
+percentage points. Under the transductive protocol (un-
+seen class names available during training), the average
+reaches 62.07%, exceeding the strongest compared
+transductive baseline, CAT-Seg, by 10.81 percentage
+points. Further photometric stress tests on Cityscapes
+show that R3-Seg retains over 95% of its clean-input
+mIoU under 80% reductions in brightness or contrast,
+which demonstrates its adaptability to these photometric
+perturbations.
+2. Related work
+To realize open-vocabulary road-scene segmentation
+across changing environments and unseen categories,
+we need to address three key aspects: vocabulary trans-
+fer through semantic relations, visual–language corre-
+spondence, and scene transfer and knowledge preserva-
+tion. We review existing studies along these three direc-
+tions.
+2.1. Vocabulary Transfer through Semantic Re-
+lations
+Vocabulary transfer requires representations for cat-
+egories without pixel-level supervision. Existing stud-
+ies have utilized rich semantic text meaning to distin-
+guish categories.
+For example, Dino.txt [9] enables
+language-based recognition by aligning text with frozen
+DINOv2 features. HyperCLIP [15] adjusts text embed-
+dings in hyperbolic space to improve open-vocabulary
+recognition. PADing [4] synthesizes unseen-class fea-
+tures from semantic representations. KG-OVRSeg [5],
+working on a knowledge graph, reduces semantic am-
+biguity by removing overlapping nodes from class sub-
+graphs and averaging the remaining node embeddings,
+without relation-conditioned message passing.
+These studies highlight the role of semantic repre-
+sentations in generalizing beyond annotated categories.
+However, these approaches do not fully exploit the dis-
+tinct semantics of different inter-category relations for
+further generalization to unseen categories.
+Our ap-
+proach addresses this limitation through predicate-aware
+graph propagation, where relation types explicitly guide
+knowledge transfer between categories.
+2.2. Dense Visual–Language Correspondence
+Dense visual–language correspondence refers to
+matching visual features at each pixel with text rep-
+resentations of candidate categories. Establishing reli-
+able correspondence requires resolving spatially frag-
+mented segmentation and ambiguity among competing
+categories. Some studies improve pixel–text alignment
+through multilevel features or multiple text prompts.
+Cascade-CLIP [13] aligns multilevel visual features
+with text embeddings through cascaded decoding. OT-
+Seg [11] uses optimal transport to match multiple text
+prompts with pixels. Other studies improve dense corre-
+spondence through cost-volume modeling. CAT-Seg [2]
+aggregates image–text similarities across spatial and
+class dimensions. DPSeg [26] combines textual and vi-
+sual prompts to construct cost volumes and guide decod-
+ing.
+Another line of work uses spatial structure and con-
+text to refine visual representations. VR-CLIP [6] com-
+bines local spatial modeling with semantic guidance.
+CorrCLIP [24] reconstructs patch correlations to im-
+prove spatial consistency. CASS [10] distills spectral
+graph structure to capture object-level context. These
+approaches already exploit spatial or category interac-
+tions; our focus is class-shared local refinement fol-
+lowed by text-guided comparison of alternative category
+evidence at each position.
+2.3. Scene Transfer and Knowledge Preservation
+Scene
+transfer
+must
+accommodate
+appearance
+changes while retaining pretrained semantic responses.
+ZegCLIP [28] reduces seen-class overfitting through
+lightweight adaptation of CLIP for dense prediction.
+CP-CLIP
+[16]
+preserves
+pretrained
+generalization
+through image-conditioned parameter generation and
+orthogonal adaptation.
+Related knowledge-transfer
+methods,
+including CLIP-DINOiser [22] and De-
+CLIP [21], use spatial priors, which is provided by
+visual foundation models to improve language-aligned
+dense representations. For urban-scene domain gener-
+alization, S2-Corr [25] explicitly refines correlations
+2
+
+
+Student
+Teacher
+X
+xS
+xT
+ColorJitter
+Encoder
+Ev
+S
+FS
+ICFM
+γ
+×
+β
++
+Updated
+Dense refinement
+Local
+Competition
+q
+road
+car
+person
+building
+sky
+vegetation
+Text
+Enc.
+Initial
+road
+1
+building
+2
+car
+3
+sky
+4
+person
+5
+vegetation
+6
+GAT
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+x1
+x2
+xn
+...
+aggregator₁
+aggregator₂
+Updated
+road
+1
+building
+2
+car
+3
+sky
+4
+person
+5
+vegetation
+6
+Encoder
+Ev
+T
+FT
+Initial
+q0
+GT
+Lseen
+stop-grad
+LKR= D KL(q0|| q)
+L = Lseen+ λL KR
+Figure 2. Training overview of R3-Seg. From the same crop, the frozen teacher receives the clean view xT and the student receives
+a photometrically perturbed view xS. The teacher uses category embeddings from the frozen dino.txt text encoder for pixel–
+text matching. For the student, these embeddings are refined by a predicate-aware graph attention network (GAT) into student
+class prototypes (Relate). Image-conditioned feature modulation (ICFM) adapts student features before pixel–text matching; local
+refinement and category competition then produce class distributions q (Refine). Matrix rows and columns represent pixels and
+categories, respectively. The teacher distribution q0 is detached (stop-grad) and supplies soft targets for knowledge retrospection
+LKR via pixel-wise KL divergence (Retrospect). Ground-truth annotations supervise seen classes through Lseen. Snowflakes and
+flames denote frozen and trainable parameters.
+corrupted by distribution shifts. These studies highlight
+the importance of preserving pretrained knowledge for
+generalization across visual environments.
+Our work
+complements these directions with cross-view knowl-
+edge retrospection: a frozen teacher provides a semantic
+reference on a clean view, while the student learns from
+a geometrically aligned photometric perturbation.
+3. Method
+3.1. Problem Setup
+We study open-vocabulary road-scene segmentation
+using pixel annotations for seven seen classes Cs in
+Cityscapes dataset.
+Evaluation covers all 19 classes
+Cev = Cs ∪Cu on Cityscapes validation and other three
+domain-shift target datasets not used for training, with
+Cs ∩Cu = ∅. Let Caux denote manually chosen text-
+only category names outside Cs ∪Cu. These categories
+have no image annotations and need not appear in train-
+ing images. To keep the inductive setting fair, we man-
+ually inspect Caux before evaluation and remove names
+that directly reveal an unseen category, including exact
+matches and obvious lexical or semantic variants.
+• Inductive. CI
+tr = Cs ∪Caux. Cu names are introduced
+only at inference.
+• Transductive. CT
+tr = Cs ∪Cu. Cu names are avail-
+able during task-specific training, but these categories
+receive no pixel annotations.
+3.2. Vocabulary Transfer via Relation Propaga-
+tion
+To transfer relational knowledge from seen to unseen
+categories, we use a predicate-aware graph attention net-
+work (GAT) [19] to build semantic connections between
+different categories. Category names and relation pred-
+icates are encoded by the dino.txt text encoder, denoted
+by tc and qr respectively. A directed edge e = (i, r, j)
+represents the relation of type r pointing from category
+i to category j. Appendix B details the graph construc-
+tion. Predicate information conditions both the attention
+weights and the transmitted messages. We write
+gr = LayerNorm(Wrelqr + br),
+αe = softmax(fatt(ti, tj, gr)) ,
+me = Wnodeti ⊙[1 + tanh(Wgategr)] .
+(1)
+Here, br is a learnable embedding for predicate r, and
+fatt is a learned scoring function that computes how
+much attention tj should pay to its neighbour ti. Using
+these attention weights to aggregate information from
+neighbouring nodes, we then update each node’s embed-
+ding as:
+t′
+j = tj +
+X
+e∈I(j)
+αe me.
+(2)
+Adding new categories.
+At inference (Figure 3), we
+add unseen nodes to our graph network and connect
+them to seen nodes using only relation types defined dur-
+3
+
+
+ing training. We then reuse the trained GAT to compute
+class prototypes for the expanded vocabulary.
+TRAINING
+INFERENCE
+(a) Inductive: 7 seen + 27 auxiliary
+Text-only expansion
+GAT
+frozen
+H′
+I
+19 class
+prototypes
+Reuse η⋆
+I
+(b) Transductive: 7 seen + 12 unseen
+Same category graph
+GAT
+frozen
+H′
+T
+19 class
+prototypes
+Reuse η⋆
+T
+Seen: pixel GT
+Auxiliary
+Unseen: no pixel GT
+Figure 3. Graph structures for inductive and transductive in-
+ference. Inductive inference adds unseen nodes and text-only
+relations. Transductive inference retains the training graph.
+Each setting reuses its own trained GAT parameters.
+3.3. Scene–Vocabulary Correspondence
+ICFM.
+To
+adapt
+visual
+features
+to
+appearance
+changes, we use image-conditioned feature modulation
+(ICFM) before visual–text matching. Given a window’s
+patch features F ∈Rd×Hp×Wp, we generate channel-
+wise modulation coefficients:
+[γ; β] = Proj(F),
+(3)
+Here, Proj is a lightweight projection network that out-
+puts two d-dimensional modulation vectors. The feature
+map is then modulated as
+F′ =
+
+1 + σ(γ)
+
+⊙F + β,
+(4)
+where σ is sigmoid. The coefficients are shared across
+spatial positions and recomputed for each image win-
+dow.
+Visual–text matching.
+We compute pixel–category
+similarities using cosine similarity:
+Cpc = cos(F′
+p, t′
+c),
+(5)
+where F′
+p denotes the modulated visual feature corre-
+sponding to pixel p, and t′
+c is the updated prototype of
+class c.
+Local refinement and category competition.
+Let C
+denote the initial pixel–class similarity maps. We first
+downsample these maps:
+C↓= AvgPool4×4(C).
+(6)
+For each category c, a shared local network extracts fea-
+tures Lc and predicts a correction ∆Cloc
+c
+= Rloc(C↓
+c),
+which is upsampled and added to the original map:
+Rc = Cc + αloc Up
+ ∆Cloc
+c
+
+.
+(7)
+We then downsample the refined maps before cate-
+gory competition:
+R↓= AvgPool4×4(R).
+(8)
+At each position p, we use local features Lp and the pro-
+totype matrix H′ stacking t′
+c. Learned feature mappings
+form the attention inputs:
+Qp = ProjQ(R↓
+p, Lp, H′),
+Kp = ProjK(R↓
+p, Lp, H′),
+Vp = ProjV (R↓
+p, Lp).
+(9)
+Attention aggregates values from the other classes, and
+a shared projection converts the attended features into
+score corrections.
+C⋆= R + βcomp Up
+
+Proj
+ Attn(Q, K, V)
+
+. (10)
+Here, Up is bilinear upsampling. Each category there-
+fore adjusts its score by considering scores and features
+of different competing categories at the same spatial po-
+sition. Together, these operations use spatial context and
+cross-category evidence to refine pixel–category align-
+ment.
+3.4. Scene Transfer via Knowledge Retrospec-
+tion
+Scene adaptation should retain pretrained semantic
+knowledge despite domain and appearance changes. We
+use frozen dino.txt [9] as a teacher: it receives a clean
+view xT , while the student receives a photometrically
+perturbed view of the same crop xS.
+The teacher directly uses class-name embeddings as
+class prototypes, while the student uses relation-aware
+prototypes refined by the GAT to generate predictions
+with the dense prediction modules described above.
+We convert the teacher’s and student’s prediction
+scores over the training vocabulary Ctr into pixel-level
+category distributions q0
+p and qp, respectively.
+Then,
+the teacher’s distributions are distilled into the student
+model to preserve semantic feature extraction ability.
+The retrospection loss is defined as
+LKR = τ 2
+|Ω|
+X
+p∈Ω
+DKL
+ q0
+p ∥qp
+
+.
+(11)
+Here, Ωincludes all original image pixels and excludes
+padding. The frozen teacher supplies a stable semantic
+4
+
+
+reference for the student model to update its parame-
+ters across appearance changes without additional pixel
+annotations. Figure 4 illustrates the aligned views and
+pixel-wise soft targets.
+Teacher
+p
+q0(p)
+34 classes
+road
+car building
+Student
+p
+q(p)
+34 classes
+road
+car building
+Retrospection
+stop-grad
+Figure 4.
+Pixel-wise knowledge retrospection.
+Inductive
+(shown): teacher and student match class distributions over
+7 seen and 27 auxiliary categories. Transductive: they match
+class distributions over 7 seen and 12 unseen categories.
+Overall objective.
+The GAT, ICFM, local refinement,
+and category competition jointly shape the student pre-
+dictions and are optimized through both seen-class su-
+pervision and knowledge retrospection:
+L = Lseen + λLKR,
+(12)
+where Lseen is cross-entropy normalized over Cs on la-
+beled seen pixels. Appendix A summarizes the training
+procedure.
+4. Experiments
+We evaluate cross-domain and unseen-category seg-
+mentation using dino.txt [9], with DINOv2 ViT-L/14 as
+the visual backbone.
+4.1. Experimental Protocol
+Datasets
+and
+supervision.
+We
+train
+on
+2,975
+Cityscapes [3] images using pixel labels for seven
+classes: road, sidewalk, building, vegetation, sky, per-
+son, and car. Other pixels are ignored by the supervised
+loss.
+Then, we evaluate without further fine-tuning
+on Cityscapes (500 images), ACDC [17] (1,600),
+BDD100K [23] (1,000), and Mapillary Vistas [14]
+(2,000), using a common 19-class label space and
+excluding void and unmapped pixels.
+Settings and evaluation metrics.
+Inductive training
+uses seven pixel-annotated classes (seen classes) and 27
+Bicycle
+Bus
+Car
+Motorbike
+Person
+Train
+Sofa
+TV / monitor
+Chair
+Dining table
+Bottle
+Potted plant
+Bird
+Cat
+Cow
+Dog
+Horse
+Sheep
+Aeroplane
+Boat
+20
+40
+60
+80
+100
+Pretrained dino.txt
+R³-Seg
+Shared / synonymous (6)
+Non-matching (14)
+Figure 5.
+Class-wise IoU (%) on VOC 2012 val.
+Or-
+ange denotes shared names or synonyms; teal denotes non-
+matching Cityscapes classes. Both models use DINOv2-L/14
+and matched inference settings without VOC fine-tuning.
+auxiliary text-only classes. The auxiliary vocabulary ex-
+cludes the twelve unseen target names.
+Transductive
+training uses all 19 class names, with pixel annotations
+for 7 seen classes and text names for 12 unseen classes
+(Table S4). The corresponding Ctr instantiates the train-
+ing graph and defines the category channels used for
+knowledge retrospection.
+Under both settings, all metrics use the same joint 19-
+class predictions and confusion matrices accumulated
+over valid pixels:
+IoUc =
+TPc
+TPc + FPc + FNc
+,
+mIoU(A) = 100
+|A|
+X
+c∈A
+IoUc.
+(13)
+Overall 19-class mIoU is the primary metric. We also
+report S = mIoU(Cs) and U = mIoU(Cu) over the
+seven seen and twelve unseen categories.
+Training and inference.
+We train for 10 epochs on
+two NVIDIA A100 GPUs with a total batch size of
+2.
+Graphs use text alone and remain fixed, together
+with model parameters, during visual inference. Further
+training details appear in Appendix C.
+4.2. Comparison with Existing Methods
+Under both the inductive and transductive settings
+in Table 1, R3-Seg achieves the highest mIoU among
+the reported methods on all four datasets. Our model
+5
+
+
+Table 1. Road-scene segmentation; R3-Seg results average three seeds in both settings. Overall 19-class mIoU is the primary
+metric; S and U denote seen and unseen mIoU, respectively. Avg. is the unweighted mean mIoU across the four datasets. Darker
+and lighter green indicate the best and second-best results in each column within each setting, respectively.
+Method
+Backbone
+Cityscapes
+ACDC
+BDD100K
+Mapillary Vistas
+Avg.
+mIoU
+S
+U
+mIoU
+S
+U
+mIoU
+S
+U
+mIoU
+S
+U
+mIoU
+Inductive
+CAT-Seg [2]
+CLIP-B/16
+41.54
+83.72
+16.94
+37.55
+70.61
+18.26
+41.24
+79.01
+19.21
+43.17
+77.61
+23.09
+40.88
+CLIP-DINOiser† [22]
+CLIP-B/16
+30.94
+51.72
+18.81
+26.35
+40.47
+18.12
+31.35
+49.77
+20.61
+35.40
+55.34
+23.77
+31.01
+CAT-Seg [2]
+EVA02-B/16
+40.29
+82.50
+15.67
+37.24
+71.03
+17.53
+40.37
+78.72
+18.00
+42.58
+78.12
+21.85
+40.12
+S2-Corr [25]
+EVA02-B/16
+54.08
+86.77
+35.01
+44.90
+74.59
+27.59
+50.00
+80.72
+32.08
+56.16
+81.81
+41.20
+51.29
+DeCLIP† [21]
+EVA02-B/16
+33.11
+48.00
+24.42
+29.74
+41.53
+22.86
+32.27
+47.20
+23.56
+37.14
+50.85
+29.14
+33.07
+CAT-Seg [2]
+EVA02-L/14
+47.20
+84.70
+25.33
+46.13
+77.79
+27.67
+46.05
+81.70
+25.25
+49.27
+81.22
+30.64
+47.17
+S2-Corr [25]
+EVA02-L/14
+59.46
+89.00
+42.23
+54.56
+82.74
+38.12
+53.71
+84.16
+35.94
+60.06
+84.92
+45.56
+56.95
+Pretrained dino.txt‡ [18]
+DINOv3-L/16
+36.87
+41.99
+33.88
+31.15
+30.00
+31.82
+32.15
+39.89
+27.64
+37.26
+45.07
+32.71
+34.36
+Pretrained dino.txt [9]
+DINOv2-L/14
+30.53
+32.85
+29.17
+30.10
+36.77
+26.20
+27.69
+39.22
+20.97
+32.51
+42.19
+26.86
+30.21
+Talk2DINO [1]
+DINOv2-L/14
+47.79
+76.10
+31.28
+44.82
+70.48
+29.86
+43.00
+71.92
+26.13
+48.13
+72.61
+33.85
+45.94
+R3-Seg
+DINOv2-L/14
+64.96
+91.49
+49.49
+57.40
+83.89
+41.94
+54.26
+84.32
+36.72
+63.07
+85.72
+49.85
+59.92
+Transductive
+CAT-Seg [2]
+CLIP-B/16
+47.99
+87.06
+25.20
+41.12
+73.58
+22.18
+47.42
+81.28
+27.66
+49.19
+82.12
+29.98
+46.43
+CAT-Seg [2]
+EVA02-L/14
+55.21
+87.88
+36.15
+50.46
+81.18
+32.54
+47.06
+83.69
+25.70
+52.30
+84.20
+33.70
+51.26
+MaskCLIP+ [27]
+R101+CLIP-R50
+48.51
+89.83
+24.41
+33.39
+67.44
+13.52
+34.83
+73.27
+12.40
+38.58
+75.35
+17.14
+38.83
+MAFT [7]
+R101+CLIP-B/16
+26.00
+60.66
+5.78
+17.51
+36.92
+6.18
+22.45
+45.46
+9.03
+26.49
+53.53
+10.72
+23.11
+MAFT+ [8]
+ConvNeXt-B
+42.84
+86.71
+17.25
+36.40
+74.15
+14.39
+40.19
+79.85
+17.06
+42.90
+78.83
+21.95
+40.58
+Talk2DINO [1]
+DINOv2-L/14
+46.31
+76.23
+28.86
+43.31
+69.83
+27.84
+42.23
+71.71
+25.03
+47.09
+72.35
+32.36
+44.74
+R3-Seg
+DINOv2-L/14
+67.94
+91.32
+54.30
+59.40
+83.59
+45.29
+55.62
+83.90
+39.12
+65.31
+85.88
+53.31
+62.07
+† CLIP-DINOiser uses DINO-B/16 for training supervision, while DeCLIP uses DINOv2-B/14 for distillation. ‡ Fixed pretrained DINOv3-
+based dino.txt, evaluated without Cityscapes fine-tuning. Transductive baselines follow the corresponding published methods and implementations
+adapted to Cityscapes CS-7. Methods such as S2-Corr do not support this transductive protocol and are therefore omitted.
+achieves an average mIoU of 59.92% under the induc-
+tive setting and 62.07% under the transductive setting,
+outperforming the runners-up by 2.97 and 10.81 per-
+centage points, respectively. Breaking down the results
+by seen and unseen categories shows that these advan-
+tages largely stem from our superior unseen-category
+performance, which surpasses the respective runners-up
+by 4.04 and 15.98 mIoU points on average under the two
+settings, respectively.
+These results demonstrate our model’s flexibility
+across both training settings and its ability to segment
+unseen categories under domain shifts with limited cat-
+egories of pixel supervision.
+4.3. Ablation Studies
+The following ablation, cross-dataset transfer, qual-
+itative, and photometric stress analyses use the model
+trained under the inductive setting.
+Table 2 shows that supervised-only fine-tuning
+reaches 86.65 seen mIoU but only 0.02 unseen mIoU,
+indicating severe collapse on unseen categories. KR-
+based adaptation greatly mitigates this collapse, rais-
+ing seen/unseen mIoU from 86.65/0.02 to 91.24/38.93,
+which benefits supervised recognition and unseen trans-
+fer.
+With GAT, unseen mIoU reaches 45.76.
+The
+ICFM configuration reaches 91.60/46.88, offering mod-
+est mIoU benefits. With local refinement and category
+competition, unseen mIoU rises from 46.88 to 49.49,
+suggesting stronger benefits for unseen discrimination.
+Together, these results suggest that the modules play
+complementary roles in different aspects of segmenta-
+tion performance.
+Table 2.
+Pretrained dino.txt and component configurations
+on Cityscapes val500. + Supervision uses seven-class cross-
+entropy. KR denotes knowledge retrospection; L+C combines
+local refinement and category competition. S/U use the CS-7
+reporting split.
+Setting
+KR GAT ICFM L+C
+Cityscapes19
+mIoU
+S
+U
+Pretrained dino.txt
+×
+×
+×
+×
+30.53 32.85 29.17
++ Supervision
+×
+×
+×
+×
+31.94 86.65
+0.02
++ KR (KR34)
+✓
+×
+×
+×
+58.20 91.24 38.93
++ GAT
+✓
+✓
+×
+×
+62.48 91.15 45.76
++ ICFM
+✓
+✓
+✓
+×
+63.36 91.60 46.88
+R3-Seg
+✓
+✓
+✓
+✓
+64.96 91.49 49.49
+6
+
+
+Figure 6.
+Qualitative comparison with pretrained dino.txt without task-specific adaptation on Cityscapes validation images.
+Columns show (a) the image, (b) dino.txt zero-shot predictions, (c) R3-Seg predictions, and (d) ground truth. Rows highlight
+fence, truck, bus, and traffic light, respectively; all four are unseen categories under the CS-7 pixel-supervision protocol. Each row
+uses identical crops and category colors. Light gray marks ground-truth ignore pixels in all segmentation panels.
+Figure 7. Target-class probability maps for truck, bicycle, and
+pole. Columns show the input, w/o Refine, and R3-Seg. White
+contours mark ground-truth boundaries.
+4.4. Graph Ablation Studies
+To assess the contribution of the graph’s semantic
+structure, we analyze graph shuffling and untyped edges
+in the inductive KR34+GAT configuration. Node shuffle
+permutes category embeddings among fixed graph po-
+sitions. Relation shuffle randomizes directed endpoints
+and predicate assignments between different nodes. For
+untyped edges, all edge embeddings are treated as iden-
+tical.
+Table 3.
+Training-graph ablations for KR34+GAT on
+Cityscapes val500 under the inductive protocol. no GAT uses
+KR34 alone.
+Training graph
+mIoU
+S
+U
+no GAT
+58.20
+91.24
+38.93
+Node shuffle
+61.67
+91.42
+44.32
+Relation shuffle
+59.95
+91.25
+41.68
+Untyped edge
+62.00
+90.93
+45.13
+Original
+62.48
+91.15
+45.76
+As shown in Table 3, the node- and relation-shuffled
+models score 1.44 and 4.08 points below the original
+model in unseen mIoU. Without predicate features, the
+GAT still effectively adjusts information propagation be-
+tween category nodes during training. Adding predi-
+cate features further incorporates relation semantics and
+spatial priors into this propagation, improving overall
+7
+
+
+and unseen-class mIoU by 0.48 and 0.63 percentage
+points, respectively. These results suggest that the se-
+mantic structure encoded in the graph supports knowl-
+edge transfer to unseen categories.
+4.5. Cross-Dataset Transfer
+In order to evaluate generalization to environments
+different from street scenes, we conduct a domain-shift
+transfer test from Cityscapes to VOC, which includes
+animals and indoor objects. In VOC, fourteen of the 20
+classes have no same-name or synonymous counterpart
+in the Cityscapes 19-class label set and 27 auxiliary cat-
+egories in the inductive setting.
+For graph-based VOC inference, we construct a tar-
+get graph over the 20 VOC categories using the trained
+relation types in Cityscapes dataset (Table S5).
+All
+learned parameters are reused without fine-tuning on
+VOC.
+With identical inference settings, R3-Seg improves
+mIoU from 54.70 to 75.29 (Figure 5).
+All 14 non-
+overlapping classes improve, with their mean IoU rising
+from 56.97 to 74.43. In particular, sofa and TV/monitor,
+indoor categories absent from the Cityscapes label set,
+gain 14.95 and 33.19 IoU points, respectively. These re-
+sults show that adaptation on urban street scenes can also
+benefit indoor objects and other categories beyond the
+training vocabularies, demonstrating our model’s strong
+generalization ability.
+4.6. Qualitative Results
+Figure 6 compares pretrained dino.txt with R3-Seg
+on four fixed Cityscapes validation examples.
+With
+identical crops and category colors, pretrained dino.txt
+produces fragmented segmentation maps, while R3-Seg
+yields more coherent regions and clearer delineation of
+unseen categories.
+Effect of refinement and category competition.
+Fig-
+ure 7 compares R3-Seg with w/o Refine under matched
+inference settings.
+With local refinement and cate-
+gory competition enabled at inference, R3-Seg produces
+more spatially consistent target-class responses within
+object regions. These two modules jointly consider local
+spatial context and competing category scores, promot-
+ing coherent class assignments and reducing segmenta-
+tion fragmentation.
+4.7. Photometric Stress Test
+To assess model robustness to appearance changes,
+we evaluate the models under progressively reduced
+image brightness and contrast.
+Figure 8 compares
+five frozen models (CLIP-DINOiser [22], SCLIP [20],
+ClearCLIP [12], S2-Corr [25], and our R3-Seg) on 100
+Cityscapes validation images. At severity 0.8, R3-Seg
+0.0
+0.4
+0.8
+75
+80
+85
+90
+95
+100
+mIoU retention (%)
+(a) Brightness
+0.0
+0.4
+0.8
+(b) Contrast
+Perturbation severity
+CLIP-DINOiser
+SCLIP
+ClearCLIP
+S 2-Corr
+R3-Seg
+Figure 8. Photometric stress test on 100 Cityscapes validation
+images. Curves show the percentage of each model’s clean-
+input mIoU retained under (a) brightness and (b) contrast re-
+duction. All curves start at 100%. s denotes the severity of the
+perturbation.
+retains 95.83% and 97.64% of its clean-input mIoU un-
+der brightness and contrast reduction, respectively. The
+four baselines retain only 85.56–92.97% and 78.71–
+90.66%, respectively. These results highlight the robust-
+ness of R3-Seg to strong brightness and contrast pertur-
+bations (see Appendix D).
+5. Conclusion
+We presented R3-Seg,
+a framework for open-
+vocabulary road-scene segmentation under domain
+shifts
+and
+limited
+pixel
+supervision.
+It
+com-
+bines predicate-aware relation modeling, dense visual–
+semantic refinement, and cross-view knowledge retro-
+spection to address domain and vocabulary shifts. Our
+model flexibly accommodates new segmentation cate-
+gories. We achieve this by extending the graph to con-
+nect new category nodes to existing nodes with trained
+relation types without fine-tuning.
+Using pixel annotations for seven Cityscapes cate-
+gories, R3-Seg achieves state-of-the-art mIoU among
+the compared methods on all four datasets under both
+the inductive and transductive settings.
+Cross-dataset
+transfer to VOC and photometric stress tests further sup-
+port its ability to generalize across category vocabular-
+ies and appearance changes. These findings suggest that
+adaptation with limited supervision can improve dense
+prediction while retaining useful pretrained knowledge
+for categories beyond those receiving pixel annotations.
+Our framework offers a potential new paradigm for seg-
+mentation foundation models to open-vocabulary seg-
+mentation with limited supervision.
+Our evaluation remains restricted to benchmark-
+defined vocabularies and selected appearance perturba-
+tions.
+Future work will investigate larger and more
+8
+
+
+diverse vocabularies, together with the sensitivity of
+graph-based inference to automatically generated se-
+mantic relations.
+LLM Usage Statement
+We used ChatGPT to assist with language polishing
+and grammar checking. We also used it to help debug
+code for baseline reproduction and fix errors in our own
+implementation. The authors have manually reviewed
+the reproduced implementations and their results.
+References
+[1] Luca Barsellotti, Lorenzo Bianchi, Nicola Messina,
+Fabio Carrara, Marcella Cornia, Lorenzo Baraldi, Fab-
+rizio Falchi, and Rita Cucchiara. Talking to dino: Bridg-
+ing self-supervised vision backbones with language for
+open-vocabulary segmentation.
+In Proceedings of the
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 22025–22035, 2025.
+[2] Seokju Cho, Heeseong Shin, Sunghwan Hong, Anurag
+Arnab, Paul Hongsuck Seo, and Seungryong Kim. Cat-
+seg: Cost aggregation for open-vocabulary semantic seg-
+mentation. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR),
+pages 4113–4123, 2024.
+[3] Marius Cordts, Mohamed Omran, Sebastian Ramos,
+Timo Rehfeld, Markus Enzweiler, Rodrigo Benenson,
+Uwe Franke, Stefan Roth, and Bernt Schiele.
+The
+cityscapes dataset for semantic urban scene understand-
+ing. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR), 2016.
+[4] Shuting He, Henghui Ding, and Wei Jiang.
+Primitive
+generation and semantic-related alignment for universal
+zero-shot segmentation. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 11238–11247, 2023.
+[5] Wubiao Huang, Huchen Li, Shuai Zhang, and Fei Deng.
+Reducing semantic ambiguity in open-vocabulary re-
+mote sensing image segmentation via knowledge graph-
+enhanced class representations. ISPRS Journal of Pho-
+togrammetry and Remote Sensing, 231:837–853, 2026.
+[6] Haitao Jiang, Xu Li, Yuanyang Cao, Ying Zhang, and
+Jianji Wang.
+Vr-clip:
+Visual refinement of clip for
+zero-shot semantic segmentation. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR) Findings, pages 6809–6818, 2026.
+[7] Siyu Jiao, Yunchao Wei, Yaowei Wang, Yao Zhao, and
+Humphrey Shi.
+Learning mask-aware clip representa-
+tions for zero-shot segmentation, 2023.
+[8] Siyu Jiao, Hongguang Zhu, Jiannan Huang, Yao Zhao,
+Yunchao Wei, and Humphrey Shi. Collaborative vision-
+text representation optimizing for open-vocabulary seg-
+mentation, 2024.
+[9] Cijo Jose, Th´eo Moutakanni, Dahyun Kang, Federico
+Baldassarre, Timoth´ee Darcet, Hu Xu, Daniel Li, Marc
+Szafraniec, Micha¨el Ramamonjisoa, Maxime Oquab,
+Oriane Sim´eoni, Huy V. Vo, Patrick Labatut, and Piotr
+Bojanowski. Dinov2 meets text: A unified framework
+for image- and pixel-level vision-language alignment. In
+Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 24905–
+24916, 2025.
+[10] Chanyoung Kim, Dayun Ju, Woojung Han, Ming-Hsuan
+Yang, and Seong Jae Hwang. Distilling spectral graph for
+object-context aware open-vocabulary semantic segmen-
+tation. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+15033–15042, 2025.
+[11] Kwanyoung Kim, Yujin Oh, and Jong Chul Ye. Otseg:
+Multi-prompt sinkhorn attention for zero-shot semantic
+segmentation, 2024.
+[12] Mengcheng Lan, Chaofeng Chen, Yiping Ke, Xinjiang
+Wang, Litong Feng, and Wayne Zhang.
+Clearclip:
+Decomposing clip representations for dense vision-
+language inference. In Computer Vision – ECCV 2024,
+pages 143–160, Cham, 2025. Springer Nature Switzer-
+land.
+[13] Yunheng Li, Zhong-Yu Li, Quan-Sheng Zeng, Qibin
+Hou, and Ming-Ming Cheng. Cascade-CLIP: Cascaded
+vision-language embeddings alignment for zero-shot se-
+mantic segmentation. In Proceedings of the 41st Interna-
+tional Conference on Machine Learning, pages 28243–
+28258. PMLR, 2024.
+[14] Gerhard Neuhold, Tobias Ollmann, Samuel Rota Bulo,
+and Peter Kontschieder. The mapillary vistas dataset for
+semantic understanding of street scenes. In Proceedings
+of the IEEE International Conference on Computer Vi-
+sion (ICCV), 2017.
+[15] Zelin Peng, Zhengqin Xu, Zhilin Zeng, Changsong Wen,
+Yu Huang, Menglin Yang, Feilong Tang, and Wei Shen.
+Understanding fine-tuning clip for open-vocabulary se-
+mantic segmentation in hyperbolic space. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 4562–4572, 2025.
+[16] Zelin Peng, Zhengqin Xu, Feilong Tang, and Wei Shen.
+CP-CLIP: Customized parameter generation for open-
+vocabulary semantic segmentation. In Proceedings of the
+AAAI Conference on Artificial Intelligence, pages 8394–
+8402, 2026.
+[17] Christos Sakaridis, Dengxin Dai, and Luc Van Gool.
+Acdc: The adverse conditions dataset with correspon-
+dences for semantic driving scene understanding. In Pro-
+ceedings of the IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 10765–10775, 2021.
+[18] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Fed-
+erico Baldassarre, Maxime Oquab, Cijo Jose, Vasil
+Khalidov, Marc Szafraniec, Seungeun Yi, Micha¨el Ra-
+mamonjisoa, Francisco Massa, Daniel Haziza, Luca
+Wehrstedt, Jianyuan Wang, Timoth´ee Darcet, Th´eo
+Moutakanni, Leonel Sentana, Claire Roberts, Andrea
+Vedaldi, Jamie Tolan, John Brandt, Camille Couprie,
+Julien Mairal, Herv´e J´egou, Patrick Labatut, and Piotr
+Bojanowski. Dinov3, 2025.
+[19] Petar Veliˇckovi´c, Guillem Cucurull, Arantxa Casanova,
+Adriana Romero, Pietro Li`o, and Yoshua Bengio. Graph
+9
+
+
+attention networks.
+In International Conference on
+Learning Representations, 2018.
+[20] Feng Wang, Jieru Mei, and Alan Yuille. Sclip: Rethink-
+ing self-attention for dense vision-language inference. In
+Computer Vision – ECCV 2024, pages 315–332, Cham,
+2025. Springer Nature Switzerland.
+[21] Junjie Wang, Bin Chen, Yulin Li, Bin Kang, Yichi Chen,
+and Zhuotao Tian. Declip: Decoupled learning for open-
+vocabulary dense perception.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 14824–14834, 2025.
+[22] Monika Wysocza´nska, Oriane Sim´eoni, Micha¨el Rama-
+monjisoa, Andrei Bursuc, Tomasz Trzci´nski, and Patrick
+P´erez.
+Clip-dinoiser: Teaching clip a few dino tricks
+for open-vocabulary semantic segmentation.
+In Com-
+puter Vision – ECCV 2024, pages 320–337, Cham, 2025.
+Springer Nature Switzerland.
+[23] Fisher Yu, Haofeng Chen, Xin Wang, Wenqi Xian,
+Yingying Chen, Fangchen Liu, Vashisht Madhavan, and
+Trevor Darrell. Bdd100k: A diverse driving dataset for
+heterogeneous multitask learning. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2020.
+[24] Dengke Zhang, Fagui Liu, and Quan Tang.
+Cor-
+rclip: Reconstructing patch correlations in clip for open-
+vocabulary semantic segmentation. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 24677–24687, 2025.
+[25] Dong Zhao, Qi Zang, Nan Pu, Wenjing Li, Nicu Sebe,
+and Zhun Zhong. Open-vocabulary domain generaliza-
+tion in urban-scene segmentation. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 20388–20398, 2026.
+[26] Ziyu Zhao, Xiaoguang Li, Lingjia Shi, Nasrin Iman-
+pour, and Song Wang. Dpseg: Dual-prompt cost volume
+learning for open-vocabulary semantic segmentation. In
+Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 25346–
+25356, 2025.
+[27] Chong Zhou, Chen Change Loy, and Bo Dai. Extract free
+dense labels from clip, 2022.
+[28] Ziqin Zhou, Yinjie Lei, Bowen Zhang, Lingqiao Liu, and
+Yifan Liu. Zegclip: Towards adapting clip for zero-shot
+semantic segmentation. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 11175–11185, 2023.
+10
+
+
+R3-Seg: Relate, Refine, and Retrospect
+for Open-Vocabulary Road-Scene Segmentation
+Supplementary Material
+Appendix A. Training Procedure
+Algorithm S1 summarizes the training procedure.
+The graph uses vocabulary Ctr, with pixel supervision
+restricted to Cs ⊆Ctr.
+Algorithm S1. Training R3-Seg
+Input: training data D = {(xi, yi)}; training graph Gtr.
+Initialize: tc ←TextEncdino.txt(c), c ∈Ctr.
+1 H ←[tc1, . . . , tcK]⊤, K = |Ctr|
+2 for each training epoch do
+3
+for each minibatch (x, y) from D do
+4
+(¯x, ¯y, Ω) ←SharedCropFlip(x, y)
+5
+xT ←Normalize(¯x)
+xS ←Normalize(ColorJitter(¯x))
+6
+H′ ←Aggregateη(H, Gtr)
+7
+z ←Refineϕ(fθ(xS), H′)
+8
+q ←softmaxCtr(z/τ)
+9
+without gradients:
+10
+z0 ←Teacher(xT )
+11
+q0 ←stopgrad
+
+softmaxCtr(z0/τ)
+
+12
+Lseen ←CEseen(z, ¯y)
+13
+LKR ←τ 2 meanp∈ΩDKL(q0
+p ∥qp)
+14
+L ←Lseen + λLKR
+15
+Update θ, η, and ϕ using L.
+16
+end for
+17 end for
+18 Save parameters: Visual (θ), Aggregate (η), Refine (ϕ).
+Further implementation details and training configu-
+rations are provided in Appendix C.
+Appendix B. Graph Construction
+B.1. Inductive Graph Construction
+We construct the inductive training graph with seven
+seen categories and 27 text-only auxiliary categories.
+These 34 nodes are connected by seven kinds of pred-
+icates.
+Each triple (i, r, j) is paired with (j, r−1, i),
+yielding 130 directed typed edges from 65 inverse pairs.
+No self-loop is in the graph. Table S2 provides the node
+IDs, predicate schema, and complete inverse-pair repre-
+sentatives.
+Auxiliary vocabulary similarity audit.
+To provide
+evidence that our auxiliary vocabulary avoids seman-
+tic leakage through close substitution for unseen text
+names, we compare the 27 auxiliary and seven seen
+categories with the same 12 unseen categories using
+frozen 1024-dimensional dino.txt class-name embed-
+dings.
+Table S1 shows that the auxiliary vocabu-
+lary yields lower all-pair mean, mean nearest-unseen,
+and median nearest-unseen cosine similarities than the
+seen–unseen baseline, with reductions of 6.88%, 5.36%,
+and 3.24%, respectively. These reductions support our
+selection principle of avoiding auxiliary categories as di-
+rect proxies for unseen targets.
+Table S1. Relative reductions in auxiliary–unseen similarity.
+Each reduction is the seen–unseen statistic minus its auxiliary–
+unseen counterpart, divided by the seen–unseen statistic and
+expressed as a percentage.
+Statistic
+Reduction
+Mean over all class pairs
+6.88%
+Mean nearest-unseen similarity
+5.36%
+Median nearest-unseen similarity
+3.24%
+B.2. Transductive Graph Construction
+The transductive training graph uses seven pixel-
+supervised seen categories and twelve text-only unseen
+categories. Table S4 lists its 19 nodes, eight predicate
+types, and 92 directed edges (46 inverse pairs).
+B.3. VOC Graph Construction
+In the transfer test from Cityscapes to VOC, we con-
+struct a 20-node target graph using the original relation
+types. Table S5 lists its five predicate types and 72 di-
+rected edges (36 inverse pairs).
+Appendix C. Training Implementation
+This section specifies the model configuration, op-
+timization, and paired-view augmentation for the in-
+ductive and transductive road-scene models. Both are
+trained independently from pretrained dino.txt, using the
+same Cityscapes images and seven-class pixel supervi-
+sion.
+C.1. Model and Training Configuration
+Table S3 summarizes the network and training hy-
+perparameters shared by both inductive and transductive
+settings. When applied, photometric augmentation ad-
+justs brightness, contrast, and saturation in that order,
+with factors sampled independently from the ranges in
+Table S3.
+11
+
+
+Table S2. Inductive training graph: node IDs and fixed predicate schema (left), and connections between nodes (right).
+ID Category
+ID Category
+Seen categories (pixel-supervised)
+0 road
+1 sidewalk
+2 building
+3 vegetation
+4 sky
+5 person
+6 car
+Auxiliary categories (text-only)
+7 ambulance
+21 bench
+8 parking meter
+22 rack
+9 curb
+23 billboard
+10 guard rail
+24 fire hydrant
+11 barrier
+25 trash can
+12 bike lane
+26 street light
+13 crosswalk
+27 caravan
+14 parking area
+28 trailer
+15 rail track
+29 autorickshaw
+16 bridge
+30 traffic cone
+17 tunnel
+31 roadwork barricade
+18 lane marking
+32 road worker
+19 manhole
+33 arrow board
+20 pothole
+Predicate
+Inverse
+Edges
+above
+below
+4
+adjacent to
+adjacent to
+24
+below
+above
+4
+co occurs with co occurs with
+48
+on
+supports
+20
+similar to
+similar to
+10
+supports
+on
+20
+Source Predicate
+Target Source Predicate
+Target
+0 adjacent to
+1
+17 co occurs with
+0
+0 below
+6
+17 co occurs with
+15
+1 below
+5
+18 on
+0
+1 co occurs with
+2
+18 co occurs with
+6
+2 adjacent to
+1
+19 on
+0
+2 below
+4
+19 co occurs with
+32
+2 co occurs with
+0
+20 on
+0
+3 co occurs with
+2
+20 co occurs with
+31
+3 below
+4
+21 on
+1
+4 co occurs with
+0
+21 co occurs with
+5
+5 on
+1
+22 on
+1
+5 co occurs with
+2
+23 adjacent to
+0
+6 on
+0
+24 on
+1
+7 on
+0
+25 on
+1
+7 similar to
+6
+25 co occurs with
+5
+7 co occurs with
+5
+26 on
+1
+8 on
+1
+26 co occurs with
+0
+8 adjacent to
+0
+27 similar to
+28
+8 co occurs with
+6
+27 on
+0
+9 adjacent to
+0
+27 co occurs with
+6
+9 adjacent to
+1
+28 on
+0
+10 adjacent to
+0
+29 on
+0
+11 adjacent to
+0
+29 similar to
+6
+12 adjacent to
+0
+30 on
+0
+13 on
+0
+30 co occurs with
+32
+13 co occurs with
+5
+31 on
+0
+13 adjacent to
+1
+31 similar to
+11
+14 adjacent to
+0
+31 co occurs with
+32
+14 co occurs with
+6
+32 similar to
+5
+14 co occurs with
+8
+32 on
+0
+15 co occurs with
+0
+33 adjacent to
+0
+16 supports
+0
+33 co occurs with
+31
+16 co occurs with
+10
+Table S3. Network and training hyperparameters shared by both inductive and transductive settings.
+Hyperparameter
+Value
+Network
+Class / predicate dimension
+1024
+Relation-feature dimension
+64
+GAT layers / heads / head dim.
+1 / 4 / 256
+ICFM / local hidden channels
+128 / 128
+Local / competition resolution
+(H/4) × (W/4)
+Competition heads
+4
+Competition head dimension
+16
+Local / competition gate init.
+0 / 0 (learnable)
+Optimization
+Optimizer
+AdamW
+Backbone learning rate
+5 × 10−6
+Aligned-head learning rate
+10−5
+Added-module learning rate†
+10−4
+Backbone / aligned-head decay
+0.05 / 0.05
+Hyperparameter
+Value
+Optimization (continued)
+Added-module weight decay†
+0.01
+Global / per-GPU batch size
+2 / 1
+Gradient clipping (L2 norm)
+1.0
+Training epochs / updates
+10 / 14,880
+Loss and augmentation
+KR weight λ / temperature τ
+1 / 2
+KL temperature scaling
+τ 2
+Crop (H × W) / resizing
+448 × 896 / none
+Shared flip probability
+0.5
+Student color probability
+0.5
+Brightness / contrast factors
+Each U(0.9, 1.1)
+Saturation factor
+U(0.95, 1.05)
+Precision
+FP32
+Training seeds
+See Sec. C.2
+H × W denotes the full-resolution score-map size.
+†Added modules include the relation encoder, GAT, ICFM, local refinement, and category competition.
+12
+
+
+Table S4. Transductive training graph: node IDs and fixed predicate schema (left), and connections between nodes (right).
+ID Category
+ID Category
+Seen categories (pixel-supervised)
+0 road
+10 sky
+1 sidewalk
+11 person
+2 building
+13 car
+8 vegetation
+Unseen categories (text-only)
+3 wall
+12 rider
+4 fence
+14 truck
+5 pole
+15 bus
+6 traffic light
+16 train
+7 traffic sign
+17 motorcycle
+9 terrain
+18 bicycle
+Predicate
+Inverse
+Edges
+above
+below
+5
+adjacent to
+adjacent to
+16
+below
+above
+5
+co occurs with co occurs with
+30
+contrasts with
+contrasts with
+16
+on
+supports
+9
+similar to
+similar to
+2
+supports
+on
+9
+Source Predicate
+Target Source Predicate
+Target
+0 adjacent to
+1
+2 co occurs with
+8
+0 below
+13
+2 co occurs with
+11
+0 co occurs with
+2
+3 contrasts with
+4
+0 co occurs with
+6
+4 adjacent to
+9
+0 co occurs with
+7
+4 co occurs with
+8
+0 co occurs with
+10
+5 co occurs with
+6
+0 co occurs with
+16
+5 co occurs with
+7
+0 contrasts with
+9
+6 co occurs with
+13
+0 supports
+13
+6 contrasts with
+7
+0 supports
+14
+7 co occurs with
+14
+0 supports
+15
+8 above
+9
+0 supports
+17
+8 below
+10
+0 supports
+18
+8 on
+9
+1 adjacent to
+2
+11 co occurs with
+15
+1 adjacent to
+3
+11 co occurs with
+16
+1 adjacent to
+5
+11 contrasts with
+12
+1 adjacent to
+7
+12 on
+17
+1 adjacent to
+9
+12 on
+18
+1 below
+11
+13 contrasts with
+14
+1 co occurs with
+2
+13 contrasts with
+15
+1 supports
+11
+15 contrasts with
+16
+2 adjacent to
+3
+17 contrasts with
+18
+2 below
+10
+17 similar to
+18
+Table S5. VOC graph: node IDs and fixed predicate schema (left), and connections between nodes (right).
+ID Category
+ID Category
+VOC categories (text-only)
+0 aeroplane
+10 diningtable
+1 bicycle
+11 dog
+2 bird
+12 horse
+3 boat
+13 motorbike
+4 bottle
+14 person
+5 bus
+15 pottedplant
+6 car
+16 sheep
+7 cat
+17 sofa
+8 chair
+18 train
+9 cow
+19 tvmonitor
+Predicate
+Inverse
+Edges
+adjacent to
+adjacent to
+12
+co occurs with co occurs with
+14
+on
+supports
+15
+similar to
+similar to
+16
+supports
+on
+15
+Source Predicate
+Target Source Predicate
+Target
+0 similar to
+2
+8 adjacent to
+15
+0 supports
+14
+8 adjacent to
+19
+1 adjacent to
+6
+8 similar to
+17
+1 similar to
+13
+8 supports
+11
+1 supports
+14
+8 supports
+14
+2 co occurs with
+3
+9 co occurs with
+11
+3 supports
+14
+9 similar to
+12
+4 co occurs with
+14
+9 similar to
+16
+4 on
+10
+10 supports
+15
+5 similar to
+6
+10 supports
+19
+5 similar to
+18
+11 adjacent to
+16
+5 supports
+14
+11 co occurs with
+12
+6 adjacent to
+13
+12 co occurs with
+16
+6 supports
+14
+12 supports
+14
+7 co occurs with
+17
+13 supports
+14
+7 on
+8
+14 on
+17
+7 similar to
+11
+14 on
+18
+8 adjacent to
+10
+17 co occurs with
+19
+13
+
+
+Table S6. Three-seed mIoU (%) under both settings.
+Dataset
+Seed
+Mean ± SD
+0 20261023 20261024
+Inductive
+Cityscapes
+65.53
+63.79
+65.56 64.96 ± 1.01
+ACDC
+56.04
+57.67
+58.48 57.40 ± 1.24
+BDD100K
+53.95
+54.47
+54.36 54.26 ± 0.28
+Mapillary Vistas 63.23
+61.91
+64.06 63.07 ± 1.09
+Avg.
+59.69
+59.46
+60.62 59.92 ± 0.61
+Transductive
+Cityscapes
+68.29
+67.46
+68.07 67.94 ± 0.43
+ACDC
+59.14
+59.42
+59.65 59.40 ± 0.25
+BDD100K
+55.54
+55.72
+55.60 55.62 ± 0.09
+Mapillary Vistas 64.99
+65.01
+65.92 65.31 ± 0.53
+Avg.
+61.99
+61.90
+62.31 62.07 ± 0.21
+Table S7. Seen and unseen mIoU (%) across the same three
+runs in each setting.
+Dataset
+S (mean ± SD)
+U (mean ± SD)
+Inductive
+Cityscapes
+91.49 ± 0.11
+49.49 ± 1.57
+ACDC
+83.89 ± 0.75
+41.94 ± 2.15
+BDD100K
+84.32 ± 0.24
+36.72 ± 0.58
+Mapillary Vistas
+85.72 ± 0.24
+49.85 ± 1.75
+Transductive
+Cityscapes
+91.32 ± 0.16
+54.30 ± 0.61
+ACDC
+83.59 ± 0.52
+45.29 ± 0.46
+BDD100K
+83.90 ± 0.19
+39.12 ± 0.25
+Mapillary Vistas
+85.88 ± 0.39
+53.31 ± 0.99
+C.2. Repeated Training and Reporting
+We train the model with seeds 0, 20261023, and
+20261024, starting from the same pretrained weights
+and keeping all other settings identical. The seeds con-
+trol module initialization, data ordering, and augmenta-
+tion. Table S6 reports the mean and sample standard
+deviation of mIoU, while Table S7 summarizes seen and
+unseen mIoU across the same runs.
+Appendix D. Additional Photometric Stress
+Results
+We supplement the retention curves in Figure 8 with
+absolute scores and matched qualitative comparisons.
+Brightness and contrast are changed independently us-
+ing PIL ImageEnhance on RGB images. As severity s
+increases, the enhancement factor 1 −s decreases from
+1 (no change) toward 0, producing a stronger reduction
+in brightness or contrast.
+Table S8 reports absolute mIoU under brightness and
+contrast reductions, while Figures S1 and S2 compare
+clean predictions with those at s = 0.8.
+Observed behavior.
+Under brightness reduction, R3-
+Seg preserves the sidewalk strip beside parked bicycles
+in Figure S1(a) and the road–sidewalk separation in Fig-
+ure S1(b). Under contrast reduction, the predictions re-
+tain more distinct roadside poles in Figure S2(a) and dis-
+tinguish the rider from the motorcycle in Figure S2(b).
+These examples illustrate the robustness of R3-Seg to
+strong brightness and contrast perturbations.
+Table S8.
+Absolute mIoU (%) for the photometric stress
+curves.
+Method
+s = 0 s = 0.2 s = 0.4 s = 0.6 s = 0.7 s = 0.8
+Brightness reduction
+CLIP-DINOiser 30.52
+30.46
+29.51
+28.46
+27.84
+26.11
+SCLIP
+30.91
+31.05
+31.21
+30.57
+29.79
+28.56
+ClearCLIP
+29.67
+29.76
+29.91
+29.49
+28.85
+27.58
+S2-Corr
+58.96
+58.76
+58.12
+56.58
+55.43
+54.31
+R3-Seg
+61.26
+61.23
+61.01
+60.55
+59.87
+58.71
+Contrast reduction
+CLIP-DINOiser 30.52
+30.47
+29.70
+28.43
+26.74
+24.02
+SCLIP
+30.91
+31.02
+31.10
+30.65
+30.00
+28.02
+ClearCLIP
+29.67
+29.57
+29.49
+29.25
+28.86
+26.79
+S2-Corr
+58.96
+58.71
+58.46
+57.23
+55.22
+53.02
+R3-Seg
+61.26
+61.18
+61.02
+60.79
+60.20
+59.81
+Appendix E. Failure Cases
+We examine failures with incomplete or weakly visi-
+ble object structure amid surrounding objects. Figure S3
+shows selected examples from the existing Cityscapes-
+to-VOC transfer predictions, without VOC fine-tuning.
+Across these examples, the target objects are either
+truncated by the image boundary or blocked by other
+stuff in the images. The remaining visible parts must be
+distinguished from nearby objects by combining local
+appearance cues instead of relying solely on continuous
+object boundaries.
+Under these conditions, our model produces frag-
+mented or incomplete masks, failing to recover full tar-
+get objects. Some predictions also extend into neighbor-
+ing objects, indicating difficulty in separating the target
+from its surroundings. These cases suggest that class-
+level relational context and score refinement remain in-
+sufficient when the target object is incomplete. More
+explicit reasoning about object structure and occlusion
+may help.
+14
+
+
+(a)
+Clean
+(a)
+s=0.8
+(b)
+Clean
+(b)
+s=0.8
+Input
+CLIP-DINOiser
+SCLIP
+ClearCLIP
+S2-Corr
+R3-Seg
+Ground truth
+Figure S1. Qualitative comparison under brightness reduction at s = 0.8, with clean counterparts.
+(a)
+Clean
+(a)
+s=0.8
+(b)
+Clean
+(b)
+s=0.8
+Input
+CLIP-DINOiser
+SCLIP
+ClearCLIP
+S2-Corr
+R3-Seg
+Ground truth
+Figure S2. Qualitative comparison under contrast reduction at s = 0.8, with clean counterparts.
+(a)
+(b)
+(c)
+Input
+Detail
+Prediction
+Ground truth
+Figure S3. Failures under limited object visibility. (a) A baby whose body is largely covered by the blanket. (b) A dark table among
+overlapping chairs. (c) An incomplete monitor truncated by the image boundary.
+15
