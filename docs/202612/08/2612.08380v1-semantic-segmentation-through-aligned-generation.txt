@@ -1,0 +1,2509 @@
+Semantic Segmentation Through Aligned Generation
+Francisco Caetano1,∗, Christiaan Viviers1,∗, Fons van der Sommen1
+1ARIA Lab, Eindhoven University of Technology
+∗Equal contribution
+Abstract
+Unified models promise to combine visual perception and
+synthesis within a single network, yet their understand-
+ing often lags behind specialized models. We investigate
+this gap through semantic segmentation and semantic im-
+age synthesis, two complementary mappings between im-
+ages and semantic layouts.
+We identify two key limita-
+tions of existing flow-based approaches: generative rep-
+resentations lack the spatially resolved semantics needed
+for dense prediction, and autoencoders trained on natu-
+ral images struggle to decode segmentation masks. To ad-
+dress these limitations, we introduce 2Symm2Flow, a bidi-
+rectional model built on a pretrained flow transformer. Im-
+age and mask tokens share spatial coordinates and are
+aligned with features from a frozen vision foundation model.
+A lightweight segmentation decoder, jointly optimized with
+the transformer, enables one-step segmentation while pre-
+serving multi-step image synthesis. On CelebAMask-HQ,
+2Symm2Flow achieves state-of-the-art semantic image syn-
+thesis (FID 4.9) and competitive segmentation perfor-
+mance (80.5 mIoU), substantially outperforming previous
+models.
+When extended to a larger unified multimodal
+model, these core principles achieve state-of-the-art results,
+reaching an FID of 5.3 and 49.2 mIoU on COCO-Stuff.
+These results demonstrate that representation alignment
+can close the gap between visual understanding and gener-
+ation without compromising synthesis quality. The project
+page is available at caetas.github.io/2symm2flow.html.
+1. Introduction
+A long-standing goal in computer vision is to develop a
+single model that can both understand and generate visual
+content. This goal has recently materialized as unified mul-
+timodal models (UMMs) [9, 13, 56, 59, 70], which cou-
+ple visual understanding and image generation within one
+backbone through autoregressive next-token prediction, dif-
+fusion, or a hybrid of both [65]. Beyond parameter sharing,
+the appeal of UMMs lies in the prospect of synergy, i.e., the
+idea that generation could benefit from semantic visual un-
+50
+55
+60
+65
+70
+75
+80
+5
+10
+20
+50
+FID # (log)
+CelebAMask-HQ
+Previous unified models
+Ours
+32
+34
+36
+38
+40
+42
+44
+46
+48
+50
+Segmentation mIoU "
+5
+10
+20
+50
+100
+FID # (log)
+COCO-Stuff
+Figure
+1.
+Segmentation
+and
+synthesis
+performance
+on
+CelebAMask-HQ and COCO-Stuff. 2Symm2Flow core principles
+improves both tasks over previous unified models.
+derstanding and that understanding should profit from the
+fine-grained expertise required for generation. In practice,
+this synergy is far from guaranteed, and several works de-
+couple the visual representations used for each task [10, 56],
+exposing a gap between the abstract features needed to un-
+derstand an image and the pixel-faithful features needed to
+generate one. More recently, this paradigm has been pushed
+towards classical perception, casting detection, segmenta-
+tion, and depth estimation as instruction-driven generation,
+with dense targets produced as images [18, 22].
+Semantic segmentation and semantic image synthesis
+can be viewed as two directions of the same problem; the
+former maps an image to its dense semantic layout, while
+the latter maps a layout to a plausible image.
+Both are
+governed by the same joint distribution over images and la-
+bel maps, yet they have largely been studied in isolation,
+1
+arXiv:2612.08380v1  [cs.CV]  4 Dec 2026
+
+
+through discriminative segmenters [11, 12, 58] and condi-
+tional generative models [28, 43, 52, 64]. Diffusion mod-
+els have been repurposed for dense perception [4, 26, 67],
+showing that generative priors encode rich semantic struc-
+ture; however, these approaches dedicate a separate model
+to each direction. Language-centric UMMs, in turn, treat
+each task as a separate instruction-conditioned generation
+problem and do not exploit the fact that segmentation and
+synthesis are inverse transports between joint distributions.
+Flow matching [1, 36, 38] offers a natural way to bind
+both directions in a single model, learning a transport be-
+tween two arbitrary distributions rather than from Gaussian
+noise alone. This has been leveraged by learning a recti-
+fied flow between image and mask latents, so segmentation
+and synthesis integrate the same ODE forwards and back-
+wards [48]. However, a direct transport between the two
+modalities is ill-suited to the one-to-many nature of syn-
+thesis, where a single layout admits many valid images,
+and diversity must be recovered by perturbing the masks.
+Symmetrical Flow Matching (SymmFlow) [8] resolves this
+by jointly modeling the forward and reverse transforma-
+tions under a symmetric objective in which each modality is
+paired with its own noise, preserving sufficient entropy for
+diverse synthesis and extending to image-level labels [7].
+Yet, as with UMMs, these models still underperform in
+understanding: segmentation trails specialized segmenters
+and requires the same multi-step pipeline as generation.
+We argue that this gap is not an inherent cost of sharing
+one network, but stems from two misalignments. The first
+lies in the representation. Features learned through veloc-
+ity regression favor transport over semantic separation and
+only weakly align with self-supervised encoders such as
+DINOv2 [41]. Closing this gap, particularly in its spatial
+structure, improves generation [47, 62], and we argue that
+it matters even more for understanding. The second lies in
+the readout. Masks are encoded and decoded by an autoen-
+coder trained on natural images, which struggles with the
+piecewise-constant structure of segmentation maps, espe-
+cially at their boundaries. Once the readout is aligned, seg-
+mentation no longer needs the multi-step pipeline of gener-
+ation: its ambiguity stems from genuine uncertainty, mostly
+at object boundaries and in the label hierarchy, and does not
+emerge from progressively destroying the image, so all the
+evidence is available at the start of the trajectory, and a sin-
+gle step suffices [20, 23].
+In this work, we introduce 2Symm2Flow, a unified flow
+model for semantic segmentation and semantic image syn-
+thesis that corrects both misalignments within a pretrained
+flow transformer.
+We make the following contributions.
+(a) An analysis that traces the understanding gap of uni-
+fied models to the representation and mask readout mis-
+alignments. (b) 2Symm2Flow, which scales SymmFlow to
+a pretrained flow transformer, aligns image and mask tokens
+with foundation-model image features and reads out masks
+with a jointly trained segmentation decoder, enabling one-
+step segmentation alongside multi-step synthesis. (c) Ex-
+periments on CelebAMask-HQ and COCO-Stuff showing
+state-of-the-art semantic image synthesis and segmentation,
+well ahead of previous unified flow models. (d) A transfer
+of these principles to SenseNova-Vision, a 14B-parameter
+UMM, elevating it to the level of the strongest dedicated
+segmenter on COCO-Stuff and demonstrating that the prin-
+ciples do not depend on the symmetric formulation.
+2. Related Work
+An extended discussion is provided in Sec. B.
+2.1. Semantic segmentation
+Semantic segmentation assigns a semantic label to each
+pixel of an image.
+Conventional approaches combine a
+strong backbone with a task-specific decoder head [11, 12,
+58], with specialized designs for domains such as face pars-
+ing [40, 69]. Diffusion models have since been explored for
+segmentation, either by generating masks through iterative
+denoising [2, 21, 49] or by using pretrained generators as
+feature extractors [4, 67]. Diffusion-based dense prediction
+further showed that a single deterministic step can be both
+faster and more accurate than multi-step sampling [20, 23].
+SemFlow [48] argues that the stochastic nature of diffusion
+conflicts with the deterministic requirements of segmenta-
+tion and replaces it with a rectified flow that transports im-
+ages directly to masks. SymmFlow [8] instead embraces the
+probabilistic nature of segmentation, accounting for inter-
+observer variability by pairing the mask with its own noise.
+2Symm2Flow retains this formulation but attributes such
+variability to uncertainty at object boundaries and in the la-
+bel hierarchy and therefore reads out the segmentation in a
+single function evaluation.
+2.2. Semantic image synthesis
+Semantic image synthesis generates realistic images from
+semantic layouts [34, 37, 39]. GAN-based models inject
+the layout into the generator [25, 43, 51, 55], but often suf-
+fer from mode collapse. Diffusion models instead treat the
+mask as a control signal [19, 28, 52], possibly on top of
+large pretrained text-to-image models [64], while bridge-
+based models learn a direct transport between both do-
+mains [33]. All of these approaches rely on unidirectional
+generators, which precludes a unified treatment of segmen-
+tation and synthesis within a single model.
+2.3. Representation alignment
+Representation alignment has emerged as an effective way
+to accelerate the training of diffusion and flow-matching
+transformers.
+REPA [62] aligns the noisy hidden states
+2
+
+
+zt
+Flow
+transformer
+Lflow
+LiREPA
+h(8)
+DINOv2
+Stage 1: Joint generative training
+zt
+Flow
+transformer
+Dec.
+ˆzm
+Lseg
+Stage 2: Decoder training
+zt
+Flow
+transformer
+Lflow
+Dec.
+ˆzm
+Lseg
+LiREPA
+h(8)
+DINOv2
+Stage 3: Latent alignment
+Image
+Mask
+Figure 2. Training stages of 2Symm2Flow. Stage 1 trains the flow transformer on the noisy image–mask sequence zt. Stage 2 freezes it
+and aligns the segmentation decoder with the one-step projection mask predictions ˆzm, and Stage 3 fine-tunes both jointly.
+of the denoiser with clean-image features of a frozen self-
+supervised encoder, such as DINOv2 [41], substantially ac-
+celerating convergence. Subsequent work extended align-
+ment to the VAE [32, 61] and to class tokens of a founda-
+tion model [57], while iREPA [47] showed that the spatial
+structure of the teacher features, rather than global seman-
+tic quality, drives the gains. A complementary line of work
+generates directly in the feature space of foundation mod-
+els, either jointly with VAE latents [29] or by replacing the
+VAE altogether [46, 68]. These works use semantic repre-
+sentations to improve generation. 2Symm2Flow builds on
+iREPA to serve understanding as well, aligning both image
+and mask tokens with image features so that each mask to-
+ken is anchored to the semantics of the scene it labels.
+2.4. Unified multimodal models
+UMMs unify visual understanding and generation in one
+network [65]. Early-fusion methods tokenize images into
+discrete codes and train a single transformer with next-
+token prediction [9, 54], while hybrid approaches pair au-
+toregressive text modeling with diffusion or masked image
+modeling [59, 70]. To reduce task-representation conflicts,
+Janus [10, 56] uses separate visual encoders for understand-
+ing and generation, and other work connects multimodal
+LLMs to diffusion decoders [13, 42].
+Generalist vision
+models instead cast perception as generation [30, 53, 66];
+SenseNova-Vision [22] further frames detection, segmen-
+tation, and depth as instruction-driven generation within a
+UMM. However, these methods treat tasks as separate con-
+ditional generation problems and ignore that perception and
+generation are inverse mappings of the same joint distribu-
+tion. UniDiffuser [3] models image–text pairs with one dif-
+fusion transformer by perturbing each modality with an in-
+dependent timestep. Moreover, SemFlow [48] and Symm-
+Flow [8] unify semantic segmentation and image synthe-
+sis, with SymmFlow extending to image-level labels [7].
+Unlike UniDiffuser, symmetric flows use a shared time
+so one modality is clean when the other is pure noise.
+2Symm2Flow scales this formulation to a pretrained flow
+transformer [16] whose joint attention treats image and
+mask tokens as a single sequence.
+3. 2Symm2Flow
+2Symm2Flow builds symmetric flows on top of Stable Dif-
+fusion 3.5 Medium (SD3) [16] and is trained in the three
+stages illustrated in Fig. 2. In Stage 1, the transformer learns
+the joint transport between images and color-coded masks,
+processed as a single token sequence in which tokens de-
+scribing the same location share spatial coordinates. The
+representations of both modalities are aligned with features
+of a frozen vision foundation model, anchoring each mask
+token to the semantics of the scene it labels. In Stage 2, a
+lightweight segmentation decoder is aligned with the mask
+latents that the transformer predicts in a single function
+evaluation. In Stage 3, the transformer and the decoder are
+fine-tuned jointly, so that the predicted latents also adapt to
+the decoder. At inference, segmentation requires a single
+function evaluation, while synthesis retains multi-step in-
+tegration. Finally, Sec. 3.4 transfers these principles to a
+larger, non-symmetric unified model.
+3.1. Architectural Improvements
+Let zx and zm denote the latents of an image and its
+color-coded mask, obtained with the frozen VAE of the
+base model, and let ϵx and ϵm be independent Gaussian
+noise. Following SymmFlow [8], both modalities are cou-
+pled through a single time t ∈[0, 1], such that one is clean
+exactly when the other is pure noise, with
+zx
+t = t ϵx + (1 −t) zx,
+zm
+t = t zm + (1 −t) ϵm. (1)
+Segmentation thus starts from the clean image at t = 0, and
+synthesis from the clean mask at t = 1. The flow trans-
+former vθ jointly predicts the velocities of both modalities,
+(ˆvx, ˆvm) = vθ(zx
+t , zm
+t , t). The transformer vθ is optimized
+using
+Lflow = E
+
+∥ˆvx −(ϵx −zx)∥2 +∥ˆvm −(zm −ϵm)∥2
+, (2)
+3
+
+
+1 2 3 4
+Image
+Mask
+(a) SymmFlow
+1 2 3 4
+5 6 7 8
+(b) Token separation
+1 2 3 4
+1 2 3 4
++eimg
++emask
+(c) Modality embeddings
+Blocks 1–8
+h(8)
+DINOv2
+(d) Representation alignment
+Figure 3. Architectural improvements. Numbers denote spatial co-
+ordinates. (a) SymmFlow embeds image and mask content in the
+same tokens. 2Symm2Flow (b) separates them, (c) shares their co-
+ordinates through modality embeddings, and (d) aligns their hid-
+den states h(8) with DINOv2 features of the image.
+with t drawn uniformly from [0, 1], since each end of the
+trajectory serves as the initial condition for one of the two
+tasks, as described in Sec. F. This constitutes Stage 1 of
+training, which introduces the following architectural im-
+provements.
+3.1.1. Token Separation
+SymmFlow concatenates the image and mask latents along
+the channel dimension. Applied to a Diffusion Transformer
+(DiT), this yields patch embeddings that mix image and
+mask content, as illustrated in Fig. 3a. This design is ill-
+suited to a pretrained transformer for three reasons. First,
+there is no guarantee that both modalities are equally rep-
+resented in the shared embedding. Second, the pretrained
+patch embedding and output projection must be replaced
+to accommodate the doubled number of channels. Third,
+the symmetric formulation drives the two modalities to op-
+posite noise levels, which a shared token cannot represent
+independently. 2Symm2Flow instead concatenates zx
+t and
+zm
+t
+along the spatial axis into a single canvas, which the
+pretrained patch embedding converts into N image tokens
+followed by N mask tokens, as shown in Fig. 3b. Each to-
+ken thus describes a single modality, and both modalities
+interact through the joint attention of the transformer.
+3.1.2. Modality Embeddings
+With the positional embeddings of the base model com-
+puted over the whole canvas, a mask token is assigned the
+coordinates of the lower half of the canvas, and thus differ-
+ent coordinates from the image token describing the same
+location, as shown in Fig. 3b. This correspondence must
+then be learned from data.
+Instead, both halves receive
+the positional embeddings pn of a single image grid, and a
+learned modality embedding distinguishes them, as shown
+in Fig. 3c. The n-th image- and mask tokens thus receive
+pn + eimg and pn + emask, respectively. Only the differ-
+ence between both embeddings carries modality informa-
+tion, whereas their mean shifts every token equally. The
+embeddings are therefore parameterized as eimg = c + u
+and emask = c −u, with c initialized to zero and u to small
+random values, so that the pretrained token distribution is
+barely perturbed at the start of training.
+3.1.3. Representation Alignment
+Features learned through velocity regression are optimized
+for transport rather than for semantic discrimination. To
+inject semantic structure, the hidden states of the trans-
+former are aligned with the features of a frozen DINOv2
+encoder [41] following iREPA [47], as shown in Fig. 3d.
+Features extracted from the color-coded mask by a founda-
+tion model contain minimal information beyond what the
+mask already provides.
+As a result, both modalities are
+aligned only with image-level features instead. In this way,
+each mask token is enriched with the semantic context of
+the scene it represents. The Stage 1 objective is
+L1 = Lflow + λREPA LiREPA.
+(3)
+3.2. Segmentation Decoder
+The VAE of the base model is trained on natural images
+and therefore has difficulty reconstructing the piecewise-
+constant patterns typical of segmentation maps. In Stage 2,
+we align a lightweight segmentation decoder D with the
+mask latents predicted by the frozen transformer. Follow-
+ing FlowWM [45], we approximate the clean mask latent
+from a single function evaluation by performing a one-step
+projection in the direction of the predicted velocity:
+ˆzm = zm
+t + (1 −t) ˆvm.
+(4)
+At inference time, segmentation begins from the clean im-
+age at t = 0, so ˆzm is recovered with a single function eval-
+uation (NFE). During training, however, t is sampled across
+the full interval, which exposes the decoder to predictions of
+varying quality and encourages it to cover the latent space
+of the VAE more broadly than just the t = 0 predictions.
+Additionally, half of each batch is decoded from the ground-
+truth latents zm. The decoder converts latents directly into
+class logits and is optimized using Lseg = LCE + LDice
+with respect to the ground-truth segmentation.
+3.3. Latent Alignment
+Stage 2 aligns the decoder with the predicted latents, but
+the latents themselves are not optimized for decoding. In
+Stage 3, the transformer is therefore allowed to adjust its
+predictions as well, in a similar spirit to Marigold V2 [44],
+which fine-tunes the diffusion transformer jointly with an
+unfrozen VAE decoder under pixel-space losses. Training
+resumes from the Stage 1 transformer and the Stage 2 de-
+coder.
+In every training step, the one-step projection of
+Eq. (4) is decoded and supervised with Lseg, whose gra-
+dients reach both the decoder and the transformer without
+4
+
+
+requiring an additional forward pass. The flow and align-
+ment losses are retained, keeping the predicted latents close
+to the latent space of the VAE and preserving synthesis qual-
+ity. The final objective is
+L3 = Lflow + λREPA LiREPA + λseg Lseg.
+(5)
+3.4. Non-Symmetric Implementation
+To assess whether these principles scale beyond the sym-
+metric formulation, they are transferred to SenseNova-
+Vision [22], a 14B-parameter UMM in which each output
+is generated from noise, conditioned on clean text and im-
+age tokens. The model already provides what representa-
+tion alignment adds to 2Symm2Flow: when segmenting,
+the mask tokens attend to SigLIP [63] features of the photo
+through shared attention, which anchors them to the se-
+mantics of the scene without an additional loss. Mirroring
+Stage 1, the model, released for perception only, is fine-
+tuned jointly in both directions, generating masks from im-
+ages and images from masks. Mirroring Stages 2 and 3,
+the mask readout is aligned with the generator by adapting
+the mask encoding rather than the decoder. A fixed palette
+places the colors of some classes between those of others, so
+that a soft edge decoded by the natural-image autoencoder
+can pass through a third color and leave a thin false band.
+Instead, the model lists the classes present in a textual leg-
+end, ordered by area, and draws each in the color of its leg-
+end position. We fix this sequence of colors, starting from
+white and continuing in farthest-point order in RGB, so that
+the few classes present in an image receive the most dis-
+tinct colors and the legend becomes a deterministic function
+of the label map, learned with a cross-entropy loss. Class
+identity is thus carried by text, and the map is decoded by
+snapping each pixel to the colors of its own legend.
+4. Experiments
+4.1. Datasets
+The model is evaluated on CelebAMask-HQ [31] and
+COCO-Stuff [6], which contain 19 and 171 classes, respec-
+tively. For the final reported results, images and semantic
+masks are resized so that their shorter side is 512 pixels.
+4.2. Metrics
+For semantic segmentation, we evaluate using mean inter-
+section over union (mIoU). We assess image generation
+with the Fr´echet inception distance (FID), computed on 10K
+generated samples (FID-10K) for ablations and 50K sam-
+ples (FID-50K) for the baseline comparison. The inference
+cost of each task is reported as the NFEs.
+4.3. Implementation Details
+Full implementation and training details are provided in
+Sec. D and Sec. E.
+Table 1.
+Architectural ablation at 256×256.
+Components are
+added cumulatively, with changes relative to the baseline in green.
+The selected configuration is highlighted in blue.
+CelebAMask-HQ
+COCO-Stuff
+Configuration
+mIoU ↑
+FID ↓
+mIoU ↑
+FID ↓
+SymmFlow [8]
+64.0
+10.5
+28.6
+20.5
+Token separation
+63.7
+7.1
+29.6
+9.1
++ Shared positions
+64.1 +0.4
+6.9 −0.2
+30.3 +0.7
+8.9 −0.2
++ iREPA (image)
+64.2 +0.5
+6.4 −0.7
+34.6 +5.0
+7.4 −1.7
+w/ iREPA (image+mask)
+64.1 +0.4
+6.9 −0.2
+32.2 +2.6
+7.7 −1.4
+Input
+GT
+SD3 VAE
+1 NFE
+10 NFEs
+Decoder
+1 NFE
+Figure 4. Visual impact of the decoder. Decoding the mask latents
+with the SD3 VAE produces color artifacts and spurious regions.
+4.4. Ablation Studies
+Architectural improvements.
+This study isolates the
+contribution of each architectural component in Sec. 3.1, on
+both datasets at 256×256 pixels. Token separation applies
+the symmetric flow formulation, with images and masks
+processed as separate tokens. The components are cumu-
+latively added: (i) shared spatial coordinates for image and
+mask tokens, with a learned modality embedding; (ii) rep-
+resentation alignment of both image and mask tokens with
+the features of the image; and (iii) a variant in which the
+mask tokens are aligned with the features extracted from
+the color-coded mask itself. The original SymmFlow strat-
+egy [8], trained in the same setting, is reported for refer-
+ence. Segmentations are decoded with the SD3 VAE, using
+5 NFEs on CelebAMask-HQ and 10 NFEs on COCO-Stuff.
+Decoder & alignment.
+This study evaluates segmen-
+tation decoding from mask latents on both datasets at
+256×256 pixels, using the best architecture from the pre-
+vious study. As a reference, masks are decoded with the
+SD3 VAE, either after a single NFE or after multi-step in-
+tegration. These are compared against the segmentation de-
+coder of Sec. 3.2, which maps the mask latent predicted
+in a single NFE directly to class probabilities. Two design
+choices of the decoder are examined. First, the latents it is
+trained on: ground-truth mask latents (clean), latents pre-
+dicted by the frozen flow transformer (pred), or an equal
+mixture of both (mix). Second, its capacity, with a Small (-
+S), Medium (-M), and Large (-L) decoder. Finally, the im-
+pact of latent alignment of Sec. 3.3 is assessed.
+5
+
+
+Mask
+2Symm2Flow
+SN-Vision +
+Ours (FT)
+CelebAMask-HQ
+COCO-Stuff
+Figure 5. Uncurated examples produced by the model trained on CelebAMask-HQ (left) and COCO-Stuff (right). The top row displays
+the conditioning masks, while the bottom rows show the generated samples after 25 (2Symm2Flow) and 2×50 (SenseNova-Vision) NFEs.
+4.5. Baseline Comparison
+The final models are compared against three groups of
+methods.
+For semantic segmentation, DML-CSR [69]
+and SegFace [40] are used on CelebAMask-HQ, while
+MaskFormer [11], FlowSeg [50], SegFormer-B5 [58], and
+SegMan-L [17] are used on COCO-Stuff.
+For semantic
+image synthesis BBDM [33], ControlNet [64], SDM [52],
+SCDM [28], and SCP-Diff [19] are considered. Finally,
+among unified models capable of both tasks, 2Symm2Flow
+is compared against SemFlow [48], SymmFlow [8], and
+SenseNova-Vision [22]. 2Symm2Flow-S, -M, and -L de-
+note the full pipeline, including end-to-end alignment, with
+the Small, Medium, and Large segmentation decoder, re-
+spectively. Segmentation is obtained in 1 NFE, while syn-
+thesis uses 25 NFEs. Furthermore, SenseNova-Vision is
+further fine-tuned on each dataset with joint generative
+training and latent alignment, as described in Sec. 3.4. Two
+variants are trained, one with LoRA adapters [24] and an-
+other with full fine-tuning. Both tasks follow the released
+inference settings: 50 sampling steps with text guidance
+at every step, evaluating the transformer twice per step
+(2×50 NFEs). In the legend format, the legend is first gen-
+erated autoregressively.
+5. Results & Discussion
+5.1. Ablation Studies
+Architectural improvements.
+Table 1 shows that each
+retained component improves both tasks on both datasets.
+Introducing token separation significantly decreases the
+FID compared to the original SymmFlow approach, cutting
+it by more than half on COCO-Stuff. Shared coordinates
+and iREPA improve the baseline mIoU by 5.0 on COCO-
+Table 2. Segmentation decoder ablation at 256×256 (mIoU ↑).
+Changes relative to the original autoencoder are shown in green,
+and the selected configurations at every stage are highlighted.
+Configuration
+NFEs
+CelebAMask-HQ
+COCO-Stuff
+Original autoencoder
+Decoder + palette
+1
+63.5
+25.6
+Decoder + palette
+5 / 10
+64.2
+34.6
+Training latents (Small decoder)
+Clean
+1
+76.4 +12.9
+27.2 +1.6
+Pred
+1
+77.1 +13.6
+36.5 +10.9
+Mix
+1
+77.1 +13.6
+35.7 +10.1
+Decoder capacity (mix latents)
+Medium
+1
+77.1 +13.6
+38.8 +13.2
+Large
+1
+77.3 +13.8
+39.3 +13.7
+End-to-end alignment
+Large + alignment
+1
+77.9 +14.4
+43.2 +17.6
+Stuff and lower its FID by 1.7. However, aligning the mask
+tokens with the features of the color-coded mask degrades
+both tasks. The features of the real image enrich the mask
+tokens with the semantic context of the scene they label,
+whereas features extracted from a color-coded mask carry
+little information.
+Decoder & latent alignment.
+A task-specific segmenta-
+tion decoder yields the biggest gains, as reported in Tab. 2.
+Using the original SD3 VAE, a single NFE underperforms
+compared to multi-step integration.
+Training a decoder
+on predicted latents bridges this gap and even outperforms
+multi-step integration on both datasets. This indicates that
+6
+
+
+Table 3. Comparison of semantic segmentation and semantic image synthesis on CelebAMask-HQ and COCO-Stuff. NFEs is the number
+of function evaluations at inference. — not available; ✗method cannot perform the task. Best results are in bold, second best are underlined.
+Semantic Segmentation (mIoU ↑)
+Semantic Image Synthesis (FID ↓)
+Method
+NFEs
+CelebAMask-HQ
+COCO-Stuff
+NFEs
+CelebAMask-HQ
+COCO-Stuff
+Segmentation models
+DML-CSR [69]
+1
+77.8
+—
+✗
+✗
+✗
+SegFace [40]
+1
+81.6
+—
+✗
+✗
+✗
+MaskFormer [11]
+1
+—
+37.1
+✗
+✗
+✗
+FlowSeg [50]
+10
+—
+44.9
+✗
+✗
+✗
+SegFormer-B5 [58]
+1
+—
+46.7
+✗
+✗
+✗
+SegMan-L [17]
+1
+—
+48.8
+✗
+✗
+✗
+Generative models
+BBDM [33]
+✗
+✗
+✗
+200
+21.4
+—
+ControlNet [64]
+✗
+✗
+✗
+20
+24.0
+36.6
+SDM [52]
+✗
+✗
+✗
+1000
+18.8
+15.9
+SCDM [28]
+✗
+✗
+✗
+250
+17.4
+15.3
+SCP-Diff [19]
+✗
+✗
+✗
+800
+—
+11.3
+Unified multimodal models
+SemFlow [48]
+25
+69.4
+35.7
+25
+32.6
+90.0
+SymmFlow [8]
+25
+69.3
+39.6
+25
+11.9
+7.0
+SenseNova-Vision (0-shot) [22]
+2×50
+14.5
+36.2
+2×50
+71.8
+79.1
+2Symm2Flow-S (Ours)
+1
+80.5
+43.7
+25
+4.9
+5.9
+2Symm2Flow-M (Ours)
+1
+80.4
+46.2
+25
+5.1
+5.9
+2Symm2Flow-L (Ours)
+1
+80.5
+45.8
+25
+5.0
+6.0
+SenseNova-Vision [22] + Ours (LoRA)
+2×50
+77.6
+48.0
+2×50
+11.7
+6.9
+SenseNova-Vision [22] + Ours (Full)
+2×50
+78.6
+49.2
+2×50
+6.6
+5.3
+the one-step prediction contains useful information, but an
+autoencoder trained on natural images cannot reliably de-
+code it. Training with a mix of predicted and ground-truth
+latents matches this performance while reducing training
+costs, since only a subset of each batch is processed by
+the frozen transformer; we therefore choose this approach.
+Increasing decoder capacity helps mainly on COCO-Stuff,
+which includes 171 classes, and end-to-end latent alignment
+further boosts results on both datasets. In total, the final
+setup improves the original autoencoder’s one-step mIoU
+by 14.4 on CelebAMask-HQ and 17.6 on COCO-Stuff.
+This difference is visualized in Fig. 4. After one NFE,
+the SD3 VAE merges adjacent classes into colors not in the
+palette. Multi-step integration makes the masks crisper but
+adds false regions. By contrast, our decoder delivers sharp
+boundaries without these artifacts from a single NFE.
+5.2. Baseline Comparison
+As shown in Tab. 3, 2Symm2Flow outperforms all previous
+generative and unified models in semantic image synthesis,
+improving the FID on CelebAMask-HQ from 11.9 to 4.9.
+At the same time, it segments an image in a single NFE
+with performance close to that of dedicated segmentation
+models, within 1.1% mIoU of SegFace on CelebAMask-
+HQ and 0.5% mIoU of SegFormer-B5 on COCO-Stuff.
+Applying the same principles to SenseNova-Vision, as
+per Sec. 3.4, yields a strong unified model, with an FID of
+5.3 and an mIoU of 49.2 on COCO-Stuff, outperforming
+all dedicated segmentation models in Tab. 3. Together with
+2Symm2Flow, it is the only method in the upper-right re-
+gion of Fig. 1, showing that these principles scale beyond
+the symmetric formulation. This comes at a high compu-
+tational cost, as SenseNova-Vision requires about ten sec-
+onds per segmentation, compared to tens of milliseconds
+for 2Symm2Flow, as reported in Tab. 11.
+SenseNova-Vision also supports a central argument of
+this work: a mask representation that is not aligned with
+the latent space of the generator limits segmentation. Re-
+placing the fixed color palette with the colors chosen by
+SenseNova-Vision for each class in every image, combined
+with our improvement of this selection, raises the mIoU of
+the LoRA variant on COCO-Stuff from 44.7 to 48.0, as
+shown in Tab. 10. 2Symm2Flow achieves this through a
+7
+
+
+Image
+Ground truth
+2Symm2Flow
+SN-Vision +
+Ours (FT)
+CelebAMask-HQ
+COCO-Stuff
+Figure 6. Uncurated segmentations on CelebAMask-HQ (left) and COCO-Stuff (right). The rows show the input image, the ground truth,
+and the predictions of 2Symm2Flow (1 NFE) and SenseNova-Vision + Ours (2×50 NFEs).
+segmentation decoder while retaining one-step segmenta-
+tion.
+The samples in Fig. 5 show that 2Symm2Flow gen-
+erates faces with considerably richer detail, such as hair
+strands and skin texture. On COCO-Stuff, the samples from
+SenseNova-Vision are slightly more detailed, at the cost of
+twice the NFEs. The effect of the number of NFEs and the
+sampling diversity is analyzed in Secs. I and K.
+As illustrated in Fig. 6, both models produce accurate
+masks on CelebAMask-HQ. On COCO-Stuff, SenseNova-
+Vision can produce finer-grained segmentations in com-
+plex scenes, such as the example on the right, where
+2Symm2Flow fails to capture the lamp post. Interestingly,
+the third image shows three cats, but only two are labeled.
+2Symm2Flow segments all three, while SenseNova-Vision
+mirrors the given annotation. Since COCO is often in large
+training corpora, this may indicate SenseNova-Vision saw
+these annotations during pretraining. The effect of the num-
+ber of NFEs on segmentation is analyzed in Sec. J.
+6. Limitations & Future Work
+This work focuses on optimizing performance in semantic
+segmentation and semantic image synthesis, with a closed
+set of classes per dataset. Extending to additional dense pre-
+diction tasks, such as depth estimation, surface normal es-
+timation, and panoptic segmentation, is a natural next step.
+Integrating these capabilities within a single prompt-driven
+model could further enable referring and open-vocabulary
+segmentation. Letting the model choose mask colors, as in
+SenseNova-Vision, fits this setting since the output encod-
+ing can follow the prompt. Moreover, the best results on
+COCO-Stuff are obtained with SenseNova-Vision, a large
+model that requires 100 NFEs per segmentation; making
+such models more efficient is essential for their practical
+use.
+Finally, whether the symmetric formulation, which
+couples images and masks through a single shared time,
+also benefits large UMMs remains to be explored.
+The
+failed experiments in Sec. F may further guide future work.
+7. Conclusion
+This work introduced 2Symm2Flow, a unified flow model
+for semantic segmentation and semantic image synthesis
+built on a pretrained text-to-image flow transformer. Rather
+than treating the understanding gap of unified models as an
+inherent cost of sharing a single network, we traced it to
+two misalignments: generative features that lack the spa-
+tially resolved semantics required for understanding and
+a mask representation that is decoded by an autoencoder
+trained on natural images. Aligning the representations of
+image and mask tokens with a vision foundation model,
+and aligning the mask latents with a segmentation decoder
+trained end-to-end with the transformer, enabled accurate
+segmentation in a single function evaluation and also im-
+proved generation, setting a new state-of-the-art in synthe-
+sis on CelebAMask-HQ. The same core methods transfer
+to a larger, non-symmetric unified model, which achieves
+the best segmentation and synthesis results on COCO-Stuff.
+They thus form a scalable and extensible set of principles,
+8
+
+
+yielding both efficient models that segment in a single func-
+tion evaluation and larger models of higher quality. These
+results show that understanding and generation need not
+compete for capacity, and that properly aligned represen-
+tations allow each task to benefit from the other. Further
+exploring these principles across modalities, formulations,
+and model scales is a promising step towards truly general
+unified models for visual perception and generation.
+LLM Usage Statement
+The authors used Claude (Anthropic), an LLM assistant, ac-
+cessed through Claude Code. In the writing, it was used to
+draft and edit text in the main paper and the supplementary
+material, including wording and grammar, and to check the
+consistency of the text with the tables and cross-references.
+It was also used to generate draft figures and to refine the
+related work, code, and experiments written by the authors.
+All outputs were reviewed, edited, and approved by the au-
+thors. No LLM was used for data, research ideas, or con-
+clusions, and the manuscript was not submitted to an LLM
+for reviewer-style feedback. The authors take full responsi-
+bility for the paper.
+Acknowledgments
+The
+authors
+acknowledge
+the
+Supercomputing
+Cen-
+ter
+of
+the
+Eindhoven
+University
+of
+Technology
+(www.supercomputing.tue.nl/) for providing access to and
+assistance with the various computing resources available.
+This work used the Dutch national e-infrastructure with the
+support of the SURF Cooperative using grant EINF-18009.
+References
+[1] Michael S. Albergo and Eric Vanden-Eijnden. Building nor-
+malizing flows with stochastic interpolants. In International
+Conference on Learning Representations, 2023. 2
+[2] Tomer Amit, Tal Shaharbany, Eliya Nachmani, and Lior
+Wolf. SegDiff: Image segmentation with diffusion proba-
+bilistic models. arXiv preprint arXiv:2112.00390, 2021. 2,
+1
+[3] Fan Bao, Shen Nie, Kaiwen Xue, Chongxuan Li, Shi Pu,
+Yaole Wang, Gang Yue, Yue Cao, Hang Su, and Jun Zhu.
+One transformer fits all distributions in multi-modal diffu-
+sion at scale. In International Conference on Machine Learn-
+ing, pages 1692–1717, 2023. 3, 2
+[4] Dmitry
+Baranchuk,
+Ivan
+Rubachev,
+Andrey
+Voynov,
+Valentin Khrulkov, and Artem Babenko. Label-efficient se-
+mantic segmentation with diffusion models. In International
+Conference on Learning Representations, 2022. 2, 1
+[5] Black Forest Labs.
+FLUX.
+https://github.com/
+black-forest-labs/flux, 2024. 4
+[6] Holger Caesar, Jasper Uijlings, and Vittorio Ferrari. Coco-
+stuff: Thing and stuff classes in context.
+In Proceedings
+of the IEEE Conference on Computer Vision and Pattern
+Recognition, pages 1209–1218, 2018. 5, 1
+[7] Francisco Caetano, Lemar Abdi, Christiaan Viviers, Amaan
+Valiuddin, and Fons van der Sommen.
+Medsymmflow:
+Bridging generative modeling and classification in medi-
+cal imaging through symmetrical flow matching. In MIC-
+CAI Workshop on Deep Generative Models, pages 35–45.
+Springer, 2025. 2, 3
+[8] Francisco Caetano, Christiaan Viviers, Peter H.N. de With,
+and Fons Van der Sommen.
+Symmetrical flow match-
+ing: Unified image generation, segmentation, and classi-
+fication with score-based generative models.
+Proceedings
+of the AAAI Conference on Artificial Intelligence, 40(4):
+2498–2506, 2026. 2, 3, 5, 6, 7, 1
+[9] Chameleon Team. Chameleon: Mixed-modal early-fusion
+foundation models. arXiv preprint arXiv:2405.09818, 2024.
+1, 3, 2
+[10] Xiaokang Chen, Zhiyu Wu, Xingchao Liu, Zizheng Pan,
+Wen Liu, Zhenda Xie, Xingkai Yu, and Chong Ruan. Janus-
+pro: Unified multimodal understanding and generation with
+data and model scaling. arXiv preprint arXiv:2501.17811,
+2025. 1, 3, 2
+[11] Bowen Cheng, Alex Schwing, and Alexander Kirillov. Per-
+pixel classification is not all you need for semantic segmen-
+tation. Advances in Neural Information Processing Systems,
+34:17864–17875, 2021. 2, 6, 7, 1
+[12] Bowen Cheng, Ishan Misra, Alexander G Schwing, Alexan-
+der Kirillov, and Rohit Girdhar.
+Masked-attention mask
+transformer for universal image segmentation. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 1290–1299, 2022. 2, 1
+[13] Chaorui Deng, Deyao Zhu, Kunchang Li, Chenhui Gou,
+Feng Li, Zeyu Wang, Shu Zhong, Weihao Yu, Xiaonan
+Nie, Ziang Song, Guang Shi, and Haoqi Fan.
+Emerging
+properties in unified multimodal pretraining. arXiv preprint
+arXiv:2505.14683, 2025. 1, 3, 2
+[14] Haiwen Diao, Penghao Wu, Hanming Deng, Jiahao Wang,
+Shihao Bai, Silei Wu, et al. SenseNova-U1: Unifying multi-
+modal understanding and generation with NEO-unify archi-
+tecture. arXiv preprint arXiv:2605.12500, 2026. 2
+[15] Henghui Ding, Chang Liu, Shuting He, Xudong Jiang, and
+Chen Change Loy.
+MeViS: A large-scale benchmark for
+video segmentation with motion expressions. In Proceedings
+of the IEEE/CVF International Conference on Computer Vi-
+sion, pages 2694–2703, 2023. 1
+[16] Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim
+Entezari, Jonas M¨uller, Harry Saini, Yam Levi, Dominik
+Lorenz, Axel Sauer, Frederic Boesel, et al. Scaling rectified
+flow transformers for high-resolution image synthesis. In In-
+ternational Conference on Machine Learning, pages 12606–
+12633, 2024. 3, 2, 5
+[17] Yunxiang Fu, Meng Lou, and Yizhou Yu. Segman: Omni-
+scale context modeling with state space models and local
+attention for semantic segmentation.
+In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 19077–19087. IEEE, 2025. 6, 7
+[18] Valentin Gabeur, Shangbang Long, Songyou Peng, Paul
+Voigtlaender, Shuyang Sun, Yanan Bao, Karen Truong,
+9
+
+
+Zhicheng Wang, Wenlei Zhou, Jonathan T. Barron, Kyle
+Genova, Nithish Kannen, Sherry Ben, Yandong Li, Mandy
+Guo, Suhas Yogin, Yiming Gu, Huizhong Chen, Oliver
+Wang, Saining Xie, Howard Zhou, Kaiming He, Thomas
+Funkhouser, Jean-Baptiste Alayrac, and Radu Soricut. Im-
+age generators are generalist vision learners, 2026. 1
+[19] Huan-ang Gao, Mingju Gao, Jiaju Li, Wenyi Li, Rong Zhi,
+Hao Tang, and Hao Zhao.
+Scp-diff: Spatial-categorical
+joint prior for diffusion based semantic image synthesis. In
+European Conference on Computer Vision, pages 37–54.
+Springer, 2024. 2, 6, 7, 1
+[20] Gonzalo Martin Garcia,
+Karim Abou Zeid,
+Christian
+Schmidt, Daan de Geus, Alexander Hermans, and Bastian
+Leibe.
+Fine-tuning image-conditional diffusion models is
+easier than you think. In Proceedings of the IEEE/CVF Win-
+ter Conference on Applications of Computer Vision, pages
+753–762, 2025. 2, 1
+[21] Zhangxuan Gu, Haoxing Chen, Zhuoer Xu, Jun Lan,
+Changhua Meng, and Weiqiang Wang. DiffusionInst: Dif-
+fusion model for instance segmentation. In IEEE Interna-
+tional Conference on Acoustics, Speech and Signal Process-
+ing, 2024. 2, 1
+[22] Xiaoyang Han, Jianhua Li, Kewang Deng, Zukai Chen,
+Xuanke Shi, Sihan Wang, Boxuan Li, Linyan Wang, Siyi
+Xie, Xin You, Jinsheng Quan, Zhongang Cai, Haiwen
+Diao, Ziwei Liu, Lei Yang, Dahua Lin, and Quan Wang.
+Vision as unified multimodal generation.
+arXiv preprint
+arXiv:2607.06560, 2026. 1, 3, 5, 6, 7, 2
+[23] Jing He, Haodong Li, Wei Yin, Yixun Liang, Leheng Li,
+Kaiqiang Zhou, Hongbo Zhang, Bingbing Liu, and Ying-
+Cong Chen. Lotus: Diffusion-based visual foundation model
+for high-quality dense prediction. In International Confer-
+ence on Learning Representations, 2025. 2, 1
+[24] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+Lora: Low-rank adaptation of large language models, 2021.
+6, 4
+[25] Phillip Isola, Jun-Yan Zhu, Tinghui Zhou, and Alexei A.
+Efros. Image-to-image translation with conditional adver-
+sarial networks.
+In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition, pages 1125–
+1134, 2017. 2, 1
+[26] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Met-
+zger, Rodrigo Caye Daudt, and Konrad Schindler. Repurpos-
+ing diffusion-based image generators for monocular depth
+estimation.
+In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 9492–
+9502, 2024. 2
+[27] Alex Kendall, Yarin Gal, and Roberto Cipolla. Multi-task
+learning using uncertainty to weigh losses for scene geome-
+try and semantics. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition, pages 7482–
+7491, 2018. 5
+[28] Juyeon Ko, Inho Kong, Dogyun Park, and Hyunwoo J Kim.
+Stochastic conditional diffusion models for robust semantic
+image synthesis. arXiv preprint arXiv:2402.16506, 2024. 2,
+6, 7, 1
+[29] Theodoros Kouzelis, Efstathios Karypidis, Ioannis Kakoge-
+orgiou, Spyros Gidaris, and Nikos Komodakis.
+Boosting
+generative image modeling via joint image-feature synthe-
+sis. In Advances in Neural Information Processing Systems,
+2025. 3, 2
+[30] Duong H. Le, Tuan Pham, Sangho Lee, Christopher Clark,
+Aniruddha Kembhavi, Stephan Mandt, Ranjay Krishna, and
+Jiasen Lu. One diffusion to generate them all. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 2671–2682, 2025. 3, 2
+[31] Cheng-Han Lee, Ziwei Liu, Lingyun Wu, and Ping Luo.
+Maskgan: Towards diverse and interactive facial image ma-
+nipulation.
+In 2020 IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 5548–5557.
+IEEE, 2020. 5, 1
+[32] Xingjian Leng, Jaskirat Singh, Yunzhong Hou, Zhenchang
+Xing, Saining Xie, and Liang Zheng. REPA-E: Unlocking
+VAE for end-to-end tuning of latent diffusion transformers.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision, pages 18262–18272, 2025. 3, 2
+[33] Bo Li, Kaitao Xue, Bin Liu, and Yu-Kun Lai. Bbdm: Image-
+to-image translation with brownian bridge diffusion models.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 1952–1961, 2023. 2,
+6, 7, 1
+[34] Ke Li, Tianhao Zhang, and Jitendra Malik. Diverse image
+synthesis from semantic layouts via conditional IMLE. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 4220–4229, 2019. 2, 1
+[35] Tianhong Li and Kaiming He. Back to basics: Let denoising
+generative models denoise. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 36115–36125, 2026. 5
+[36] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+modeling. In International Conference on Learning Repre-
+sentations, 2023. 2
+[37] Xihui Liu, Guojun Yin, Jing Shao, Xiaogang Wang, and
+Hongsheng Li. Learning to predict layout-to-image condi-
+tional convolutions for semantic image synthesis.
+In Ad-
+vances in Neural Information Processing Systems, 2019. 2,
+1
+[38] Xingchao Liu, Chengyue Gong, and Qiang Liu.
+Flow
+straight and fast: Learning to generate and transfer data with
+rectified flow. In International Conference on Learning Rep-
+resentations, 2023. 2
+[39] Zhengyao Lv, Xiaoming Li, Zhenxing Niu, Bing Cao, and
+Wangmeng Zuo.
+Semantic-shape adaptive feature modu-
+lation for semantic image synthesis.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2022. 2, 1
+[40] Kartik Narayan, Vibashan Vs, and Vishal M Patel. Segface:
+Face segmentation of long-tail classes. In Proceedings of
+the AAAI Conference on Artificial Intelligence, pages 6182–
+6190, 2025. 2, 6, 7, 1
+[41] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy V.
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+10
+
+
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, et al.
+DINOv2: Learning robust visual features without supervi-
+sion. arXiv preprint arXiv:2304.07193, 2023. 2, 3, 4
+[42] Xichen Pan, Satya Narayan Shukla, Aashu Singh, Zhuokai
+Zhao, Shlok Kumar Mishra, Jialiang Wang, Zhiyang Xu, Ji-
+uhai Chen, Kunpeng Li, Felix Juefei-Xu, Ji Hou, and Saining
+Xie. Transfer between modalities with MetaQueries. arXiv
+preprint arXiv:2504.06256, 2025. 3, 2
+[43] Taesung Park, Ming-Yu Liu, Ting-Chun Wang, and Jun-Yan
+Zhu. Semantic image synthesis with spatially-adaptive nor-
+malization.
+In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 2337–
+2346, 2019. 2, 1
+[44] Igor Pavlovic, Thiemo Wandel, Anton Obukhov, Luca Bar-
+tolomei, Andrey Davydov, Fabio Tosi, Matteo Poggi, Sabine
+S¨usstrunk, and Dengxin Dai. Marigold V2: Revisiting dif-
+fusion transformers for monocular depth estimation. ACM
+Transactions on Graphics, 45(6):204:1–204:14, 2026. 4
+[45] Franc¸ois Porcher, Nicolas Carion, Karteek Alahari, and
+Shizhe Chen. Flow matching in feature space for stochas-
+tic world modeling. arXiv preprint arXiv:2606.29059, 2026.
+4
+[46] Minglei Shi, Haolin Wang, Wenzhao Zheng, Ziyang Yuan,
+Xiaoshi Wu, Xintao Wang, Pengfei Wan, Jie Zhou, and Ji-
+wen Lu. Latent diffusion model without variational autoen-
+coder. In International Conference on Learning Representa-
+tions, 2026. 3, 2
+[47] Jaskirat Singh, Xingjian Leng, Zongze Wu, Liang Zheng,
+Richard Zhang, Eli Shechtman, and Saining Xie. What mat-
+ters for representation alignment: Global information or spa-
+tial structure? arXiv preprint arXiv:2512.10794, 2025. 2, 3,
+4
+[48] Chaoyang Wang, Xiangtai Li, Lu Qi, Henghui Ding, Yun-
+hai Tong, and Ming-Hsuan Yang.
+Semflow: Binding se-
+mantic segmentation and image synthesis via rectified flow.
+Advances in Neural Information Processing Systems, 37:
+138981–139001, 2024. 2, 3, 6, 7, 1
+[49] Chaoyang Wang, Xiangtai Li, Henghui Ding, Lu Qi, Jiangn-
+ing Zhang, Yunhai Tong, Chen Change Loy, and Shuicheng
+Yan.
+Explore in-context segmentation via latent diffusion
+models. In Proceedings of the AAAI Conference on Artificial
+Intelligence, pages 7545–7553, 2025. 2, 1
+[50] Chaoyang Wang, Yaobo Liang, Boci Peng, Fan Duan,
+Jingdong Wang, and Yunhai Tong.
+Rethinking vector
+field learning for generative segmentation.
+arXiv preprint
+arXiv:2603.19218, 2026. 6, 7
+[51] Ting-Chun Wang, Ming-Yu Liu, Jun-Yan Zhu, Andrew Tao,
+Jan Kautz, and Bryan Catanzaro. High-resolution image syn-
+thesis and semantic manipulation with conditional gans. In
+Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition, pages 8798–8807, 2018. 2, 1
+[52] Weilun Wang, Jianmin Bao, Wengang Zhou, Dongdong
+Chen, Dong Chen, Lu Yuan, and Houqiang Li.
+Seman-
+tic image synthesis via diffusion models.
+arXiv preprint
+arXiv:2207.00050, 2022. 2, 6, 7, 1
+[53] Xinlong Wang, Wen Wang, Yue Cao, Chunhua Shen, and
+Tiejun Huang.
+Images speak in images:
+A generalist
+painter for in-context visual learning.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 6830–6839, 2023. 3, 2
+[54] Xinlong Wang, Xiaosong Zhang, Zhengxiong Luo, Quan
+Sun, Yufeng Cui, Jinsheng Wang, et al. Emu3: Next-token
+prediction is all you need. arXiv preprint arXiv:2409.18869,
+2024. 3, 2
+[55] Yi Wang, Lu Qi, Ying-Cong Chen, Xiangyu Zhang, and
+Jiaya Jia.
+Image synthesis via semantic composition.
+In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 13749–13758, 2021. 2, 1
+[56] Chengyue Wu, Xiaokang Chen, Zhiyu Wu, Yiyang Ma,
+Xingchao Liu, Zizheng Pan, Wen Liu, Zhenda Xie, Xingkai
+Yu, Chong Ruan, and Ping Luo. Janus: Decoupling visual
+encoding for unified multimodal understanding and genera-
+tion. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 12966–12977,
+2025. 1, 3, 2
+[57] Ge Wu, Shen Zhang, Ruijing Shi, Shanghua Gao, Zhenyuan
+Chen, Lei Wang, Zhaowei Chen, Hongcheng Gao, Yao Tang,
+Jian Yang, Ming-Ming Cheng, and Xiang Li. Representation
+entanglement for generation: Training diffusion transform-
+ers is much easier than you think. In Advances in Neural
+Information Processing Systems, 2025. 3, 2
+[58] Enze Xie, Wenhai Wang, Zhiding Yu, Anima Anandkumar,
+Jose M Alvarez, and Ping Luo.
+Segformer: Simple and
+efficient design for semantic segmentation with transform-
+ers.
+Advances in Neural Information Processing Systems,
+34:12077–12090, 2021. 2, 6, 7, 1
+[59] Jinheng Xie, Weijia Mao, Zechen Bai, David Junhao Zhang,
+Weihao Wang, Kevin Qinghong Lin, Yuchao Gu, Zhijie
+Chen, Zhenheng Yang, and Mike Zheng Shou. Show-o: One
+single transformer to unify multimodal understanding and
+generation. In International Conference on Learning Rep-
+resentations, 2025. 1, 3, 2
+[60] An Yang, Baosong Yang, Binyuan Hui, Bo Zheng, Bowen
+Yu, Chang Zhou, Chengpeng Li, Chengyuan Li, Dayiheng
+Liu, Fei Huang, Guanting Dong, Haoran Wei, Huan Lin,
+Jialong Tang, Jialin Wang, Jian Yang, Jianhong Tu, Jian-
+wei Zhang, Jianxin Ma, Jianxin Yang, Jin Xu, Jingren Zhou,
+Jinze Bai, Jinzheng He, Junyang Lin, Kai Dang, Keming Lu,
+Keqin Chen, Kexin Yang, Mei Li, Mingfeng Xue, Na Ni, Pei
+Zhang, Peng Wang, Ru Peng, Rui Men, Ruize Gao, Runji
+Lin, Shijie Wang, Shuai Bai, Sinan Tan, Tianhang Zhu, Tian-
+hao Li, Tianyu Liu, Wenbin Ge, Xiaodong Deng, Xiaohuan
+Zhou, Xingzhang Ren, Xinyu Zhang, Xipin Wei, Xuancheng
+Ren, Xuejing Liu, Yang Fan, Yang Yao, Yichang Zhang, Yu
+Wan, Yunfei Chu, Yuqiong Liu, Zeyu Cui, Zhenru Zhang,
+Zhifang Guo, and Zhihao Fan. Qwen2 technical report, 2024.
+3
+[61] Jingfeng Yao, Bin Yang, and Xinggang Wang. Reconstruc-
+tion vs. generation: Taming optimization dilemma in latent
+diffusion models.
+In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+15703–15712, 2025. 3, 2
+[62] Sihyun Yu, Sangkyung Kwak, Huiwon Jang, Jongheon
+Jeong, Jonathan Huang, Jinwoo Shin, and Saining Xie.
+Representation alignment for generation: Training diffusion
+11
+
+
+transformers is easier than you think. In International Con-
+ference on Learning Representations, 2025. 2
+[63] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and
+Lucas Beyer. Sigmoid loss for language image pre-training,
+2023. 5, 4
+[64] Lvmin Zhang, Anyi Rao, and Maneesh Agrawala. Adding
+conditional control to text-to-image diffusion models.
+In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 3836–3847, 2023. 2, 6, 7, 1
+[65] Xinjie Zhang, Jintao Guo, Shanshan Zhao, Minghao Fu,
+Lunhao Duan, Guo-Hua Wang, Qing-Guo Chen, Zhao Xu,
+Weihua Luo, and Kaifu Zhang. Unified multimodal under-
+standing and generation models: Advances, challenges, and
+opportunities. arXiv preprint arXiv:2505.02567, 2025. 1, 3,
+2
+[66] Canyu Zhao, Yanlong Sun, Mingyu Liu, Huanyi Zheng,
+Muzhi Zhu, Zhiyue Zhao, Hao Chen, Tong He, and Chun-
+hua Shen. DICEPTION: A generalist diffusion model for
+visual perceptual tasks. In Advances in Neural Information
+Processing Systems, 2025. 3, 2
+[67] Wenliang Zhao, Yongming Rao, Zuyan Liu, Benlin Liu,
+Jie Zhou, and Jiwen Lu.
+Unleashing text-to-image diffu-
+sion models for visual perception.
+In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 5729–5739, 2023. 2, 1
+[68] Boyang Zheng, Nanye Ma, Shengbang Tong, and Saining
+Xie.
+Diffusion transformers with representation autoen-
+coders. In International Conference on Learning Represen-
+tations, 2026. 3, 2
+[69] Qingping Zheng, Jiankang Deng, Zheng Zhu, Ying Li, and
+Stefanos Zafeiriou.
+Decoupled multi-task learning with
+cyclical self-regulation for face parsing. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 4156–4165, 2022. 2, 6, 7, 1
+[70] Chunting Zhou, Lili Yu, Arun Babu, Kushal Tirumala,
+Michihiro Yasunaga, Leonid Shamis, Jacob Kahn, Xuezhe
+Ma, Luke Zettlemoyer, and Omer Levy. Transfusion: Pre-
+dict the next token and diffuse images with one multi-modal
+model. In International Conference on Learning Represen-
+tations, 2025. 1, 3, 2
+[71] Jun-Yan Zhu, Taesung Park, Phillip Isola, and Alexei A.
+Efros.
+Unpaired image-to-image translation using cycle-
+consistent adversarial networks. In Proceedings of the IEEE
+International Conference on Computer Vision, pages 2223–
+2232, 2017. 1
+12
+
+
+Semantic Segmentation Through Aligned Generation
+Supplementary Material
+The supplementary material is organized as follows. The
+datasets are described in Sec. A, and an extended discussion
+of related work is provided in Sec. B. The hardware used for
+training is listed in Sec. C. The implementation and train-
+ing settings of 2Symm2Flow, including the architecture of
+the segmentation decoders, are detailed in Sec. D, and the
+implementation, fine-tuning, and evaluation of SenseNova-
+Vision in Sec. E. Strategies from the literature that did
+not improve 2Symm2Flow are reported in Sec. F, and the
+segmentation and synthesis latency of 2Symm2Flow and
+SenseNova-Vision is compared in Sec. G. The impact of the
+dequantization amplitude β on 2Symm2Flow’s synthesis is
+analyzed in Sec. H, and the impact of the number of NFEs
+on synthesis and segmentation in Secs. I and J, respectively.
+Finally, example outputs that demonstrate the models’ sam-
+pling diversity are presented in Sec. K, and an analysis of
+segmentation uncertainty on 2Symm2Flow is included in
+Sec. L.
+A. Datasets
+We evaluate on CelebAMask-HQ [31] and COCO-Stuff [6],
+summarized in Tab. 4.
+Table 4. Summary of the benchmark datasets.
+Dataset
+Train Images
+Test Images
+Classes
+CelebAMask-HQ
+24,183
+2,824
+19
+COCO-Stuff
+118,287
+5,000
+171
+CelebAMask-HQ provides high-resolution face images
+annotated with fine-grained facial parts, while COCO-Stuff
+covers complex scenes with both thing and stuff classes.
+COCO-Stuff does not provide RGB masks, so a custom
+color palette is generated, assigning a unique color to each
+of the 171 classes. This enables visualization and evalua-
+tion of segmentation predictions in a manner consistent with
+other datasets that provide pre-defined RGB masks. This
+palette is used by 2Symm2Flow, whereas the colors used
+by SenseNova-Vision are described in Sec. E.
+CelebAMask-HQ was obtained from Hugging Face1,
+while COCO-Stuff was downloaded from the official
+dataset repository2.
+1https : / / huggingface . co / datasets / eurecom - ds /
+celeba_hq_mask
+2https://github.com/nightrome/cocostuff
+B. Extended Related Work
+B.1. Semantic Segmentation
+Semantic segmentation aims to assign a semantic label to
+each pixel in an image. Conventional approaches rely on
+discriminative models, combining a strong feature extrac-
+tion backbone with a task-specific decoder head for mask
+prediction [11, 12, 15, 58], with specialized designs for do-
+mains such as face parsing [40, 69]. Diffusion models have
+also been explored for segmentation, either by generating
+masks through iterative denoising [2, 21, 49] or, more com-
+monly, by leveraging pretrained generators as feature ex-
+tractors within a discriminative framework [4, 67]. Work on
+diffusion-based dense prediction has further shown that the
+multi-step sampling inherited from generation is often un-
+necessary, and that a single deterministic step can be both
+faster and more accurate [20, 23]. A key motivation be-
+hind SemFlow [48] is the interpretation that diffusion mod-
+els struggle to reconcile their stochastic nature with the de-
+terministic requirements of semantic segmentation; Sem-
+Flow therefore replaces diffusion with a rectified flow that
+directly transports images to masks. In contrast, Symm-
+Flow [8] embraces the probabilistic nature of segmentation,
+accounting for inter-observer variability by pairing the mask
+with its own noise. 2Symm2Flow retains this formulation
+during training, but argues that such variability arises from
+uncertainty at object boundaries and in the label hierarchy
+rather than from progressively corrupting the image, and
+therefore reads out a segmentation in a single function eval-
+uation.
+B.2. Semantic Image Synthesis
+Semantic image synthesis, the inverse of semantic segmen-
+tation, focuses on generating realistic images from semantic
+layouts [34, 37, 39]. Existing approaches generally fall into
+two categories. (1) GAN-based models [25, 43, 51, 55, 71],
+which inject the layout into the generator through, e.g.,
+spatially-adaptive normalization [43] or layout-conditioned
+convolutions [37], although many of these methods strug-
+gle with mode collapse and produce only unimodal outputs.
+(2) Diffusion models, which treat semantic image synthe-
+sis as a conditional generation task where semantic masks
+act as control signals [52], and have been made robust to
+noisy layouts [28] and enriched with spatial and categori-
+cal priors [19]. Some methods further integrate additional
+conditioning into large pretrained text-to-image models to
+enhance coherence [64], while bridge-based models learn a
+direct transport between the layout and image domains [33].
+However, these approaches adopt asymmetric architectures
+1
+
+
+with unidirectional generators, which precludes a unified
+treatment of semantic segmentation and image synthesis
+within a single model.
+B.3. Representation Alignment
+Representation alignment (REPA) has emerged as a power-
+ful paradigm for accelerating the training of diffusion and
+flow-matching transformers. REPA [62] pioneered this di-
+rection by aligning the noisy hidden states of a denois-
+ing network with clean-image features from a frozen self-
+supervised encoder (e.g., DINOv2 [41]), yielding over 17×
+faster training on ImageNet generation. Subsequent work
+has extended this idea in several directions: REPA-E [32]
+unlocks end-to-end joint training of the VAE and the dif-
+fusion model via the alignment loss, VA-VAE [61] applies
+vision-foundation-model alignment directly to the VAE la-
+tent space, and REG [57] entangles the image latents with a
+class token from a foundation model during denoising. Re-
+cently, iREPA [47] showed that spatial structure, rather than
+global semantic quality, is the key property of the teacher
+representation that drives generation performance. A com-
+plementary line of work moves generation into the feature
+space of foundation models itself. ReDi [29] jointly gener-
+ates VAE latents and semantic features within a single diffu-
+sion transformer, while RAE [68] and SVG [46] replace the
+VAE altogether with a frozen representation encoder paired
+with a trained decoder, yielding latent spaces that are both
+generative and semantically rich. These works use seman-
+tic representations to improve generation. 2Symm2Flow
+builds on iREPA, but uses alignment to serve understand-
+ing as well: both image and mask tokens of a unified model
+are aligned with the image’s features, anchoring each mask
+token to the semantics of the scene it labels.
+B.4. Unified Multimodal Models
+Unified multimodal models (UMMs) aim to perform vi-
+sual understanding and generation within a single net-
+work [65]. Early-fusion models tokenize images into dis-
+crete codes and train a single transformer with next-token
+prediction [9, 54], while hybrid approaches combine autore-
+gressive text modeling with diffusion or masked modeling
+for images [59, 70]. To mitigate the conflict between the
+representations required by each task, Janus [10, 56] de-
+couples the visual encoders for understanding and genera-
+tion, MetaQueries [42] bridges a frozen multimodal LLM
+and a diffusion decoder through learnable queries, and
+BAGEL [13] scales a mixture-of-transformers architecture
+on interleaved data. SenseNova-U1 [14] instead operates di-
+rectly on pixels, without a VAE or a separate vision encoder.
+In parallel, generalist vision models cast perception itself
+as image generation: Painter [53] represents task outputs
+as images, OneDiffusion [30] and DICEPTION [66] train a
+single diffusion model on both generation and dense predic-
+tion tasks, and SenseNova-Vision [22] formulates detection,
+segmentation, and depth estimation as instruction-driven
+generation within a UMM. These models, however, treat
+each task as a separate conditional generation problem, and
+do not exploit the fact that a perception task and its genera-
+tive counterpart are inverse mappings of the same joint dis-
+tribution. Closer to our work, UniDiffuser [3] fits marginal,
+conditional, and joint distributions of image–text pairs with
+one diffusion transformer by perturbing each modality with
+an independent timestep. At the pixel level, SemFlow [48]
+and SymmFlow [8] unify semantic segmentation and se-
+mantic image synthesis within a single flow model, with
+SymmFlow further extending to image-level labels [7]. Un-
+like UniDiffuser, symmetric flows couple both modalities
+through a single shared time, such that one modality is clean
+exactly when the other is pure noise. 2Symm2Flow follows
+this formulation, and scales it to a pretrained text-to-image
+flow transformer [16] whose joint attention processes image
+and mask tokens as a single sequence.
+C. Hardware
+Two different systems were used for training the models:
+(a) a system containing 8 RTX PRO 6000 GPUs (768 GB
+of VRAM), dual AMD EPYC processors (96 cores, 192
+threads), and 1.54 TB of system memory; and (b) one
+DGX B200 system (NVIDIA Corp., CA, USA), containing
+8 B200 GPUs (1.44 TB of VRAM), dual Intel Xeon Plat-
+inum 8570 processors (112 cores, 224 threads), and 2.16
+TB of system memory.
+D. Implementation of 2Symm2Flow
+2Symm2Flow is built on Stable Diffusion 3.5-Medium [16]
+and trained in three stages, whose settings are summa-
+rized per dataset in Tabs. 5, 7 and 8. The autoencoder of
+the base model is kept frozen throughout, and all stages
+use bfloat16 mixed precision, the AdamW optimizer with
+(β1, β2) = (0.9, 0.999) and no weight decay, gradient clip-
+ping at 1.0, and a one-cycle learning rate schedule with co-
+sine annealing and 5% warmup.
+D.1. Stage 1: Joint Generative Training
+The settings of the first stage, which fine-tunes the flow
+transformer on the symmetric flow objective, are listed
+in Tab. 5.
+This stage accounts for most of the training
+compute and is therefore performed on system (b). The
+learned modality embeddings use a lower learning rate and
+a smaller second moment decay (β2 = 0.95) than the rest
+of the model, and are kept in single precision, since their
+small updates would otherwise be lost to the rounding of
+bfloat16. Timesteps are sampled uniformly, as the logit-
+normal sampling of Stable Diffusion 3 severely degraded
+performance, as reported in Sec. F. Representation align-
+2
+
+
+Table 5. Training settings of Stage 1 (joint generative training),
+performed on system (b).
+Hyperparameters
+CelebAMask-HQ
+COCO-Stuff
+Trainable
+Transformer
+Transformer
+Resolution
+512×512
+512×512
+Epochs
+200
+300
+Effective batch size
+64
+128
+Peak learning rate
+6 × 10−4
+8 × 10−4
+Final learning rate
+3 × 10−4
+2 × 10−4
+Modality embedding lr
+6 × 10−5
+8 × 10−5
+EMA decay
+0.999
+0.999
+Timestep sampling
+Uniform
+Uniform
+Image loss weight
+0.5
+0.5
+Dequantization β
+10.0
+6.0
+REPA teacher
+DINOv2-B
+DINOv2-B
+REPA block
+8
+8
+REPA weight
+0.1
+0.1
+GPUs
+4
+8
+ment follows iREPA [47]: the hidden states h(8) of trans-
+former block 8, are projected by a convolutional head and
+aligned with spatially normalized DINOv2-B [41] features
+of the image, for both the image and the mask tokens. The
+projection head is discarded after training.
+D.2. Stage 2: Decoder Training
+The segmentation decoder is a convolutional network
+trained from scratch, which maps the 16-channel mask la-
+tent at 1/8 of the image resolution directly to per-pixel class
+logits. An input convolution and a set of residual blocks,
+each composed of group normalization, SiLU activations,
+and two 3 × 3 convolutions, first process the latent at its
+native resolution. Three upsampling stages then double the
+resolution through nearest-neighbor interpolation, followed
+by a convolution and further residual blocks, while halving
+the number of channels down to a minimum width. A final
+normalization, activation, and 3×3 convolution produce the
+class logits. Unlike the VAE decoder, it contains no atten-
+tion layers, and most of its capacity is concentrated in the
+low-resolution stages, where it is cheapest. The three sizes
+evaluated in Sec. 5.1 are listed in Tab. 6. Even the Large
+decoder remains smaller than the SD3 VAE decoder, which
+has approximately 49M parameters.
+The settings of the second stage, which trains the seg-
+mentation decoder with the transformer frozen, are listed
+in Tab. 7. Since only the lightweight decoder is optimized,
+this stage is considerably cheaper and is performed on sys-
+tem (a). The decoder is trained with an equal weighting
+of cross-entropy and Dice losses, the latter mitigating the
+imbalance between large and small classes. Half of each
+batch consists of ground-truth mask latents and the other
+Table 6. Segmentation decoder sizes. Widths are the channels of
+the latent-resolution stage followed by those of the three upsam-
+pling stages, and blocks are the residual blocks per stage. Param-
+eters are given for CelebAMask-HQ / COCO-Stuff, which differ
+only in the output layer.
+Decoder
+Widths
+Blocks
+Parameters
+Small
+256 / 128 / 64 / 32
+2
+3.6M / 3.6M
+Medium
+512 / 256 / 128 / 64
+2
+14.2M / 14.3M
+Large
+768 / 384 / 192 / 128
+3
+46.4M / 46.6M
+Table 7. Training settings of Stage 2 (decoder training), performed
+on system (a). The flow transformer is frozen.
+Hyperparameters
+CelebAMask-HQ
+COCO-Stuff
+Trainable
+Decoder
+Decoder
+Number of classes
+19
+171
+Resolution
+512×512
+512×512
+Epochs
+30
+30
+Effective batch size
+64
+64
+Learning rate
+1 × 10−4
+1 × 10−4
+Latent source
+Mix
+Mix
+Predicted latent ratio
+0.5
+0.5
+Segmentation loss
+CE + Dice
+CE + Dice
+CE / Dice weights
+1 / 1
+1 / 1
+GPUs
+4
+4
+half of clean mask latents predicted by the frozen trans-
+former (mix), which matches the accuracy of training on
+predicted latents only while requiring a transformer forward
+pass for only half of the samples, as shown in Sec. 5.1.
+D.3. Stage 3: Latent Alignment
+The settings of the third stage, which fine-tunes the trans-
+former and the decoder jointly, are listed in Tab. 8. This
+again requires backpropagating through the full transformer
+and is performed on system (b). The segmentation loss is
+computed on the clean mask latent predicted by the trans-
+former within the same forward pass used for the flow ob-
+jective, so that no additional transformer evaluation is re-
+quired.
+The flow objective is retained to keep the pre-
+dicted mask latents close to the latent space of the autoen-
+coder, preserving synthesis quality. The decoder uses its
+own learning rate and gradient clipping, so that its gradients
+neither dominate nor are dominated by those of the trans-
+former.
+E. Implementation of SenseNova-Vision
+E.1. Model
+SenseNova-Vision [22] builds on BAGEL-7B-MoT [13], a
+mixture of two Qwen2-7B experts [60] with shared self-
+3
+
+
+Table 8. Training settings of Stage 3 (latent alignment), performed
+on system (b).
+Hyperparameters
+CelebAMask-HQ
+COCO-Stuff
+Trainable
+Transf. + decoder
+Transf. + decoder
+Resolution
+512×512
+512×512
+Epochs
+50
+50
+Effective batch size
+64
+128
+Peak learning rate
+1 × 10−4
+1 × 10−4
+Final learning rate
+1 × 10−5
+1 × 10−5
+Modality embedding lr
+1 × 10−5
+1 × 10−5
+EMA decay
+None
+None
+Timestep sampling
+Uniform
+Uniform
+Image loss weight
+0.5
+0.5
+Dequantization β
+10.0
+6.0
+REPA teacher
+DINOv2-B
+DINOv2-B
+REPA block index
+8
+8
+REPA weight
+0.1
+0.1
+Decoder learning rate
+5 × 10−5
+5 × 10−5
+Segmentation loss
+CE + Dice
+CE + Dice
+Segmentation weight
+0.1
+0.1
+GPUs
+8
+8
+attention (about 14B parameters, 7B active per token): an
+understanding expert for text and SigLIP [63] ViT tokens,
+and a generation expert for FLUX.1 VAE [5] tokens, one
+per 16×16 pixels. Text is generated autoregressively, and
+images by rectified flow on the VAE latents, conditioned
+on a causal prefix of text and clean image tokens. Dense
+perception is cast as image generation: a segmentation is a
+color-coded map generated from the photo and a prompt.
+E.2. Application to Both Tasks
+Segmentation is posed in two formats. In the palette for-
+mat, the prompt lists a fixed color for every class, using the
+official palette for CelebAMask-HQ and, for COCO-Stuff,
+which has none, a palette generated by farthest-point sam-
+pling in RGB; the generated map is decoded by snapping
+each pixel to the nearest palette color. In the legend format,
+the released model’s own, the prompt lists the class names;
+the model first writes a legend <p>name<color>(R,
+G, B)</color></p> of the classes present, ordered by
+area, and then generates the map in those colors, which is
+decoded through the legend. Synthesis conditions on the
+map in the fixed palette, with a prompt that lists the colors
+of the classes present. Zero-shot, segmentation is addition-
+ally evaluated with one binary mask per class, and synthesis
+uses a prompt with region names. The zero-shot results in
+Tab. 3 use the legend format, the native format of the re-
+leased model.
+Table 9. Training settings of the SenseNova-Vision full fine-tunes
+in the legend format, performed on system (b). Both runs start
+from the released weights and are evaluated with the EMA weights
+of the selected update.
+Hyperparameters
+CelebAMask-HQ
+COCO-Stuff
+Trainable
+All but VAE
+All but VAE
+Initialization
+Released (EMA)
+Released (EMA)
+Task mix (seg. / syn.)
+0.5 / 0.5
+0.5 / 0.5
+Resolution
+512×512
+long side 512
+Scheduled updates
+2,000
+2,000
+Tokens per GPU
+131k
+131k
+Samples per update
+298
+346
+Optimizer
+AdamW
+AdamW
+(β1, β2), ϵ
+(0.9, 0.95), 10−15
+(0.9, 0.95), 10−15
+Weight decay
+0
+0
+Peak learning rate
+3.5 × 10−5
+3.5 × 10−5
+Final learning rate
+3.5 × 10−7
+3.5 × 10−7
+Schedule
+Cosine
+Cosine
+Warmup updates
+100
+100
+Gradient clipping
+1.0
+1.0
+EMA decay
+0.995
+0.995
+Timestep sampling
+Logit-normal, shift 4
+Logit-normal, shift 4
+Flow loss weight
+1.0
+1.0
+Legend CE weight
+1.0
+1.0
+Cond. dropout (text/ViT/VAE)
+0.05 / 0.1 / 0.1
+0.05 / 0.1 / 0.1
+Precision
+bfloat16
+bfloat16
+GPUs
+8
+8
+E.3. Training
+Each model is trained on one dataset, from the released
+weights, on an equal mix of one segmentation format and
+synthesis, at 512×512 (CelebAMask-HQ) or a longer side
+of 512 pixels (COCO-Stuff).
+The training objective is
+the flow-matching loss on the generated latents plus, in
+the legend format, a cross-entropy on the legend tokens
+(weight 0.25 for LoRA, 1.0 for full fine-tuning). LoRA [24]
+adapters of rank 16 on all linear layers of both experts
+(80.7M parameters) are trained on a single B200 GPU for
+4,000 updates of 131k tokens (about 150k samples), with a
+learning rate of 2 × 10−4 and cosine decay. Full fine-tuning
+trains all weights except the VAE on 8 B200 GPUs with
+131k tokens per GPU, a learning rate of 3.5 × 10−5 (cosine
+decay to 3.5 × 10−7) and EMA weights for 2000 update
+steps.
+E.4. Evaluation
+We use the released inference settings: 50 sampling steps
+with text guidance 4, and image guidance 1.0 for synthesis,
+ablated from {1.0, 1.2, 1.5, 2.0}. Segmentation is scored
+with the protocol of Tab. 3: on COCO-Stuff, pixels pre-
+dicted as unlabeled (black) take the nearest predicted class
+instead of counting as abstentions, and on CelebAMask-
+HQ, ground-truth background is ignored. In the palette for-
+mat, the soft edge between two regions can pass through
+the color of a third class and become a thin false band af-
+4
+
+
+Table 10.
+SenseNova-Vision on CelebAMask-HQ and COCO-
+Stuff: segmentation mIoU on the validation splits (%, protocol of
+Tab. 3) without (w/o) and with (w/) the thin-region post-processing
+of Sec. E.4, and FID-50k. On COCO-Stuff, pixels predicted as un-
+labeled take the nearest predicted class in both mIoU columns. The
+zero-shot rows differ only in the segmentation format and share
+one synthesis run. All models use 50 sampling steps (2×50 NFEs)
+unless stated.
+mIoU ↑
+FID ↓
+CelebA
+COCO
+Configuration
+w/o
+w/
+w/o
+w/
+CelebA COCO
+Zero-shot, palette 30.8 32.3
+3.0
+3.1
+71.8
+79.1
+Zero-shot, legend 14.4 14.5 35.8 36.2
+71.8
+79.1
+Zero-shot, binary 49.3 49.1
+–
+–
+71.8
+79.1
+LoRA, palette
+70.4 76.4 41.6 44.7
+9.7
+7.4
+1 step
+61.2 67.8
+–
+–
+–
+–
+Full, palette
+71.0 77.1 38.9 42.3
+7.9
+4.9
+LoRA, legend
+75.0 77.6 47.5 48.0
+11.7
+6.9
+Full, legend
+75.9 78.6 48.7 49.2
+6.6
+5.3
+ter snapping (e.g., the lower lip lies between background
+and hair in the CelebAMask-HQ palette).
+We therefore
+post-process the predictions of all models: pixels that no
+3×3 square of their class covers are refilled with the near-
+est remaining class.
+This raises the fine-tuned palette-
+format models by 3–7 mIoU and the fine-tuned legend-
+format models by 0.5–2.7. FID is computed on 50k samples
+against the training photos.
+E.5. Main Ablations
+The results are summarized in Tab. 10. Fine-tuning is re-
+quired in both directions: zero-shot, the model often returns
+depth maps instead of photographs, and its legends miss
+many COCO-Stuff classes. The output format matters most:
+with the same budget, the legend format improves the LoRA
+by 1.2 mIoU on CelebAMask-HQ and 3.3 on COCO-Stuff.
+On COCO-Stuff, the gain comes from the class names; the
+remaining errors are dominated by the legend, since classes
+missing from it cover 19.5% of the labeled pixels, mostly
+siblings in the label hierarchy (fog called sky, clothes ab-
+sorbed by person). On CelebAMask-HQ, most of the gain
+comes from decoding: palette colors that lie between those
+of neighboring classes (e.g., the lower lip between back-
+ground and hair) leave thin false bands at region bound-
+aries. Removing pixels that no 3×3 square of their class
+covers brings the full palette fine-tune to 77.1, within 0.5
+of the legend LoRA (77.6). Full fine-tuning lowers the FID
+over LoRA in every setting. In the legend format, it also im-
+proves segmentation, giving the best model on both datasets
+(+1.0 mIoU on CelebAMask-HQ and +1.2 on COCO-Stuff
+over the legend LoRA, the latter with a 95% bootstrap in-
+terval of [0.5, 1.8]), whereas in the palette format it lowers
+the COCO-Stuff mIoU from 44.7 to 42.3. The full palette
+fine-tune reaches 4.9 on COCO-Stuff, slightly below the 5.3
+of the full legend fine-tune, but at a cost of 6.9 mIoU in
+segmentation. Multi-step integration is necessary: a sin-
+gle Euler step costs 8.6 mIoU on CelebAMask-HQ. With
+50 steps, SenseNova-Vision takes 10.0 s (COCO-Stuff) and
+13.8 s (CelebAMask-HQ) per segmentation, including the
+legend, and 4.9 s and 5.4 s per synthesis on a single B200
+GPU.
+F. Failed Experiments
+This section lists strategies from the literature that were
+evaluated during the development of 2Symm2Flow but did
+not improve its performance. They are reported to inform
+future work on symmetric and bidirectional flows.
+x-prediction.
+Recent work advocates predicting the clean
+sample instead of the velocity [35]. In the symmetric for-
+mulation, the velocity of each modality must then be re-
+covered from its predicted clean sample by dividing by the
+remaining time to its clean endpoint, i.e., t for the image
+and 1 −t for the mask, where the image is clean at t = 0
+and the mask at t = 1. Since the two modalities reach
+their clean endpoints at opposite ends of the trajectory, this
+conversion becomes ill-conditioned near the endpoints, and
+training proved unstable in one of the two directions.
+Normally
+distributed
+dequantization.
+Color-coded
+masks are dequantized by adding uniform noise scaled
+by β, as analyzed in Sec. H. Replacing it with zero-mean
+Gaussian noise, clipped to the same range, which concen-
+trates the perturbations around the original colors, brought
+no gains.
+Uncertainty-based loss weighting.
+The image and mask
+velocity losses are combined with fixed weights. Learning
+these weights through homoscedastic uncertainty [27], so
+as to automatically balance both terms, brought no gains.
+Modality-specific projection layers.
+Instead of sharing
+all layers between image and mask tokens, the mask tokens
+were given their own input patch projection, output projec-
+tion, and final adaptive layer normalization, each initialized
+from its pretrained counterpart. This brought no gains over
+shared layers, suggesting that the learned modality embed-
+dings already suffice to distinguish both modalities.
+Logit-normal timestep sampling.
+Stable Diffusion 3
+samples timesteps from a logit-normal distribution, which
+concentrates training on intermediate timesteps [16].
+In
+5
+
+
+Photo
+Ground truth
+palette
+legend
+palette
+legend
+palette
+legend
+Zero-shot
+LoRA
+Full fine-tune
+CelebAMask-HQ
+43.7
+50.5
+82.6
+86.4
+84.7
+85.0
+33.4
+0.0
+64.0
+77.7
+68.5
+79.7
+37.4
+0.0
+77.5
+82.4
+78.7
+81.7
+26.2
+0.0
+71.6
+83.6
+82.9
+82.5
+COCO-Stuff
+5.4
+88.0
+90.0
+88.7
+86.8
+89.4
+0.0
+9.0
+2.3
+7.3
+2.5
+7.8
+0.0
+18.3
+33.3
+28.4
+17.2
+30.0
+0.0
+41.2
+21.7
+43.8
+12.0
+42.4
+Figure 7. SenseNova-Vision segmentation on four random validation images per dataset (top: CelebAMask-HQ; bottom: COCO-Stuff,
+drawn among landscape images and center-cropped to 4:3). Zero-shot, LoRA and full fine-tuning, each with the palette and the legend
+format, as in Tab. 10. Maps are shown as scored: on COCO-Stuff, pixels predicted as no class take the nearest predicted class, then thin
+regions are removed on both datasets. Numbers are the per-image mIoU (%) under the protocol of Tab. 10, averaged over the classes present
+in the image’s ground truth or prediction; bold marks the best in each row. An all-black zero-shot legend map predicts only background, as
+for 34% of the CelebAMask-HQ validation images.
+2Symm2Flow, this caused a drastic drop in performance.
+We hypothesize that this stems from the bidirectional na-
+ture of the process: each endpoint of the trajectory is the
+starting point of one of the two tasks, t = 0 for segmen-
+tation, which is performed in a single NFE, and t = 1 for
+synthesis. Undersampling the endpoints thus deprives the
+model of training signal precisely where both tasks begin.
+Timesteps are therefore sampled uniformly.
+G. Latency
+For the latency study, we focus on the two best-performing
+UMMs: 2Symm2Flow and SenseNova-Vision. Both meth-
+ods are timed under the same protocol on a single B200
+GPU from system (b), with batch size 1, a resolution of
+512 × 512 and bfloat16 mixed precision. We time the
+full inference path from model input to final output, which
+6
+
+
+Input map
+Real photo
+Zero-shot
+palette
+legend
+palette
+legend
+LoRA
+Full fine-tune
+CelebAMask-HQ
+COCO-Stuff
+Figure 8. SenseNova-Vision image synthesis from the validation maps of Fig. 7 (top: CelebAMask-HQ; bottom: COCO-Stuff, center-
+cropped to 4:3). Every model receives the same map in the official palette and starts from the same noise; palette and legend name the
+segmentation format the model was trained with. Each image is the first sample of that model’s FID-50k set in Tab. 10, without selection.
+consists of three stages: (i) encoding the input, either the
+RGB image for segmentation or the semantic mask for gen-
+eration; (ii) the forward passes of the main network; and
+(iii) decoding the network output into a per-pixel class map
+for segmentation or an RGB image for generation. For our
+method, segmentation uses 1 NFE followed by a latent seg-
+mentation decoder, which we evaluate in three variants, and
+generation uses 25 NFEs followed by the VAE decoder. For
+SenseNova-Vision we use 50 sampling steps (2×50 NFEs)
+for segmentation and generation, following its default in-
+ference settings, and segmentation includes generating the
+legend. Since its cost depends on the number of tokens and,
+7
+
+
+for segmentation, on the length of the legend, it is reported
+separately for each dataset. Each configuration first runs 10
+untimed warm-up passes, which absorb one-off costs such
+as kernel selection and memory allocation. It is then timed
+over 100 runs, with the GPU synchronized before and after
+each run so that every measurement captures the full wall-
+clock time. We report the average latency across runs.
+Table 11. Latency of the selected models on segmentation and
+generation tasks.
+Latency (ms)
+Model
+Generation
+Segmentation
+2Symm2Flow-S
+755
+41
+2Symm2Flow-M
+755
+45
+2Symm2Flow-L
+755
+55
+SenseNova-Vision (CelebA)
+5,400
+13,800
+SenseNova-Vision (COCO)
+4,900
+10,000
+As reported in Tab. 11, 2Symm2Flow achieves latencies
+that are two orders of magnitude lower than SenseNova-
+Vision for semantic segmentation and 6–7× lower for im-
+age generation.
+H. Dequantization Impact on Generation
+The FID-10K obtained with different amplitudes of the de-
+quantization noise β added to the color-coded masks during
+training is reported in Tab. 12. The CelebAMask-HQ results
+were computed using the 2Symm2Flow-S variant, while the
+COCO-Stuff results were computed on the 2Symm2Flow-
+M variant.
+As anticipated, the models achieve stronger
+results when used within the same β range specified dur-
+ing training, namely 10.0 for CelebAMask-HQ and 6.0 for
+COCO-Stuff. As this parameter deviates further from its
+training value, the generation quality correspondingly de-
+grades.
+Table 12. Impact of the dequantization amplitude β on semantic
+image synthesis (FID-10K ↓).
+β
+Dataset
+4.0
+6.0
+8.0
+10.0
+12.0
+CelebAMask-HQ
+10.6
+7.3
+6.2
+5.9
+5.9
+COCO-Stuff
+8.5
+8.3
+8.5
+8.8
+9.1
+I. Inference Steps on Generation
+The FID-10K of 2Symm2Flow for an increasing number of
+NFEs is reported in Tab. 13. SenseNova-Vision is not eval-
+uated quantitatively in this setting, as sampling is too costly.
+Table 13. Impact of the number of NFEs on semantic image syn-
+thesis (FID-10K ↓).
+NFEs
+Dataset
+1
+2
+5
+10
+20
+25
+CelebAMask-HQ
+90.7
+67.3
+31.7
+13.0
+6.7
+5.9
+COCO-Stuff
+108.9
+67.9
+22.0
+11.8
+8.7
+8.3
+Table 14. Impact of the number of NFEs on semantic segmenta-
+tion (mIoU ↑). SD3-VAE denotes the Stage 1 model with masks
+decoded by the SD3 VAE, and E2E the Small, Medium, and Large
+segmentation decoders after end-to-end latent alignment.
+NFEs
+Decoder
+1
+2
+5
+10
+20
+25
+CelebAMask-HQ
+SD3-VAE
+68.1
+71.2
+72.0
+71.7
+71.4
+71.3
+Small-E2E
+80.5
+78.7
+78.1
+77.7
+77.1
+77.1
+Medium-E2E
+80.4
+79.2
+78.4
+77.6
+77.3
+77.5
+Large-E2E
+80.5
+79.0
+78.5
+78.1
+77.7
+77.3
+COCO-Stuff
+SD3-VAE
+25.8
+28.1
+32.7
+34.6
+36.3
+36.8
+Small-E2E
+43.7
+36.2
+37.4
+38.8
+39.8
+39.9
+Medium-E2E
+46.2
+37.0
+37.4
+38.5
+39.5
+39.7
+Large-E2E
+45.8
+36.9
+36.9
+38.4
+39.2
+39.3
+Consistent with typical behavior in generative modeling, us-
+ing more NFEs reduces the FID. This is consistent with the
+qualitative results in Fig. 9 and also Fig. 10, which display
+samples produced from the same masks and initial noise
+while increasing the NFEs from 1 to 25. In this respect, the
+two models behave quite similarly. After just one NFE, the
+overall scene composition is largely fixed: on CelebAMask-
+HQ, the pose, facial features, and accessories like earrings
+are stable, and on COCO-Stuff, the location and outline
+of each object remain consistent across all compute bud-
+gets. With only 1 or 2 NFEs, though, the generations of
+SenseNova-Vision show grid-pattern artifacts, while those
+of 2Symm2Flow look soft and lack high-frequency details,
+such as skin texture or zebra stripes. These details only
+emerge from 5 NFEs onwards. Beyond 10 NFEs, additional
+steps mostly refine fine details, contrast, and background el-
+ements, with little change to the overall composition. This
+indicates that, unlike segmentation, synthesis benefits from
+multi-step integration, motivating the number used in the
+baseline comparison.
+8
+
+
+Mask
+1 NFE
+2 NFEs
+5 NFEs
+10 NFEs
+20 NFEs
+25 NFEs
+CelebAMask-HQ
+COCO-Stuff
+Figure 9. Samples of the 2Symm2Flow models trained on CelebAMask-HQ and COCO-Stuff using different sampling steps.
+J. Inference Steps on Segmentation
+This section evaluates whether multi-step integration bene-
+fits segmentation once masks are decoded with the segmen-
+tation decoder. The mIoU obtained with an increasing num-
+ber of NFEs on both datasets is reported in Tab. 14. Models
+trained only in Stage 1, i.e., those that use the SD3-VAE
+decoder, show improved segmentation as the number of
+NFEs increases. However, for CelebAMask-HQ, this only
+happens up to a limit; beyond that, error accumulation de-
+grades segmentation quality. In contrast, the aligned mod-
+els achieve substantially better performance with a single
+NFE, and their accuracy decreases with additional NFEs,
+consistent with the decoder and the latent alignment being
+optimized for the one-step prediction.
+K. Sampling Diversity
+Four examples per model, all produced using the same
+conditioning mask but different initial noise seeds, are
+presented in Figs. 11 and 12.
+The SenseNova-Vision
+samples were produced using 2×50 NFEs, whereas the
+2Symm2Flow samples were generated with 25 NFEs. All
+samples respect the layout imposed by the mask while vary-
+ing substantially in every attribute that the mask leaves un-
+specified. On CelebAMask-HQ, the samples differ in iden-
+tity, hair color, skin tone, makeup, lighting, and background
+while preserving the pose, facial geometry, and expression
+dictated by the mask. On COCO-Stuff, both models vary
+the appearance of each region within its semantic class,
+such as the ingredients of the dish and the pattern of the
+9
+
+
+Mask
+2×1 NFEs
+2×2 NFEs
+2×5 NFEs
+2×10 NFEs
+2×20 NFEs
+2×25 NFEs
+CelebAMask-HQ
+COCO-Stuff
+Figure 10. Samples of the SenseNova-Vision + Ours (FT) models trained on CelebAMask-HQ and COCO-Stuff using different sampling
+steps. FT denotes full fine-tuning, reported as Full in the tables.
+plate, the uniform of the baseball player, or the materials
+and colors of the kitchen cabinets. For 2Symm2Flow, this
+confirms that pairing each modality with its own noise pre-
+serves the diversity required by the one-to-many nature of
+semantic image synthesis.
+L. Segmentation Uncertainty
+Besides the class map, 2Symm2Flow provides a per-pixel
+estimate of how confident each prediction is, at no extra
+cost. For every pixel i, the segmentation decoder outputs
+one logit per class, and a softmax turns these into a distribu-
+tion pi(c) over the C classes, whose argmax is the predicted
+class. We take the normalized entropy of this distribution as
+the class uncertainty of pixel i
+ui = −
+1
+log C
+C
+X
+c=1
+pi(c) log pi(c) ∈[0, 1].
+(6)
+It is 0 when all probability mass lies on a single class
+and 1 when the mass is spread uniformly over all classes.
+Since pi is the same distribution that yields the segmenta-
+tion, ui comes from the same single function evaluation and
+needs no additional sampling or forward passes. To assess
+whether it is informative, we compare it with the segmenta-
+tion error, i.e. the pixels whose predicted class differs from
+the ground truth, ignoring unlabeled pixels as in the evalua-
+tion.
+10
+
+
+Mask
+2Symm2Flow
+SN-Vision + Ours (FT)
+Figure 11. Samples of the 2Symm2Flow-S and SenseNova-Vision + Ours (FT) models trained on CelebAMask-HQ using the same
+conditioning mask.
+Mask
+2Symm2Flow
+SN-Vision + Ours (FT)
+Figure 12. Samples of the 2Symm2Flow-M and SenseNova-Vision + Ours (FT) models trained on COCO-Stuff using the same conditioning
+masks.
+Both maps are shown in Fig. 13 for four validation im-
+ages per dataset, segmented in a single step. The uncer-
+tainty concentrates where the errors occur, namely at object
+boundaries and in partly occluded or ambiguous regions.
+11
+
+
+Image
+2Symm2Flow
+Segmentation
+error
+Class
+uncertainty
+CelebAMask-HQ
+COCO-Stuff
+Figure 13. Class uncertainty of 2Symm2Flow on CelebAMask-HQ and COCO-Stuff. The rows show the input image, 2Symm2Flow seg-
+mentation, segmentation error, and class uncertainty. Errors and uncertainty are shown in orange over the darkened image; the uncertainty
+is scaled for visibility.
+12

@@ -1,0 +1,2555 @@
+Geometry-Aware Token Reduction for Zero-Shot Monocular Depth Estimation
+Jakub Gregorek
+Paraskevas Pegios
+Bal´azs D´arius Szakter
+Fabio Montello
+Theodora Kontogianni
+Lazaros Nalpantidis
+DTU - Technical University of Denmark
+Pioneer Centre for AI
+Figure 1. Skipping tokens where geometry is simple. Our approach drops tokens in the sky and on planar surfaces, such as roads, walls,
+floors and furniture, and restores them by interpolation before the depth head. Each example is split diagonally, from top left to bottom
+right, into the input image, the dropping pattern, and the depth predicted by MoGe-2 with our approach. Orange squares denote dropped
+tokens. The size of these regions depends on the scene, so the computation adapts to each image with little effect on the predicted depth.
+Abstract
+Transformer-based monocular depth estimators are ac-
+curate but costly, spending the same amount of computa-
+tion on every scene regardless of its geometric complex-
+ity. While token reduction offers a possible remedy, exist-
+ing token reduction methods ignore scene geometry. In this
+work, we propose a geometry-aware token reduction ap-
+proach specifically tailored to zero-shot monocular depth
+estimation. We extend frozen transformer-based depth es-
+timators with a lightweight classifier trained to identify
+planar regions and sky, which allows tokens in these re-
+gions to be reduced following a regular pattern. The re-
+duced tokens are then restored through interpolation be-
+fore they reach the depth head.
+The approach requires
+no ground-truth depth and adapts its computation to each
+image. Across five benchmarks, we reduce the computa-
+tion of Depth Anything 3 and MoGe-2 by up to 1.36× and
+1.19×, respectively, while largely preserving accuracy, and
+by up to 1.58× and 1.31× with sparser patterns.
+At a
+matched compute budget, our approach achieves the best
+accuracy–speed trade-off among the compared methods.
+Project repository: github.com/DTU-PAS/dynamic-mde.
+1. Introduction
+Monocular depth estimation recovers a dense depth map
+from a single RGB image and is a core task for appli-
+cations such as robot navigation and autonomous driv-
+ing [41]. Vision transformers [7] have become the domi-
+nant architecture since the introduction of DPT [42], and
+foundation models such as Depth Anything [26, 70, 71]
+and MoGe [19, 58, 59] have proven particularly effective
+by generalizing zero-shot to unseen indoor and outdoor
+scenes. However, this comes at a significant computational
+cost, since attention scales quadratically with the number
+of tokens [55]. Very recently, distilling these models into
+lightweight, static models has been proposed [52], but this
+requires large training sets and often comes at a notable
+loss in accuracy. Additionally, techniques such as network
+pruning [27, 53, 63] and quantization [6, 47, 69] have been
+proposed. Token reduction offers an alternative that keeps
+the base model and instead reduces the number of tokens
+it processes [10, 34]. Approaches that learn the reduction
+jointly with the model require its training data and com-
+pute [11, 31, 33, 36], which can be impractical for large
+foundation models.
+Methods based on similarity [1, 2],
+clustering [24, 73] or confidence [5] avoid retraining the
+target model and have been applied to dense prediction. Yet
+they reduce a fixed number of tokens per image, ignoring
+scene geometry. As a result, they often merge tokens across
+depth discontinuities while leaving large redundant regions
+untouched. In addition, computing similarities or clusters
+at runtime adds overhead that can offset the reduced com-
+putation, so fewer FLOPs do not necessarily lead to faster
+inference [43].
+Moreover, prior methods [24, 73] target
+1
+arXiv:2612.09212v1  [cs.CV]  5 Dec 2026
+
+
+(a) ToMe [2]
+(b) Expedit [73]
+(c) Co-Me [5]
+(d) Ours
+Figure 2. Token reduction methods. Similarity-based ToMe [2] and clustering-based Expedit [73] merge tokens scattered across the
+scene, whereas confidence-based Co-Me [5] reduces tokens in larger contiguous chunks, often in sky regions. In contrast, our geometry-
+aware approach targets only planar and sky regions and follows a simple pattern, which enables efficient token recovery.
+earlier architectures such as DPT [42], while confidence-
+based methods [5] have mainly proven effective for multi-
+view 3D reconstruction models such as VGGT [56], where
+global attention across many frames dominates the compu-
+tation. In this work, we focus on reducing the computational
+cost of state-of-the-art monocular depth estimators [26, 59].
+Dropping tokens is often considered less useful than merg-
+ing for dense tasks, since a decoder requires a full set of
+tokens [5, 28]. We show that it works well for monocu-
+lar depth when tokens are chosen based on scene geome-
+try and restored by interpolation. In particular, we iden-
+tify two kinds of regions that are cheap to estimate. First,
+planar surfaces such as floors, walls and roads contain no
+depth discontinuities. Second, the sky has no meaningful
+finite geometry, and some methods mask it out during train-
+ing [59]. Building on these observations, our method re-
+duces tokens in the aforementioned regions following reg-
+ular patterns, as shown in Fig. 1. To this end, we propose
+to extend transformer-based models with a lightweight bi-
+nary classifier that, after an early block, splits the image
+into keep and skip regions. Keep regions retain all tokens,
+while skip regions drop tokens in a checkerboard pattern,
+and the dropped tokens are restored by interpolation from
+their neighbors before the output head. Fig. 2 compares the
+resulting token pattern with previous approaches. Our ap-
+proach requires no ground truth depth information but only
+a small set of RGB images and any model that predicts ge-
+ometry and sky masks, here MoGe-2 [59]. We train only
+the lightweight classifier on pseudo-labels while the tar-
+get model remains frozen. Across five indoor and outdoor
+benchmarks, our method speeds up Depth Anything 3 [26]
+and MoGe-2 [59] by up to 1.36× and 1.19× while largely
+preserving accuracy, sparser token selection patterns trade
+accuracy for speedups of up to 1.58× and 1.31×. At a
+matched FLOPs budget, our approach is the fastest among
+all compared methods. Our main contributions are the fol-
+lowing:
+1. The first geometry-aware token reduction approach for
+zero-shot monocular depth estimation, which accelerates
+transformer-based depth estimation models without fine-
+tuning, and dynamically adapts the computation to each
+input.
+2. A simple yet effective strategy, in which a lightweight
+classifier identifies planar and sky regions, where tokens
+are dropped and restored by interpolation.
+3. A comprehensive zero-shot evaluation across indoor and
+outdoor benchmarks, showing that, at matched compu-
+tation, our approach achieves the best trade-off between
+accuracy and inference time compared to all baselines.
+4. Ablation studies validating our design choices, includ-
+ing the classifier position and the dropping patterns, and
+showing that our method generalizes across model sizes.
+2. Related Work
+Monocular Depth Estimation with Foundation Models.
+Since DPT [42], state-of-the-art monocular depth estima-
+tors have been built on vision transformer backbones. Cur-
+rent dedicated models such as Depth Anything [26, 70, 71],
+MoGe [19, 58, 59] and UniDepth [39, 40] follow this de-
+sign. Marigold [15] and Marigold V2 [38] take advantage of
+Stable Diffusion 2 [45] and Qwen-Image [64], respectively.
+Multi-view 3D reconstruction models [16, 56, 57, 61] can
+also predict depth from a single image, but in the monocu-
+lar setting they are outperformed by dedicated models.
+Token Reduction in Vision Transformers. In order to re-
+duce the quadratic burden of self-attention, one established
+approach in the transformer architecture is to reduce the
+number of tokens the network attends to. Beyond the clas-
+sification task [3, 31, 66, 74], custom approaches have been
+presented for semantic segmentation [17, 22, 28, 29, 31,
+33, 36, 43, 50, 73, 74], object detection [28, 73, 74, 76],
+human pose estimation [17], depth estimation [5, 73, 74],
+3D reconstruction [5, 48, 49, 51, 60, 72], multi-modal and
+spatial reasoning [12, 13, 20, 23, 37, 65] and image gen-
+eration [1]. Traditionally, methods have used learned to-
+kens [46], clustering [32, 75, 76] or identification of rep-
+resentative tokens [25, 68]. Bolya et al. [1, 2] introduced
+2
+
+
+(a) Training Pseudo-Labels Supervise a Tiny Classifier
+RGB Image
+Geometry
+Model
+Depth
+Sky
+Plane Fitting
+Planes
+Pseudo-Labels
+ViT Blocks
+ℓ ∈ {1, …, k}
+Tiny
+Classifier
+Cθ
+Prediction
+BCE Loss
+Keep Token
+Skip Token (Planar or Sky)
+Dropped Token
+Interpolated Token
+Frozen
+Trained
+(b) Inference Geometry-Aware Token Reduction and Recovery
+RGB Image
+ViT Blocks
+ℓ ∈ {1, …, k}
+N Tokens
+Tiny
+Classifier
+Cθ
+Drop Skip Tokens
+Token Reduction
+ViT Blocks
+ℓ ∈ {k+1, …, L}
+N′ < N Tokens
+Interpolate from Neighbors
+Token Recovery
+Dropped Positions
+Depth
+Head
+Depth
+Figure 3. Overview. (a) Training: a geometry model (MoGe-2) predicts depth and sky; plane fitting and the sky mask give binary
+keep/skip pseudo-labels, which supervise a lightweight classifier Cθ on the tokens of the frozen model after block k. (b) Inference: Cθ
+marks skip tokens, which are dropped in a regular pattern, so blocks k+1, . . . , L process N ′ < N tokens; dropped tokens are recovered
+by interpolation from retained neighbors. For simplicity, the figure shows only the final block feeding the depth head; in practice, the head
+also reads tokens from intermediate blocks, and dropped tokens are recovered for each of them after block k.
+ToMe, a training-free method based on bipartite soft match-
+ing, while Liang et al. [73] cluster and reconstruct tokens for
+dense prediction without fine-tuning. Training-free meth-
+ods avoid costly retraining at the expense of prediction
+quality.
+Co-Me [5] narrows the gap by training only a
+lightweight confidence predictor.
+Similar to Co-Me, we
+train only a lightweight classifier module while keeping the
+original model frozen.
+Token Reduction for Monocular Depth Estimation.
+Only a few works target monocular depth directly, build-
+ing on DPT [42]: Liang et al. [73] cluster tokens with a
+SLIC-inspired k-means [14], while Zeng et al. [74] replace
+many-to-one merging with many-to-many token transfor-
+mations.
+Efficiency methods for 3D reconstruction in-
+stead target global attention across frames, via token merg-
+ing [5, 48, 49, 51, 60, 72], pruning or selection [21, 77],
+sparse or compressed attention [11, 62], or bounded caches
+for streaming [30]. Since cross-frame attention is not the
+bottleneck in the monocular setting, only two of them re-
+port single-view results [5, 11], with Co-Me being our clos-
+est baseline. Depth has also been used as a prior to guide
+merging [12, 23], rather than as the prediction target. Token
+reduction thus remains unexplored for dedicated monocular
+models such as Depth Anything 3 [26] and MoGe-2 [59].
+Unlike unstructured merging, which scatters merged tokens
+across the image, we reduce contiguous planar and sky re-
+gions, whose depth varies smoothly and can be recovered
+by interpolation.
+3. Method
+Our goal is to lower the computation of a pretrained depth
+transformer without changing its weights, by processing
+fewer tokens in regions whose depth is easy to estimate.
+We first formalize token reduction for monocular depth es-
+timation. Then, we define which tokens can be dropped,
+using geometric pseudo-labels, and describe the classifier
+that predicts these labels at inference time. Finally, we ex-
+plain how we drop tokens and recover them before the depth
+head. Fig. 3 gives an overview of our approach.
+3.1. Token Reduction for MDE
+Given an RGB image I ∈RH×W ×3, a monocular depth
+estimator predicts a depth map D ∈RH×W . Current mod-
+els [26, 59] split the image into a grid of h × w patches of
+n × n pixels, with h = H/n and w = W/n, and embed
+each patch into an M-dimensional token. We denote the to-
+ken at grid position (i, j) by tij, with i ∈{0, . . . , h −1}
+and j ∈{0, . . . , w −1}. Together with a class token, the
+N = hw patch tokens form T0 ∈R(N+1)×M. A ViT en-
+coder [7] with L blocks computes Tl = Bl(Tl−1), where
+each block Bl consists of multi-head self-attention and an
+MLP. A depth head Φ predicts D from the tokens of a set
+of blocks S ⊆{1, . . . , L}: MoGe-2 uses blocks 6, 12, 18
+and 24 of its 24-block ViT-L [59], and Depth Anything 3
+uses four intermediate blocks as well [26]. Within a trans-
+former block, the cost of the attention grows quadratically
+with respect to the number of tokens, while the MLP com-
+ponent adds a linear cost. In the stack of blocks, each token
+removed reduces the cost of all subsequent blocks. Token
+reduction selects, after block k, a set K of N ′ < N patch
+tokens to retain. Blocks k+1, . . . , L then process only the
+class token and the tokens in K. Since the head needs the
+full token grid, a recovery operator R restores the dropped
+tokens for every block in S after block k, while blocks up to
+3
+
+
+k enter the head unchanged. The goal is to choose K and R
+such that N ′ is small and the prediction stays close to that
+of the unmodified model. Existing methods select tokens
+by feature similarity, clustering or predicted confidence, and
+reduce a fixed number of tokens per image. We instead se-
+lect K from the geometry of the scene, so N ′ varies from
+image to image.
+3.2. Geometric Pseudo-Labels
+Our approach rests on the observation that two kinds of
+regions are easier to estimate. First, planar surfaces con-
+tain no depth discontinuities, so the tokens on them vary
+smoothly, and a dropped token can be recovered from its
+retained neighbors. Planar surfaces are common indoors,
+e.g. floors, walls, ceilings and furniture, and outdoors, e.g.
+roads, pavements and building facades. Second, the sky has
+no finite depth. Real-world depth sensors cannot measure
+it, so it is missing from the ground truth of most datasets,
+and models such as MoGe-2 [59] are trained to mask it out.
+Sky tokens are therefore likely to be underutilized. Our ex-
+periments in Sec. 4 confirm that dropping tokens in these
+regions, as indicated by the pseudo-labels, costs little ac-
+curacy. We label these regions without depth ground truth,
+using a geometry model G that predicts a 3D point map and
+a sky mask from a single image. We assign the 3D points
+to the patches of the h × w token grid, so that patch (i, j)
+contains the points Pij of its n × n pixels. To measure how
+planar a patch is, we compute the covariance matrix Σij
+of Pij. Its smallest eigenvalue λmin is the variance of the
+points along the normal of the best-fitting plane. We nor-
+malize its square root by the mean depth ¯dij of the patch,
+which makes the measure independent of the distance to the
+camera and of the scale of the scene:
+ρij =
+p
+λmin(Σij)
+¯dij
+.
+(1)
+We label a patch as skip if it is planar or sky, and as keep
+otherwise:
+yij = 1 [ρij < τ ∨sij ≥0.9] ,
+(2)
+where sij is the fraction of pixels in patch (i, j) that G
+masks out as sky. More details on selecting the planarity
+threshold τ are provided in the implementation details.
+3.3. Token Classifier
+Running G at inference time would cost as much as a full
+depth prediction. We therefore predict the labels from the
+target model’s own tokens after block k with a lightweight
+classifier Cθ, attached to the depth estimation model. The
+classifier outputs the probability pij = Cθ(tij) that a to-
+ken belongs to a skip region. At inference time, a token
+is marked as skip, mij = 1, if pij > 0.5. The classifier
+constitutes the only trainable part of our method; the depth
+estimation model always stays frozen. To train the classi-
+fier, we run the target model up to block k and pair every
+patch token with its pseudo-label, which gives the training
+set D = {(tij, yij)}.
+3.4. Token Dropping and Recovery
+Dropping. Dropping all tokens of a skip region would leave
+nothing to recover them from. We therefore drop skip to-
+kens according to a regular pattern, and retain all keep to-
+kens:
+K =
+
+(i, j) : mij = 0 ∨(i+j) mod (ζ +1) = 0
+	
+. (3)
+The parameter ζ in Eq. (3) controls the sparsity of the
+pattern: within a skip region, a fraction of ζ/(ζ + 1) of
+the tokens is dropped, i.e. about 50%, 67% and 75% for
+ζ = 1, 2, 3. For ζ = 1, the pattern is a checkerboard; larger
+values give sparser diagonal patterns, see Fig. 12 in the ap-
+pendix. The number of retained tokens N ′ = |K| thus de-
+pends on the size of the skip regions in each image.
+Recovery. For every block in S after block k, R restores
+the full token grid from the processed tokens t′
+ij, (i, j) ∈K.
+For a dropped token at (i, j), let t′
+d be the closest retained
+token in direction d ∈{up, down, left, right}, at grid dis-
+tance δd. R copies retained tokens to their grid positions
+and interpolates dropped tokens as the inverse-distance-
+weighted average of these neighbors:
+ˆtij =
+
+
+
+
+
+t′
+ij
+if (i, j) ∈K,
+P
+d δ−1
+d
+t′
+d
+P
+d δ−1
+d
+otherwise.
+(4)
+For ζ = 1, all four neighbors are at distance one, and Eq. 4
+reduces to their mean. At the image border, the sums run
+over the available directions only. Unlike the split operator
+of Co-Me [5], which copies a merged token to all positions
+of its group, R interpolates each dropped token from its re-
+tained neighbors. Recovery has no parameters, and its cost
+is negligible compared to a transformer block.
+4. Experiments
+Implementation Details. We train our lightweight classi-
+fier on pseudo-labels extracted from two synthetic datasets:
+Hypersim [44] and Virtual KITTI 2 [4]. For Hypersim [44],
+we use only images with complete scene geometry and fol-
+low the official training and validation splits. For Virtual
+KITTI 2, we use Scene20 for validation and the remain-
+ing scenes for training. We use MoGe-2 [59] Large as G,
+since it predicts both geometry and sky masks. To produce
+the pseudo-labels using G, we select the planarity threshold
+τ from the distribution of ρij on the two training datasets,
+cf.
+Fig. 4.
+The distribution has two peaks.
+The first,
+4
+
+
+Table 1. Quantitative results comparing our approach with other token reduction methods. We achieve speedups of up to 1.31× for
+MoGe-2 and up to 1.58× for Depth Anything 3 with sparser token retention patterns (ζ = 3). While the performance is mostly preserved
+for ζ = 1, it deterorates for ζ ∈{2, 3}.
+DIODE
+KITTI
+DDAD
+iBims-1
+NYUv2
+Model
+AbsRel↓
+δ1 ↑
+Speedup↑
+TFLOPs↓
+AbsRel↓
+δ1 ↑
+Speedup↑
+TFLOPs↓
+AbsRel↓
+δ1 ↑
+Speedup↑
+TFLOPs↓
+AbsRel↓
+δ1 ↑
+Speedup↑
+TFLOPs↓
+AbsRel↓
+δ1 ↑
+Speedup↑
+TFLOPs↓
+DA3 Giant [26]
+6.780
+93.649
+1.00×
+15.70
+6.532
+96.586
+1.00×
+7.72
+15.407
+80.603
+1.00×
+70.49
+3.112
+98.238
+1.00×
+5.24
+4.287
+96.994
+1.00×
+5.24
++ ToMe [2] (ICLR ’23)
+7.012
+93.633
+1.01×
+11.72
+7.069
+96.077
+0.95×
+5.94
+15.480
+80.341
+1.00×
+49.08
+3.480
+98.280
+0.86×
+4.07
+4.570
+96.806
+0.87×
+4.07
++ ToMe-SD [1] (CVPRW ’23)
+7.878
+92.817
+1.09×
+11.49
+9.885
+91.304
+1.01×
+6.04
+14.902
+81.898
+1.24×
+42.30
+4.420
+97.651
+0.96×
+4.21
+6.793
+94.644
+0.96×
+4.21
++ Expedit [73] (TPAMI ’23)
+7.676
+93.295
+1.26×
+9.44
+8.896
+92.916
+1.18×
+4.89
+15.366
+80.659
+1.31×
+38.59
+4.513
+96.746
+1.17×
+3.28
+6.594
+94.531
+1.16×
+3.28
++ Co-Me [5] (CVPR ’26)
+13.530
+85.507
+1.15×
+10.99
+16.283
+77.219
+1.17×
+5.52
+20.458
+71.709
+1.25×
+42.75
+11.400
+85.573
+1.04×
+3.93
+8.221
+91.680
+1.04×
+3.93
++ Ours w/ ζ = 1
+6.793
+93.899
+1.16×
+12.32
+6.893
+96.232
+1.10×
+6.32
+15.209
+81.063
+1.36×
+45.02
+3.215
+98.274
+1.04×
+4.22
+4.701
+96.678
+1.05×
+4.08
++ Ours w/ ζ = 2
+6.871
+93.898
+1.22×
+11.29
+7.074
+95.870
+1.14×
+5.88
+15.344
+80.739
+1.51×
+38.21
+3.323
+98.266
+1.07×
+3.89
+5.154
+96.441
+1.09×
+3.72
++ Ours w/ ζ = 3
+7.042
+93.729
+1.25×
+10.80
+7.472
+95.187
+1.16×
+5.66
+15.581
+80.318
+1.58×
+35.12
+3.490
+98.191
+1.09×
+3.73
+5.595
+95.947
+1.12×
+3.54
+MoGe-2 Large [59]
+5.293
+96.095
+1.00×
+4.21
+5.510
+97.514
+1.00×
+4.21
+10.357
+90.638
+1.00×
+4.30
+2.792
+98.757
+1.00×
+4.21
+3.662
+97.837
+1.00×
+4.21
++ ToMe [2] (ICLR ’23)
+5.501
+95.957
+0.92×
+3.16
+5.904
+97.067
+0.93×
+3.15
+10.593
+90.195
+0.91×
+3.24
+2.844
+98.717
+0.93×
+3.16
+3.742
+97.821
+0.98×
+3.16
++ ToMe-SD [1] (CVPRW ’23)
+6.277
+95.211
+1.03×
+3.02
+7.800
+95.237
+1.04×
+3.02
+11.991
+88.073
+1.03×
+3.08
+3.413
+98.422
+1.05×
+3.02
+4.736
+96.860
+1.05×
+3.02
++ Expedit [73] (TPAMI ’23)
+6.178
+95.139
+1.03×
+2.81
+6.628
+96.168
+1.04×
+2.81
+11.727
+88.127
+1.03×
+2.84
+3.120
+98.549
+1.05×
+2.81
+4.103
+97.394
+1.06×
+2.81
++ Ours w/ ζ = 1
+5.353
+96.015
+1.15×
+3.22
+5.709
+97.408
+1.11×
+3.40
+10.690
+90.371
+1.14×
+3.29
+2.947
+98.738
+1.19×
+3.18
+3.947
+97.662
+1.18×
+2.98
++ Ours w/ ζ = 2
+5.490
+95.843
+1.20×
+2.94
+5.812
+97.350
+1.17×
+3.16
+10.838
+90.218
+1.19×
+2.99
+3.058
+98.727
+1.23×
+2.89
+4.571
+96.894
+1.27×
+2.63
++ Ours w/ ζ = 3
+5.635
+95.838
+1.23×
+2.80
+5.951
+97.206
+1.20×
+3.04
+11.211
+89.634
+1.21×
+2.85
+3.241
+98.644
+1.26×
+2.75
+6.912
+93.190
+1.31×
+2.47
+Table 2. Performance vs. inference time trade-off. For a fair comparison, the computation budget of each baseline is matched per dataset
+to the average TFLOPs of our approach (with ζ = 1).
+DIODE
+KITTI
+DDAD
+iBims-1
+NYUv2
+Model
+AbsRel↓
+FPS↑
+Time↓
+AbsRel↓
+FPS↑
+Time↓
+AbsRel↓
+FPS↑
+Time↓
+AbsRel↓
+FPS↑
+Time↓
+AbsRel↓
+FPS↑
+Time↓
+DA3 Giant [26]
+6.780
+6.4
+156.4
+6.532
+11.6
+86.1
+15.407
+1.7
+581.0
+3.112
+15.6
+64.0
+4.287
+15.7
+63.5
++ ToMe [2] (ICLR ’23)
+6.846
+6.3
+159.2
+6.828
+10.7
+93.8
+15.579
+1.9
+539.0
+3.322
+13.6
+73.6
+4.566
+13.8
+72.6
++ ToMe-SD [1] (CVPRW ’23)
+7.442
+6.7
+148.3
+8.582
+11.4
+87.4
+14.671
+2.1
+479.9
+4.425
+15.0
+66.5
+8.538
+15.2
+65.8
++ Expedit [73] (TPAMI ’23)
+7.282
+6.9
+144.7
+8.388
+12.2
+81.8
+15.360
+2.0
+501.8
+4.002
+15.7
+63.7
+5.414
+16.2
+61.6
++ Co-Me [5] (CVPR ’26)
+11.626
+6.8
+147.7
+10.899
+12.6
+79.4
+19.383
+2.1
+485.7
+9.370
+16.0
+62.3
+7.364
+16.3
+61.4
++ Ours
+6.793
+7.4
+134.9
+6.893
+12.7
+78.4
+15.209
+2.3
+428.2
+3.215
+16.3
+61.4
+4.701
+16.6
+60.4
+MoGe-2 Large [59]
+5.293
+25.7
+38.9
+5.510
+25.8
+38.8
+10.357
+24.6
+40.7
+2.792
+25.9
+38.5
+3.662
+26.7
+37.5
++ ToMe [2] (ICLR ’23)
+5.431
+23.6
+42.4
+5.711
+22.8
+43.9
+10.545
+22.3
+44.9
+2.851
+24.1
+41.5
+3.788
+26.1
+38.3
++ ToMe-SD [1] (CVPRW ’23)
+5.897
+26.3
+38.0
+6.328
+26.3
+38.1
+11.242
+25.1
+39.8
+3.206
+27.0
+37.1
+4.930
+28.8
+34.8
++ Expedit [73] (TPAMI ’23)
+5.666
+23.7
+42.2
+6.008
+23.3
+43.0
+11.137
+22.8
+43.9
+3.041
+24.5
+40.9
+4.055
+27.9
+35.8
++ Ours
+5.353
+29.5
+33.9
+5.709
+28.5
+35.1
+10.690
+28.1
+35.6
+2.947
+31.0
+32.3
+3.947
+31.5
+31.8
+Figure 4. Distribution of Planarity Score ρ for Virtual KITTI
+2 [4] and Hypersim [44]. Note that the x-axis has a logarithmic
+scale. The planarity threshold τ separates skip and keep regions.
+around 10−4, comes from patches on a single surface, such
+as roads, walls, floors and table tops. The second, around
+2 × 10−3, comes from patches whose points spread in all
+three directions, such as vegetation, vehicles, clutter and
+object boundaries. We set τ = 5 × 10−4, in the valley
+between the two peaks, so that the threshold separates the
+two populations. We apply token reduction to MoGe-2 [59]
+and Depth Anything 3 [26] (Giant 1.1 checkpoint). In most
+of the experiments, we assume the reduction point k = 6
+and in ablations we provide plots of its impact on the per-
+formance vs. computation trade-off. Our lightweight clas-
+sifier Cθ is a two-layer MLP with a GELU activation and
+a hidden dimension of 256. The input dimension matches
+the token embedding dimension M, which results in only
+0.263 and 0.394 million parameters for MoGe-2 Large and
+Depth Anything 3 Giant, respectively. This increases the
+parameter count of the depth estimators by only 0.08% and
+0.03%. We train the classifier for 10 epochs on D with
+the binary cross-entropy loss, AdamW optimizer, learning
+rate of 0.001, cosine annealing learning rate schedule and a
+batch size of 8. Training takes approximately 1.5 hours on
+a single consumer-grade GPU. After each epoch, we evalu-
+ate on the validation splits and keep the checkpoint with the
+best accuracy.
+Evaluation Protocol. We evaluate our approach on two in-
+door datasets: IBims-1 [18] and NYUv2 [35], two outdoor
+datasets: KITTI [8] and DDAD [9], and one mixed dataset:
+DIODE [54]. We evaluate on all 100 images from IBims-
+1, the test set of NYUv2, and the validation sets of KITTI,
+DDAD and DIODE. We mask out depth edges in DIODE
+following [67]. Before computing the performance metrics,
+we align the predictions to the ground truth in scale and
+shift. The evaluation on all datasets is performed at their
+full resolution. Following standard practice, we report the
+5
+
+
+AbsRel 0.55%
+MoGe-2 ViT-L
+AbsRel 0.63%
+ToMe
+AbsRel 0.87%
+ToMe-SD
+AbsRel 0.66%
+Expedit
+AbsRel 0.58%
+Ours
+AbsRel 0.78%
+AbsRel 0.98%
+AbsRel 2.01%
+AbsRel 0.99%
+AbsRel 0.95%
+AbsRel 5.05%
+AbsRel 4.54%
+AbsRel 6.04%
+AbsRel 5.74%
+AbsRel 5.12%
+AbsRel 2.55%
+AbsRel 2.86%
+AbsRel 5.18%
+AbsRel 4.04%
+AbsRel 2.63%
+Figure 5. Qualitative examples comparing MoGe-2 Large with
+and without token reduction. For models with token reduction, we
+show depth maps (upper rows) and differences with respect to the
+model without token reduction (lower rows).
+AbsRel 0.32%
+DA3 Giant
+AbsRel 0.68%
+ToMe
+AbsRel 0.79%
+ToMe-SD
+AbsRel 1.49%
+Expedit
+AbsRel 0.85%
+Co-Me
+AbsRel 0.40%
+Ours
+AbsRel 0.96%
+AbsRel 1.34%
+AbsRel 1.39%
+AbsRel 2.03%
+AbsRel 4.21%
+AbsRel 0.99%
+AbsRel 4.39%
+AbsRel 4.52%
+AbsRel 4.77%
+AbsRel 5.26%
+AbsRel 6.63%
+AbsRel 4.47%
+AbsRel 2.60%
+AbsRel 3.15%
+AbsRel 7.62%
+AbsRel 4.98%
+AbsRel 13.76%
+AbsRel 3.12%
+Figure 6. Qualitative examples comparing Depth Anything 3 Gi-
+ant with and without token reduction. For models with token re-
+duction, we show depth maps (upper rows) and differences with
+respect to the model without token reduction (lower rows).
+following metrics: AbsRel =
+1
+H×W
+PH
+i
+PW
+j | dij−gij
+gij
+|,
+where dij and gij denote the predicted and ground-truth
+depth, and δ1, the fraction of pixels whose prediction is
+within 25% of the ground truth, i.e. max
+
+dij
+gij , gij
+dij
+
+<
+1.25. We report both metrics in % (×102). Inference time,
+FPS and speedups are measured on an NVIDIA GeForce
+RTX 5090 GPU.
+Comparison with Other Methods. We compare our ap-
+proach with other recent token reduction methods, such
+as ToMe [2], ToMe-SD [1], Expedit [73] and Co-Me [5],
+which is conceptually the most similar to ours.
+Co-Me
+trains a lightweight confidence predictor and merges the
+lowest-confidence token groups. Token recovery copies the
+values of the merged tokens to all positions of the merged
+group. We evaluate Co-Me applied only to Depth Anything
+3, since there is no publicly available checkpoint for MoGe-
+2. ToMe uses cosine similarity of attention keys to find the
+most similar token pairs between even and odd tokens. The
+best matches are subsequently merged. ToMe was designed
+mainly for classification tasks and does not recover merged
+tokens. ToMe-SD extends the method with token recov-
+ery, copying merged values back, which makes it suitable
+for dense prediction and diffusion. Expedit performs lo-
+cal k-means clustering using L2 similarity with temperature
+softmax and uses weighted reconstruction. Fig. 2 compares
+the reduction patterns of these methods with that of our ap-
+proach. Quantitative results are presented in Tab. 1, where
+our method achieves speedups of up to 36% when applied
+to Depth Anything 3 Giant and up to 19% when applied
+to MoGe-2 Large. Sparser patterns (ζ > 1) further increase
+the speedups to up to 58% for DA3 and 31% for MoGe-2, at
+the cost of lower accuracy. Qualitative results are presented
+in Figs. 5 and 6.
+Performance vs. Speedup Trade-off. While the baseline
+methods by default reduce 50% of tokens, our approach re-
+duces tokens dynamically depending on the scene. For the
+default ζ = 1, our method reduces 31.6% of tokens aver-
+aged across the evaluation datasets. The per-dataset distri-
+butions of reduced tokens, including ζ > 1, are shown in
+Supp. Fig. 11. To evaluate the performance vs. speedup
+trade-off, we perform a hyperparameter search for each
+baseline, matching its computational budget (in FLOPs) to
+our method. In this setting, our approach achieves predomi-
+nantly better performance and inference time than the other
+token reduction approaches. The results are presented in
+Tab. 2 and visualized in Fig. 7, which compares perfor-
+mance and throughput at the given computational budget.
+Classifier vs. Pseudo-Labels. The role of the classifier is
+to mimic the pseudo-labels given the tokens at the reduction
+point k. At the same time, the classifier must be lightweight
+enough not to add significant overhead. In Tabs. 3 and 4,
+we compare the downstream performance of MoGe-2 and
+Depth Anything 3 with token reduction based on pseudo-
+labels and on the trained classifier.
+Note that in Tab. 3,
+MoGe-2 plays the role of both the target model and the ge-
+ometry model G. In Tab. 4 Depth Anything 3 is the target
+6
+
+
+24
+26
+28
+30
+Throughput (FPS) 
+5.2
+5.4
+5.6
+5.8
+6.0
+AbsRel (%) 
+4.21 TFLOPs
+3.22 TFLOPs
+DIODE
+22
+24
+26
+28
+Throughput (FPS) 
+5.4
+5.6
+5.8
+6.0
+6.2
+6.4
+6.6
+4.21 TFLOPs
+3.40 TFLOPs
+KITTI
+22
+24
+26
+28
+Throughput (FPS) 
+10.2
+10.4
+10.6
+10.8
+11.0
+11.2
+11.4
+4.30 TFLOPs
+3.29 TFLOPs
+DDAD
+24
+26
+28
+30
+32
+Throughput (FPS) 
+2.7
+2.8
+2.9
+3.0
+3.1
+3.2
+3.3
+4.21 TFLOPs
+3.18 TFLOPs
+iBims-1
+26
+28
+30
+32
+Throughput (FPS) 
+3.25
+3.50
+3.75
+4.00
+4.25
+4.50
+4.75
+5.00
+5.25
+4.21 TFLOPs
+2.98 TFLOPs
+NYUv2
+MoGe-2 ViT-L
+ToMe
+ToMe-SD
+Expedit
+Ours
+Figure 7. Performance vs. throughput trade-off. The computation of each baseline is matched per dataset to the average TFLOPs of our
+approach. The plots display results for MoGe-2 Large.
+Table 3. Performance without token reduction vs. reduction
+based on pseudo-labels and a trained classifier. MoGe-2 Large
+is both the target model and the geometry model G.
+Without Reduction
+Pseudo-labels
+Classifier
+Dataset
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+DIODE
+5.293
+96.095
+5.425
+95.995
+5.353
+96.015
+KITTI
+5.510
+97.514
+5.678
+97.458
+5.709
+97.408
+DDAD
+10.357
+90.638
+10.864
+90.215
+10.690
+90.371
+IBims-1
+2.792
+98.757
+2.915
+98.720
+2.947
+98.738
+NYUv2
+3.662
+97.837
+3.769
+97.834
+3.947
+97.662
+Table 4. MoGe-2 as the geometry model G for Depth Any-
+thing 3. We compare the performance of DA3 Giant without and
+with token reduction based on pseudo-labels and the classifier.
+Without Reduction
+Pseudo-labels
+Classifier
+Dataset
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+DIODE
+6.780
+93.649
+6.786
+93.948
+6.793
+93.899
+KITTI
+6.532
+96.586
+6.709
+96.393
+6.893
+96.232
+DDAD
+15.407
+80.603
+14.758
+81.881
+15.209
+81.056
+IBims-1
+3.112
+98.238
+3.199
+98.250
+3.215
+98.274
+NYUv2
+4.287
+96.994
+4.473
+96.885
+4.701
+96.678
+model, and the classifier is trained on pseudo-labels from a
+different geometry model, i.e. MoGe-2 Large. Qualitative
+examples of the token classification are presented in Fig. 8
+and quantitative results can be found in Supp. Tab. 6.
+Model Sizes. We apply our approach across the MoGe-2
+model family, including the Base and Small variants, and
+present results in Fig. 9. We scale the reduction point k = 3
+proportionally to the lower count of ViT blocks.
+4.1. Ablations
+Reduction Point k is a hyperparameter determining the
+trade-off between performance and speedup. The earlier
+the tokens are reduced, the larger the speedups, since more
+ViT blocks process the reduced token set. A later reduc-
+tion point, on the other hand, provides the classifier with
+better features, allowing more accurate token classification.
+The influence of the reduction point is presented in Fig. 10,
+(a) RGB
+(b) Pseudo-labels
+(c) Classifier
+(d) Reduction
+Figure 8. Qualitative results of token classification for the given
+RGB images. Keep tokens are denoted in blue, skip tokens in or-
+ange, and reduced skip tokens in white. Examples are from IBims-
+1 [18], DIODE [54] and DDAD [9].
+where the token reduction is performed based on pseudo-
+labels instead of the trained classifier. Addtional plots are
+available in the supplementary material.
+Dropping and Recovery. We compare our method with
+random token reduction as a baseline in Fig. 9. This strat-
+egy is applied only to MoGe-2 Large and randomly drops
+10–50% of all tokens. Furthermore, we ablate additional re-
+duction and recovery strategies in Tab. 5. The random strat-
+egy serves as an irregular counterpart to our regular pattern;
+both drop 50% of the skip tokens.
+5. Discussion
+We have demonstrated that our geometry-aware token re-
+duction approach achieves a competitive performance vs.
+speedup trade-off compared to other token reduction meth-
+ods (Tab. 1). In the experiment with a matched compu-
+tational budget across all methods, we achieve the high-
+est throughput on all five evaluation datasets, while scor-
+ing the best relative error on two and the second best on
+the remaining three datasets (Tab. 2). We demonstrated that
+the core idea behind our method—token reduction in pla-
+7
+
+
+1
+2
+3
+4
+TFLOPs
+2.75
+3.00
+3.25
+3.50
+3.75
+4.00
+4.25
+4.50
+AbsRel (%)
+IBims-1
+1
+2
+3
+4
+TFLOPs
+3.75
+4.00
+4.25
+4.50
+4.75
+5.00
+5.25
+5.50
+NYUv2
+1
+2
+3
+4
+TFLOPs
+5.50
+5.75
+6.00
+6.25
+6.50
+6.75
+7.00
+7.25
+7.50
+KITTI
+1
+2
+3
+4
+TFLOPs
+10.5
+11.0
+11.5
+12.0
+12.5
+13.0
+DDAD
+1
+2
+3
+4
+TFLOPs
+5.5
+6.0
+6.5
+7.0
+7.5
+Diode
+MoGe-2 Small
+MoGe-2 Small + Ours
+MoGe-2 Base
+MoGe-2 Base + Ours
+MoGe-2 Large
+MoGe-2 Large + Ours
+MoGe-2 Large + Random
+Figure 9. Generalization across model sizes. We show the absolute relative error vs. TFLOPs for MoGe-2 Small, Base and Large. While
+our method stays applicable for the smaller models, the performance vs. TFLOPs trade-off is best for the largest model. Additionally, we
+demonstrate that random token dropping (10%, 20%, 30%, 40% and 50%) applied to MoGe-2 Large yields a worse trade-off.
+0
+2
+4
+6
+8
+10
+reduction point - k
+6.69
+6.70
+6.71
+6.72
+AbsRel (%)
+DA3 
+ KITTI
+AbsRel 6.53, TFLOPs 7.72
+0
+2
+4
+6
+8
+10
+reduction point - k
+5.55
+5.60
+5.65
+5.70
+AbsRel (%)
+MoGe2 
+ KITTI
+AbsRel 5.51, TFLOPs 4.21
+6.3
+6.4
+6.5
+6.6
+TFLOPs
+3.2
+3.3
+3.4
+3.5
+3.6
+TFLOPs
+Figure 10. Reduction point k influences the trade-off between
+performance and computational cost. The ablation was performed
+using pseudo-labels for MoGe-2 Large [59] and Depth Anything 3
+Giant [26] on the KITTI [8] dataset. AbsRel and FLOPs values
+above the plots are for models without token reduction.
+Table 5. Reduction and Recovery of skip tokens. In addition to
+reduction by Eq. (3) and recovery by Eq. 4, we ablate additional
+strategies for MoGe-2 Large: random reduction randomly drops
+50% of tokens (results averaged over three seeds); merge reduction
+averages 5 tokens into 1 following the checkerboard pattern (ζ =
+1); copy recovery copies the closest retained token above, below,
+to the left or to the right.
+DIODE
+KITTI
+iBims-1
+NYUv2
+Reduction
+Recovery
+AbsRel↓
+δ1 ↑
+AbsRel↓
+δ1 ↑
+AbsRel↓
+δ1 ↑
+AbsRel↓
+δ1 ↑
+×
+×
+5.293
+96.096
+5.510
+97.514
+2.792
+98.757
+3.662
+97.837
+Random
+Copy
+5.410
+95.980
+5.740
+97.347
+2.988
+98.681
+4.009
+97.521
+Random
+Eq. 4
+5.387
+96.024
+5.657
+97.404
+2.961
+98.734
+4.004
+97.603
+Merge
+Eq. 4
+5.482
+95.765
+5.725
+97.292
+2.899
+98.759
+4.336
+97.228
+Eq. 3 (ζ = 1)
+Eq. 4
+5.353
+96.013
+5.709
+97.408
+2.947
+98.738
+3.948
+97.663
+nar and sky regions, followed by token recovery using a
+weighted average—works with the pseudo-labels as well as
+with the lightweight classifier trained to mimic them, with
+only a small difference in performance (Tab. 3, Tab. 4, and
+Fig. 8). We also show that selecting MoGe-2 Large as the
+geometry model G works not only for training the classifier
+for MoGe-2 itself, but also generalizes to other models, e.g.
+Depth Anything 3. In the future, other models could be ex-
+plored as geometry models, including segmentation models,
+which could provide sky masks. While our method gener-
+alizes across model sizes (Fig. 9), the performance vs. com-
+putation trade-off is best for MoGe-2 Large. Additionally,
+we validate our selection of tokens for reduction against a
+baseline that randomly drops 10–50% of the tokens (includ-
+ing both keep and skip tokens). The ablation of additional
+reduction and recovery strategies (Tab. 5) shows that token
+reduction based on the checkerboard pattern leads to better
+results than random reduction of skip tokens. Furthermore,
+the recovery based on Eq. (4) achieves better results than
+merging or copying. Our zero-shot evaluation shows that
+our approach preserves the zero-shot capability of the depth
+estimators, which are used without modification. Training
+is limited to the lightweight classifier.
+Limitations. The main limitation of our method is the lim-
+ited number of tokens reduced by the checkerboard pat-
+tern. While sparser sampling patterns (ζ > 1) bring larger
+speedups, they also worsen the performance.
+Addition-
+ally, sparser sampling patterns may occasionally lead to ar-
+tifacts near the edges of planar regions (see examples in
+Supp. Fig. 14). We attribute this to our token recovery ap-
+proach, which assigns the largest weight to the closest to-
+ken, which in this case lies outside of the planar region.
+Since with sparser token sampling the retained planar to-
+kens may be farther away, they cannot compensate for it.
+A straightforward mitigation would be to retain skip tokens
+that neighbor keep tokens. This would prevent the keep to-
+kens from participating in the recovery of the dropped to-
+kens. As a consequence, fewer tokens would be reduced,
+resulting in slower inference. Another limitation of our ap-
+proach is rooted in its dynamic nature and its dependency on
+the observed scene. Our approach is not suitable for scenar-
+ios that require each frame to be processed with a constant
+computational budget.
+Conclusion.
+We proposed a dynamic token reduction
+method specifically tailored to monocular depth estimation
+and to the state-of-the-art estimators MoGe-2 and Depth
+Anything 3, reducing their computation by 19% and 36%,
+respectively, while largely preserving their performance.
+8
+
+
+References
+[1] Daniel Bolya and Judy Hoffman. Token Merging for Fast
+Stable Diffusion. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR)
+Workshops, pages 4599–4603, 2023. 1, 2, 5, 6
+[2] Daniel Bolya, Cheng-Yang Fu, Xiaoliang Dai, Peizhao
+Zhang, Christoph Feichtenhofer, and Judy Hoffman. Token
+merging: Your ViT but faster. In International Conference
+on Learning Representations, 2023. 1, 2, 5, 6
+[3] Maxim Bonnaerens and Joni Dambre. Learned Thresholds
+Token Merging and Pruning for Vision Transformers. Trans-
+actions on Machine Learning Research, 2023. 2
+[4] Yohann Cabon, Naila Murray, and Martin Humenberger. Vir-
+tual kitti 2, 2020. 4, 5
+[5] Yutian Chen, Yuheng Qiu, Ruogu Li, Jay Patrikar, and Se-
+bastian Scherer.
+Co-me: Confidence guided token merg-
+ing for visual geometric transformers.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 14590–14599, 2026. 1, 2, 3, 4,
+5, 6
+[6] Jaemin Choi, Jincheol Yang, Nahyun Lim, Yun-Seong
+Jeong, Matti Zinke, Hyunwoo Yu, and Suk-Ju Kang. SPA-
+Q: Structure-Preserving Adaptive Post-Training Quantiza-
+tion for Monocular Depth Estimation, 2026. 1
+[7] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In International Conference on Learning Representa-
+tions (ICLR), 2021. 1, 3
+[8] Andreas Geiger, Philip Lenz, Christoph Stiller, and Raquel
+Urtasun. Vision meets Robotics: The KITTI Dataset. Inter-
+national Journal of Robotics Research (IJRR), 2013. 5, 8,
+2
+[9] Vitor Guizilini, Rares Ambrus, Sudeep Pillai, Allan Raven-
+tos, and Adrien Gaidon.
+3D Packing for Self-Supervised
+Monocular Depth Estimation. In IEEE Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2020. 5, 7,
+2
+[10] Joakim Bruslund Haurum, Sergio Escalera, Graham W Tay-
+lor, and Thomas B Moeslund.
+Which tokens to use?
+investigating token reduction in vision transformers.
+In
+2023 IEEE/CVF international conference on computer vi-
+sion workshops (ICCVW), pages 773–783. IEEE, 2023. 1
+[11] David Huang, Guile Wu, Chengjie Huang, Bingbing Liu, and
+Dongfeng Bai. TurboVGGT: Fast Visual Geometry Recon-
+struction with Adaptive Alternating Attention, 2026. 1, 3
+[12] Hsiang-Wei Huang, Wenhao Chai, Kuang-Ming Chen,
+Cheng-Yen Yang, and Jenq-Neng Hwang.
+ToSA: Token
+Merging with Spatial Awareness. In IEEE/RSJ International
+Conference on Intelligent Robots and Systems (IROS), 2025.
+2, 3
+[13] Simin Huo and Ning Li.
+MaMe:
+Matrix-Based Token
+Merging. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR) Findings,
+pages 2863–2872, 2026. 2
+[14] Varun Jampani, Deqing Sun, Ming-Yu Liu, Ming-Hsuan
+Yang, and Jan Kautz.
+Superpixel sampling networks.
+In
+Computer Vision – ECCV 2018, pages 363–380, Cham,
+2018. Springer International Publishing. 3
+[15] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Met-
+zger, Rodrigo Caye Daudt, and Konrad Schindler. Repurpos-
+ing diffusion-based image generators for monocular depth
+estimation.
+In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+9492–9502, 2024. 2
+[16] Nikhil Keetha, Norman M¨uller, Johannes Sch¨onberger,
+Lorenzo Porzi,
+Yuchen Zhang,
+Tobias Fischer,
+Arno
+Knapitsch, Duncan Zauss, Ethan Weber, Nelson Antunes,
+Jonathon Luiten, Manuel Lopez-Antequera, Samuel Rota
+Bul`o, Christian Richardt, Deva Ramanan, Sebastian Scherer,
+and Peter Kontschieder.
+MapAnything: Universal Feed-
+Forward Metric 3D Reconstruction. In International Con-
+ference on 3D Vision (3DV). IEEE, 2026. 2
+[17] Daniel Kienzle, Marco Kantonis, Robin Sch¨on, and Rainer
+Lienhart.
+Segformer++: Efficient Token-Merging Strate-
+gies for High-Resolution Semantic Segmentation. In 2024
+IEEE 7th International Conference on Multimedia Informa-
+tion Processing and Retrieval (MIPR), pages 75–81, 2024.
+2
+[18] Tobias Koch, Lukas Liebel, Friedrich Fraundorfer, and
+Marco Korner.
+Evaluation of CNN-based Single-Image
+Depth Estimation Methods. In Proceedings of the European
+Conference on Computer Vision (ECCV) Workshops, 2018.
+5, 7, 2
+[19] Lingyu Kong, Ruicheng Li, Ruicheng Wang, Sicheng Xu,
+Chengtang Yao, Jianfeng Xiang, and Jiaolong Yang. Moge-
+3: Fine-detail monocular geometry estimation with self-
+guided sparse volumetric refinement. arXiv e-prints, pages
+arXiv–2607, 2026. 1, 2
+[20] Jingyu Lei, Gaoang Wang, and Der-Horng Lee.
+CORE:
+Compact Object-centric REpresentations as a New Paradigm
+for Token Merging in LVLMs.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 39593–39605, 2026. 2
+[21] Haotang Li, Zhenyu Qi, Shaohan Henry Wang, Kebin Peng,
+Zi Wang, Qing Guo, Sen He, and Huanrui Yang. PaceVGGT:
+Pre-Alternating-Attention Token Pruning for Visual Geome-
+try Transformers, 2026. 3
+[22] Jin Li, Yaoming Wang, XIAOPENG ZHANG, Bowen Shi,
+Dongsheng Jiang, Chenglin Li, Wenrui Dai, Hongkai Xiong,
+and Qi Tian. AiluRus: A Scalable ViT Framework for Dense
+Prediction. In Advances in Neural Information Processing
+Systems, pages 30979–30996. Curran Associates, Inc., 2023.
+2
+[23] Yuquan Li, Lianjie Ma, Han Ding, and Lijun Zhu. Depth-
+Cache: Depth-Guided Training-Free Visual Token Merging
+for Vision-Language-Action Model Inference, 2026. 2, 3
+[24] Weicong Liang, Yuhui Yuan, Henghui Ding, Xiao Luo, Wei-
+hong Lin, Ding Jia, Zheng Zhang, Chao Zhang, and Han Hu.
+Expediting large-scale vision transformer for dense predic-
+tion without fine-tuning. Advances in Neural Information
+Processing Systems, 35:35462–35477, 2022. 1
+9
+
+
+[25] Youwei Liang, Chongjian Ge, Zhan Tong, Yibing Song, Jue
+Wang, and Pengtao Xie. Not All Patches are What You Need:
+Expediting Vision Transformers via Token Reorganizations.
+In International Conference on Learning Representations,
+2022. 2
+[26] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth Any-
+thing 3: Recovering the Visual Space from Any Views. In In-
+ternational Conference on Learning Representations, pages
+141261–141285, 2026. 1, 2, 3, 5, 8
+[27] Siping Liu, Laurence Tianruo Yang, Xiaohan Tu, Renfa Li,
+and Cheng Xu. Lightweight monocular depth estimation on
+edge devices. IEEE Internet of Things Journal, 9(17):16168–
+16180, 2022. 1
+[28] Yifei Liu, Mathias Gehrig, Nico Messikommer, Marco Can-
+nici, and Davide Scaramuzza. Revisiting Token Pruning for
+Object Detection and Instance Segmentation. In Proceed-
+ings of the IEEE/CVF Winter Conference on Applications of
+Computer Vision (WACV), pages 2658–2668, 2024. 2
+[29] Chenyang Lu, Daan de Geus, and Gijs Dubbelman. Content-
+Aware Token Sharing for Efficient Semantic Segmentation
+With Vision Transformers. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 23631–23640, 2023. 2
+[30] Si-Yu Lu, Po-Ting Chen, Hui-Che Hsu, Sin-Ye Jhong,
+Wen-Huang Cheng, and Yung-Yao Chen.
+OVGGT: O(1)
+Constant-Cost Streaming Visual Geometry Transformer,
+2026. Accepted to ECCV 2026. 3
+[31] Junzhu Mao, Yang Shen, Jinyang Guo, Yazhou Yao, Xian-
+sheng Hua, and Hengtao Shen. Prune and Merge: Efficient
+Token Compression for Vision Transformer With Spatial In-
+formation Preserved. IEEE Transactions on Multimedia, 27:
+4670–4683, 2025. 1, 2
+[32] Dmitrii Marin, Jen-Hao Rick Chang, Anurag Ranjan, An-
+ish Prabhu, Mohammad Rastegari, and Oncel Tuzel. Token
+Pooling in Vision Transformers for Image Classification. In
+Proceedings of the IEEE/CVF Winter Conference on Appli-
+cations of Computer Vision (WACV), pages 12–21, 2023. 2
+[33] Fabio Montello, Ronja G¨uldenring, and Lazaros Nalpan-
+tidis. Clustvit: Clustering-based token merging for seman-
+tic segmentation. In 2026 IEEE International Conference
+on Robotics and Automation (ICRA), pages 12707–12714.
+IEEE, 2026. 1, 2
+[34] Fabio Montello, Ronja G¨uldenring, Simone Scardapane, and
+Lazaros Nalpantidis. A survey on dynamic neural networks:
+From computer vision to multi-modal sensor fusion. Image
+and Vision Computing, page 105980, 2026. 1
+[35] Pushmeet Kohli Nathan Silberman, Derek Hoiem and Rob
+Fergus. Indoor Segmentation and Support Inference from
+RGBD Images. In ECCV, 2012. 5, 2
+[36] Narges Norouzi, Svetlana Orlova, Daan de Geus, and Gijs
+Dubbelman.
+ALGM: Adaptive Local-then-Global Token
+Merging for Efficient Semantic Segmentation with Plain Vi-
+sion Transformers. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 15773–15782, 2024. 1, 2
+[37] Tianbo Pan, Xingyi Yang, and Xinchao Wang. Merge3D: Ef-
+ficient 3D Multimodal LLMs via Joint 2D-3D Token Merg-
+ing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 31066–
+31077, 2026. 2
+[38] Igor Pavlovic, Thiemo Wandel, Anton Obukhov, Luca Bar-
+tolomei, Andrey Davydov, Fabio Tosi, Matteo Poggi, Sabine
+S¨usstrunk, and Dengxin Dai. Marigold v2: Revisiting dif-
+fusion transformers for monocular depth estimation. ACM
+Trans. Graph., 45(6), 2026. 2
+[39] Luigi Piccinelli, Yung-Hsu Yang, Christos Sakaridis, Mattia
+Segu, Siyuan Li, Luc Van Gool, and Fisher Yu. UniDepth:
+Universal Monocular Metric Depth Estimation.
+In 2024
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 10106–10116, 2024. 2
+[40] Luigi Piccinelli, Christos Sakaridis, Yung-Hsu Yang, Mat-
+tia Segu, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniDepthV2: Universal Monocular Metric Depth Estima-
+tion Made Simpler. IEEE Transactions on Pattern Analysis
+and Machine Intelligence, 48(3):2354–2367, 2026. 2
+[41] Uchitha Rajapaksha, Ferdous Sohel, Hamid Laga, Dean
+Diepeveen, and Mohammed Bennamoun.
+Deep learning-
+based depth estimation methods from monocular image and
+videos: A comprehensive survey. ACM computing surveys,
+56(12):1–51, 2024. 1
+[42] Ren´e Ranftl, Alexey Bochkovskiy, and Vladlen Koltun. Vi-
+sion transformers for dense prediction. In 2021 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+12159–12168, 2021. 1, 2, 3
+[43] Simon Rav´e, Pejman Rasti, and David Rousseau.
+MPM:
+Mutual Pair Merging for Efficient Vision Transformers. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR) Findings, pages 2998–
+3008, 2026. 1, 2
+[44] Mike Roberts, Jason Ramapuram, Anurag Ranjan, Atulit
+Kumar, Miguel Angel Bautista, Nathan Paczan, Russ Webb,
+and Joshua M. Susskind. Hypersim: A photorealistic syn-
+thetic dataset for holistic indoor scene understanding.
+In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 10912–10922, 2021. 4, 5
+[45] Robin Rombach, Andreas Blattmann, Dominik Lorenz,
+Patrick Esser, and Bj¨orn Ommer. High-resolution image syn-
+thesis with latent diffusion models, 2021. 2
+[46] Michael S. Ryoo, AJ Piergiovanni, Anurag Arnab, Mostafa
+Dehghani, and Anelia Angelova. TokenLearner: Adaptive
+Space-Time Tokenization for Videos. In Advances in Neural
+Information Processing Systems, pages 12786–12797, 2021.
+2
+[47] Xuan Shen, Weize Ma, Jing Liu, Changdi Yang, Rui Ding,
+Quanyi Wang, Henghui Ding, Wei Niu, Yanzhi Wang, Pu
+Zhao, Jun Lin, and Jiuxiang Gu. QuartDepth: Post-Training
+Quantization for Real-Time Depth Estimation on the Edge.
+In 2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 11448–11460, 2025. 1
+[48] You Shen, Zhipeng Zhang, Yansong Qu, Xiawu Zheng, Ji-
+ayi Ji, Shengchuan Zhang, and Liujuan Cao.
+FastVGGT:
+Training-Free Acceleration of Visual Geometry Trans-
+former, 2025. 2, 3
+10
+
+
+[49] Zhijian Shu, Cheng Lin, Tao Xie, Wei Yin, Ben Li, Zhiyuan
+Pu, Weize Li, Yao Yao, Xun Cao, Xiaoyang Guo, and
+Xiao-Xiao Long. LiteVGGT: Boosting Vanilla VGGT via
+Geometry-aware Cached Token Merging, 2025. 2, 3
+[50] Diwei Su, Cheng Fei, and Jianxu Luo. Removing Rows and
+Columns of Tokens in Vision Transformer Enables Faster
+Dense Prediction Without Retraining. In Computer Vision
+– ECCV 2024. Springer Nature Switzerland, 2024. 2
+[51] Zecheng Tang, Jiaye Fu, Qiankun Gao, Haijie Li, Yanmin
+Wu, Jiaqi Zhang, Siwei Ma, and Jian Zhang.
+Spark3R:
+Asymmetric Token Reduction Makes Fast Feed-Forward 3D
+Reconstruction, 2026. 2, 3
+[52] Fabio Tosi, Luca Bartolomei, Matteo Poggi, and Stefano
+Mattoccia. Zipdepth: Bringing lightweight zero-shot monoc-
+ular depth anywhere, on any device. In European Conference
+on Computer Vision, pages 668–690. Springer, 2026. 1
+[53] Xiaohan Tu, Cheng Xu, Siping Liu, Renfa Li, Guoqi Xie,
+Jing Huang, and Laurence Tianruo Yang. Efficient Monocu-
+lar Depth Estimation for Edge Devices in Internet of Things.
+IEEE Transactions on Industrial Informatics, 17(4):2821–
+2832, 2021. 1
+[54] Igor Vasiljevic, Nick Kolkin, Shanyi Zhang, Ruotian Luo,
+Haochen Wang, Falcon Z. Dai, Andrea F. Daniele, Moham-
+madreza Mostajabi, Steven Basart, Matthew R. Walter, and
+Gregory Shakhnarovich. DIODE: A Dense Indoor and Out-
+door DEpth Dataset. CoRR, abs/1908.00463, 2019. 5, 7,
+2
+[55] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+reit, Llion Jones, Aidan N Gomez, Łukasz Kaiser, and Illia
+Polosukhin. Attention is all you need. Advances in neural
+information processing systems, 30, 2017. 1
+[56] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny.
+Vggt:
+Visual geometry grounded transformer. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2025. 2
+[57] Jianyuan Wang, Minghao Chen, Shangzhan Zhang, Nikita
+Karaev, Johannes Sch¨onberger, Patrick Labatut, Piotr Bo-
+janowski, David Novotny, Andrea Vedaldi, and Christian
+Rupprecht.
+VGGT-Ω.
+In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2026. 2
+[58] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang,
+Yu Deng, Xin Tong, and Jiaolong Yang.
+Moge:
+Un-
+locking accurate monocular geometry estimation for open-
+domain images with optimal training supervision. In 2025
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 5261–5271. IEEE, 2025. 1, 2
+[59] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. Moge-2: Accurate monocular geometry with metric
+scale and sharp details. In Advances in Neural Information
+Processing Systems, pages 35928–35959. Curran Associates,
+Inc., 2025. 1, 2, 3, 4, 5, 8
+[60] Weitian Wang,
+Lukas Meiner,
+Rai Shubham,
+Cecilia
+De La Parra, and Akash Kumar.
+Httm: Head-wise tem-
+poral token merging for faster vggt.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 26379–26388, 2026. 2, 3
+[61] Yifan Wang, Jianjun Zhou, Haoyi Zhu, Wenzheng Chang,
+Yang Zhou, Zizun Li, Junyi Chen, Jiangmiao Pang, Chunhua
+Shen, and Tong He. \piˆ3: Permutation-equivariant visual
+geometry learning. In International Conference on Learning
+Representations, pages 10481–10497, 2026. 2
+[62] Zipeng Wang and Dan Xu. FlashVGGT: Efficient and Scal-
+able Visual Geometry Transformers with Compressed De-
+scriptor Attention. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2026. 3
+[63] Diana Wofk, Fangchang Ma, Tien-Ju Yang, Sertac Karaman,
+and Vivienne Sze. FastDepth: Fast Monocular Depth Esti-
+mation on Embedded Systems. In 2019 International Con-
+ference on Robotics and Automation (ICRA), pages 6101–
+6108, 2019. 1
+[64] Chenfei Wu, Jiahao Li, Jingren Zhou, Junyang Lin, Kaiyuan
+Gao, Kun Yan, Sheng ming Yin, Shuai Bai, Xiao Xu, Yilei
+Chen, Yuxiang Chen, Zecheng Tang, Zekai Zhang, Zhengyi
+Wang, An Yang, Bowen Yu, Chen Cheng, Dayiheng Liu, De-
+qing Li, Hang Zhang, Hao Meng, Hu Wei, Jingyuan Ni, Kai
+Chen, Kuan Cao, Liang Peng, Lin Qu, Minggang Wu, Peng
+Wang, Shuting Yu, Tingkun Wen, Wensen Feng, Xiaoxiao
+Xu, Yi Wang, Yichang Zhang, Yongqiang Zhu, Yujia Wu,
+Yuxuan Cai, and Zenan Liu. Qwen-image technical report,
+2025. 2
+[65] Zhuojie Wu, Shijie Wang, and Xin Yu. MeToM: Metadata-
+Guided Token Merging for Efficient Video LLMs. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 10441–10450, 2026.
+2
+[66] Weiying Xie, Xiaoyu Chen, Xin Zhang, Chenhe Hao, Jitao
+Ma, Yunsong Li, and Leyuan Fang.
+Saliency-Driven To-
+ken Merging for Vision Transformers.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 32184–32193, 2026. 2
+[67] Gangwei Xu, Haotong Lin, Hongcheng Luo, Xianqi Wang,
+Jingfeng Yao, Lianghui Zhu, Yuechuan Pu, Cheng Chi,
+Haiyang Sun, Bing Wang, et al.
+Pixel-perfect depth with
+semantics-prompted diffusion transformers. arXiv preprint
+arXiv:2510.07316, 2025. 5
+[68] Yifan Xu, Zhijie Zhang, Mengdan Zhang, Kekai Sheng, Ke
+Li, Weiming Dong, Liqing Zhang, Changsheng Xu, and
+Xing Sun. Evo-ViT: Slow-Fast Token Evolution for Dynamic
+Vision Transformer. Proceedings of the AAAI Conference on
+Artificial Intelligence, 36(3):2964–2972, 2022. 2
+[69] Jincheol Yang, Jaemin Choi, Matti Zinke, and Suk-Ju Kang.
+QSCA: Quantization with Self-Compensating Auxiliary for
+Monocular Depth Estimation. In Advances in Neural Infor-
+mation Processing Systems, pages 31444–31465. Curran As-
+sociates, Inc., 2025. 1
+[70] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth anything: Unleashing
+the power of large-scale unlabeled data. In 2024 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 10371–10381. IEEE, 2024. 1, 2
+11
+
+
+[71] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth any-
+thing v2. Advances in neural information processing sys-
+tems, 37:21875–21911, 2024. 1, 2
+[72] Jinhao You,
+Shuo Lyu,
+Zhuohang Lyu,
+Tanxuan Li,
+Zibo Zhao, Jiaxiang Hu, Kai Tang, and Yichen Guo.
+RegimeVGGT: Layer-Wise Spatially Preserving Redun-
+dancy Removal for Visual Geometry Grounded Transformer,
+2026. 2, 3
+[73] Yuhui Yuan, Weicong Liang, Henghui Ding, Zhanhao Liang,
+Chao Zhang, and Han Hu.
+Expediting large-scale vision
+transformer for dense prediction without fine-tuning. IEEE
+Transactions on Pattern Analysis and Machine Intelligence,
+46(1):250–266, 2024. 1, 2, 3, 5, 6
+[74] Fanhu Zeng, Deli Yu, Zhenglun Kong, and Hao Tang. Token
+Transforming: A Unified and Training-Free Token Compres-
+sion Framework for Vision Transformer Acceleration, 2025.
+2, 3
+[75] Wang Zeng, Sheng Jin, Wentao Liu, Chen Qian, Ping Luo,
+Wanli Ouyang, and Xiaogang Wang. Not All Tokens Are
+Equal: Human-Centric Visual Analysis via Token Clustering
+Transformer. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+11101–11111, 2022. 2
+[76] Minghang Zheng, Peng Gao, Renrui Zhang, Kunchang Li,
+Xiaogang Wang, Hongsheng Li, and Hao Dong. End-to-End
+Object Detection with Adaptive Clustering Transformer. In
+British Machine Vision Conference (BMVC), 2021. 2
+[77] Shuhong Zheng, Michael Oechsle, Erik Sandstr¨om, Marie-
+Julie Rakotosaona, Federico Tombari, and Igor Gilitschen-
+ski. Good Token Hunting: A Hitchhiker’s Guide to Token
+Selection for Visual Geometry Transformers, 2026. 3
+12
+
+
+Geometry-Aware Token Reduction for Zero-Shot Monocular Depth Estimation
+Supplementary Material
+We provide additional details and results to complete the
+explanation of the main paper.
+Section A elaborates on
+the token reduction patterns, resulting distributions of re-
+duced token and inversely proportional computational bud-
+get. Section B presents qualitative classification results for
+the trained token classifier. Fig. 13 extends Fig. 10, and
+presents results for reduction based on pseudo-labels across
+a range of reduction points k for the remaining evaluation
+datasets. Fig. 14 show examples of how sparser token sam-
+pling patterns ζ > 1 may impact quality near edges of pla-
+nar surfaces. In addition, we provide enlarged versions of
+the qualitative results in Fig. 15 and Fig. 16.
+A. Sampling Patterns and Dropped Tokens
+Within a skip region, tokens are reduced according to the
+regular pattern defined by Eq. (3): a token at grid position
+(i, j) is retained if (i + j) mod (ζ + 1) = 0. Visualizations
+of the token reduction pattern is provided in Fig. 12. A frac-
+tion of ζ/(ζ +1) of the skip tokens is therefore reduced, i.e.
+about 50%, 67% and 75% for ζ = 1, 2, 3, respectively. For
+ζ = 1, the pattern is a checkerboard, and every dropped
+token has four retained neighbors at distance one, so Eq. 4
+reduces to their mean. Larger values of ζ give sparser diag-
+onal patterns, in which the closest retained token in a given
+direction can be up to ζ positions away. Keep regions are
+not affected by ζ and retain all their tokens. Unlike the base-
+lines, which reduce a fixed number of tokens, our approach
+drops tokens dynamically based on the amount of surfaces.
+This makes the number of dropped tokens highly depen-
+dent on the content of the image. Fig. 11 shows the dis-
+tributions of the reduced tokens across evaluation datasets
+for for MoGe-2 Large, k = 6 and ζ ∈{1, 2, 3}. We first
+discuss the standard configuration (ζ = 1). Since at most
+half of the tokens of a skip region are dropped, this fraction
+2.0
+2.5
+3.0
+3.5
+4.0
+TFLOPs
+0
+20
+40
+60
+80
+Dropped tokens (%)
+iBims-1
+NYUv2
+KITTI
+DDAD
+DIODE
+ζ = 1
+32.1% ± 6.9
+3.18 TFLOPs
+39.2% ± 3.9
+2.98 TFLOPs
+24.8% ± 7.7
+3.40 TFLOPs
+30.8% ± 5.8
+3.29 TFLOPs
+30.9% ± 9.2
+3.22 TFLOPs
+2.0
+2.5
+3.0
+3.5
+4.0
+TFLOPs
+0
+20
+40
+60
+80
+Dropped tokens (%)
+ζ = 2
+42.8% ± 9.2
+2.89 TFLOPs
+52.3% ± 5.2
+2.63 TFLOPs
+33.1% ± 10.3
+3.16 TFLOPs
+41.1% ± 7.8
+2.99 TFLOPs
+41.1% ± 12.3
+2.94 TFLOPs
+2.0
+2.5
+3.0
+3.5
+4.0
+TFLOPs
+0
+20
+40
+60
+80
+Dropped tokens (%)
+ζ = 3
+48.1% ± 10.4
+2.75 TFLOPs
+58.8% ± 5.8
+2.47 TFLOPs
+37.2% ± 11.6
+3.04 TFLOPs
+46.3% ± 8.7
+2.85 TFLOPs
+46.3% ± 13.8
+2.80 TFLOPs
+Figure 11. Dropped tokens and TFLOPs for different ζ. Distribution of the fraction of dropped tokens per image on each evaluation
+dataset for MoGe-2 Large, with ζ = 1, 2, 3 from left to right. Vertical lines mark the mean, annotated with the standard deviation and the
+average TFLOPs, while darker areas cover one standard deviation around the mean. The top axis maps the fraction of dropped tokens to
+the corresponding TFLOPs, and hatched areas lie beyond the maximum fraction of tokens that can be dropped, ζ/(ζ + 1).
+1
+
+
+(a) ζ = 1
+(b) ζ = 2
+(c) ζ = 3
+Figure 12. Token sampling patterns. Patterns applied within
+skip regions for ζ ∈{1, 2, 3}, following Eq. 3. Black squares
+are retained tokens and white squares are dropped tokens. Larger
+values of ζ give sparser patterns.
+Table 6. Token classification performance. Predictions of the
+classifier Cθ compared with the pseudo-labels of G on the evalua-
+tion datasets, with skip as the positive class.
+MoGe-2 Large [59]
+DA3 Giant [26]
+Dataset
+Acc↑
+Prec↑
+Rec↑
+F1↑
+IoU↑
+Acc↑
+Prec↑
+Rec↑
+F1↑
+IoU↑
+DIODE [54]
+0.810
+0.855
+0.803
+0.819
+0.715
+0.695
+0.848
+0.630
+0.702
+0.564
+KITTI [8]
+0.730
+0.713
+0.743
+0.716
+0.562
+0.788
+0.703
+0.808
+0.743
+0.595
+DDAD [9]
+0.849
+0.870
+0.882
+0.873
+0.777
+0.780
+0.895
+0.803
+0.844
+0.733
+iBims-1 [18]
+0.866
+0.910
+0.871
+0.888
+0.804
+0.861
+0.893
+0.825
+0.853
+0.752
+NYUv2 [35]
+0.743
+0.733
+0.920
+0.813
+0.688
+0.730
+0.659
+0.831
+0.728
+0.579
+Average
+0.800
+0.816
+0.844
+0.822
+0.709
+0.771
+0.800
+0.779
+0.774
+0.645
+is bounded by 50%, reached only if all tokens of an im-
+age are classified as skip. On average, the fewest tokens are
+dropped on KITTI and the most on NYUv2, with 24.8% and
+39.2%, respectively. The distributions also differ in shape:
+on NYUv2, the fraction of dropped tokens stays close to its
+mean, with a standard deviation of 3.9%, whereas DIODE,
+which mixes indoor and outdoor scenes, has the widest dis-
+tribution, with 9.2%.
+Effect of ζ.
+For the sparser patterns ζ ∈{2, 3}, the frac-
+tion of dropped tokens is bounded by 67% and 75%, respec-
+tively. The classifier and the reduction point do not depend
+on ζ, so the skip regions of an image are the same for all
+patterns, and only the fraction of skip tokens that is reduced
+changes. As a result, both the mean and the standard devi-
+ation of the dropped tokens scale with ζ/(ζ + 1), e.g. from
+39.2% to 52.3% and 58.8% on NYUv2.
+Computation.
+The top axis of Fig. 11 shows the count
+of floating point operations corresponding to the amount
+of reduced tokens on the bottom axis. Each reduced token
+shrinks the computational cost of all subsequent ViT blocks,
+so the TFLOPs are inversely proportional to the fraction of
+dropped tokens. For ζ = 1, the average count of floating
+point operations ranges between 2.98 TFLOPs on NYUv2
+and 3.40 TFLOPs on KITTI. While the model without token
+reduction requires up 4.21 TFLOPs (see Tab. 1). The per-
+dataset averages define the computation budget to which the
+baselines are matched in Tab. 2 and Fig. 7. Sparser pat-
+terns therefore reduce the computation further, but each step
+gains less, since the dropped fraction of a skip region grows
+from 50% to 67% and only then to 75%. On NYUv2, the
+computation decreases from 2.98 to 2.63 and 2.47 TFLOPs,
+while the AbsRel increases from 3.948 to 4.571 and 6.912
+(see Tab. 1).
+B. Token Classification Performance
+The classifier Cθ is trained to mimic the pseudo-labels of
+the geometry model G from the tokens of the target model
+at the reduction point k (Sec. 3.3). To evaluate this, we com-
+pare the classifiers predictions mij with the pseudo-labels
+yij on the five evaluation datasets, none of which is used
+for training. Table 6 reports accuracy, precision, recall, F1
+score and IoU, with skip as the positive class, for MoGe-
+2 Large [59] and Depth Anything 3 Giant [26] as target
+models. In both cases, G is MoGe-2 Large and the clas-
+sifier is attached after block k = 6. The classifier reaches
+an average F1 score of 0.822 and 0.774 for MoGe-2 and
+Depth Anything 3, respectively. For both models, the agree-
+ment with the pseudo-labels is highest on iBims-1, with F1
+scores of 0.888 and 0.853. The lowest F1 score is obtained
+on KITTI for MoGe-2 (0.716) and on DIODE for Depth
+Anything 3 (0.702). On NYUv2, the recall of the MoGe-
+2 classifier (0.920) is considerably higher than its preci-
+sion (0.733), implying that the classifier has the tendency
+of marking tokens as skip even when they should not be
+skipped. For MoGe-2, NYUv2 is also the dataset with the
+largest increase in AbsRel when replacing the pseudo-labels
+with the classifier in Tab. 3 (from 3.769 to 3.947). Since
+the classifier marks more tokens as skip than the pseudo-
+labels, more tokens are dropped, which is consistent with
+the lower accuracy and with the lowest computation among
+all datasets in Tab. 1 (2.98 TFLOPs).
+C. LLM Usage Statement
+Claude by Anthropic was used to correct grammar and ty-
+pos in the authors’ manuscript and to prototype Fig. 3,
+which was subsequently edited by the authors. Claude Code
+was used to implement parts of our method, following the
+authors’ instructions. The generated code was reviewed,
+edited and tested by the authors. Additionally, Claude Code
+was used to edit the style of the following figures: 1, 2, 7,
+9, 10, 11, and 13.
+2
+
+
+0
+2
+4
+6
+8
+10
+reduction point - k
+3.73
+3.74
+3.75
+3.76
+3.77
+3.78
+AbsRel (%)
+NYUv2
+AbsRel 3.66, TFLOPs 4.21
+0
+2
+4
+6
+8
+10
+reduction point - k
+10.65
+10.70
+10.75
+10.80
+10.85
+10.90
+AbsRel (%)
+DDAD
+AbsRel 10.36, TFLOPs 4.30
+0
+2
+4
+6
+8
+10
+reduction point - k
+5.36
+5.38
+5.40
+5.42
+5.44
+AbsRel (%)
+DIODE
+AbsRel 5.29, TFLOPs 4.21
+0
+2
+4
+6
+8
+10
+reduction point - k
+2.88
+2.90
+2.92
+2.94
+AbsRel (%)
+IBims-1
+AbsRel 2.79, TFLOPs 4.21
+2.9
+3.0
+3.1
+3.2
+3.3
+3.4
+TFLOPs
+3.0
+3.1
+3.2
+3.3
+3.4
+3.5
+TFLOPs
+2.8
+2.9
+3.0
+3.1
+3.2
+3.3
+3.4
+TFLOPs
+2.8
+2.9
+3.0
+3.1
+3.2
+3.3
+3.4
+TFLOPs
+(a) MoGe-2 Large
+0
+2
+4
+6
+8
+10
+reduction point - k
+4.43
+4.44
+4.45
+4.46
+4.47
+AbsRel (%)
+NYUv2
+AbsRel 4.29, TFLOPs 5.24
+0
+2
+4
+6
+8
+10
+reduction point - k
+14.65
+14.70
+14.75
+AbsRel (%)
+DDAD
+AbsRel 15.41, TFLOPs 70.49
+0
+2
+4
+6
+8
+10
+reduction point - k
+6.70
+6.72
+6.74
+6.76
+6.78
+AbsRel (%)
+DIODE
+AbsRel 6.78, TFLOPs 15.70
+0
+2
+4
+6
+8
+10
+reduction point - k
+3.20
+3.21
+3.22
+AbsRel (%)
+IBims-1
+AbsRel 3.11, TFLOPs 5.24
+4.15
+4.20
+4.25
+4.30
+4.35
+4.40
+TFLOPs
+38
+40
+42
+44
+46
+TFLOPs
+10.50
+10.75
+11.00
+11.25
+11.50
+11.75
+TFLOPs
+4.0
+4.1
+4.2
+TFLOPs
+(b) Depth Anything 3 Giant
+Figure 13. Reduction point k. This is an extension of Fig. 10 presenting results for MoGe-2 [59] and Depth Anything 3 [26] evaluated
+on the remaining datasets for a range of reduction points and token reduction based on pseudo-labels. AbsRel and FLOPs values above the
+plots are for the model without token reduction.
+(a) RGB
+(b) ζ = 1
+(c) ζ = 3
+Figure 14. Qualitative results for sparser token sampling. Sparser token sampling (ζ ∈{2, 3}) may occasionally lead to inaccuracies
+near the edges of planar regions. The example in the first row exhibits inaccuracies near the doorframe for ζ = 3, while ζ = 1 is not
+affected. Similarly, in the second row, the tops of the seats are affected.
+3
+
+
+AbsRel 0.55%
+MoGe-2 ViT-L
+AbsRel 0.63%
+ToMe
+AbsRel 0.87%
+ToMe-SD
+AbsRel 0.66%
+Expedit
+AbsRel 0.58%
+Ours
+AbsRel 0.78%
+AbsRel 0.98%
+AbsRel 2.01%
+AbsRel 0.99%
+AbsRel 0.95%
+AbsRel 5.05%
+AbsRel 4.54%
+AbsRel 6.04%
+AbsRel 5.74%
+AbsRel 5.12%
+AbsRel 2.55%
+AbsRel 2.86%
+AbsRel 5.18%
+AbsRel 4.04%
+AbsRel 2.63%
+Figure 15. Qualitative examples comparing MoGe-2 Large with and without token reduction. This is an enlarged version of Fig. 5.
+4
+
+
+AbsRel 0.32%
+DA3 Giant
+AbsRel 0.68%
+ToMe
+AbsRel 0.79%
+ToMe-SD
+AbsRel 1.49%
+Expedit
+AbsRel 0.85%
+Co-Me
+AbsRel 0.40%
+Ours
+AbsRel 0.96%
+AbsRel 1.34%
+AbsRel 1.39%
+AbsRel 2.03%
+AbsRel 4.21%
+AbsRel 0.99%
+AbsRel 4.39%
+AbsRel 4.52%
+AbsRel 4.77%
+AbsRel 5.26%
+AbsRel 6.63%
+AbsRel 4.47%
+AbsRel 2.60%
+AbsRel 3.15%
+AbsRel 7.62%
+AbsRel 4.98%
+AbsRel 13.76%
+AbsRel 3.12%
+Figure 16. Qualitative examples comparing Depth Anything 3 Giant with and without token reduction. This is an enlarged version of
+Fig. 6.
+5

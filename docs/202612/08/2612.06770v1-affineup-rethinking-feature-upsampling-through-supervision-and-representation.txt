@@ -1,0 +1,2422 @@
+AffineUp: Rethinking Feature Upsampling
+through Supervision and Representation
+Yiming Ma1
+Lixu Wang7
+Jianzhi Teng2
+Xiongwei Zhao3
+Peng Gao4
+Xinjie Li5
+Yudie Liu6
+Lionel Z. Wang2,*
+Bin Chen1,3,8,9,*
+1Chongqing Research Institute of HIT
+2The Hong Kong Polytechnic University
+3Harbin Institute of Technology, Shenzhen
+4Hong Kong Baptist University
+5Independent Researcher
+6Harbin Institute of Technology
+7The Chinese University of Hong Kong, Shenzhen
+8University of Chinese Academy of Sciences
+9National Key Laboratory of Smart Farm Technologies and Systems
+Abstract
+Vision foundation models (VFMs) provide strong represen-
+tations for dense prediction tasks, yet their coarse patch
+grids require feature upsamplers to recover pixel-level spa-
+tial detail. Existing self-supervised upsamplers face two
+fundamental limitations in how training supervision is con-
+structed and how features are reconstructed. First, extract-
+ing high-resolution proxy targets from local image crops
+alters global self-attention context and positional encod-
+ings, causing the same pixel to receive conflicting target fea-
+tures across different crop windows. Second, mainstream
+reconstruction operators aggregate coarse source tokens
+using nonnegative, unit-sum weights, which confines ev-
+ery upsampled feature to the convex hull of the source to-
+kens and blurs sharp semantic boundaries.
+We propose
+AffineUp to address both limitations. To construct spatially
+detailed training supervision, we combine native-grid fea-
+tures, cross-scale features, and density-matched local-crop
+features from a frozen backbone. This hybrid reference com-
+bines full-image context with local spatial detail. To break
+the convex-hull barrier while preserving the frozen VFM em-
+bedding space, we introduce a lightweight bounded affine
+reconstruction head that pairs dual positive and negative at-
+tention branches over the same frozen value tokens, relaxing
+nonnegative interpolation into a bounded affine combina-
+tion. Extensive experiments across frozen-readout and task-
+trained benchmarks show that AffineUp consistently im-
+proves semantic segmentation, monocular depth estimation,
+and visual correspondence across diverse vision backbones.
+*Corresponding authors: Lionel Z. Wang and Bin Chen.
+zhe-leo.wang@connect.polyu.hk, chenbin2020@hit.edu.cn
+1. Introduction
+Vision foundation models (VFMs), such as DINOv2 [34],
+CLIP [35], SigLIP 2 [48], and MAE [20], learn rich, trans-
+ferable visual representations that support a wide range of
+downstream tasks, including semantic segmentation [19, 25,
+31, 38, 62], monocular depth estimation [36, 56, 57], and
+visual correspondence [1, 15, 46, 60]. Vision Transformers
+(ViTs) [14] are a common backbone for VFMs [2, 20, 34,
+59, 63]. These pretrained models are often used as frozen
+feature extractors for downstream tasks [7, 17, 34, 42, 44,
+53]. However, their patch-based outputs form coarse fea-
+ture grids that lack the spatial resolution needed for pixel-
+level prediction [45, 54], limiting detail at object boundaries
+and fine structures [17, 21]. To bridge this resolution gap
+without fine-tuning the backbone, learnable feature upsam-
+plers such as FeatUp [17], LoftUp [21], JAFAR [10], and
+AnyUp [54] have been proposed to reconstruct dense fea-
+ture maps from coarse tokens.
+Despite rapid progress, existing self-supervised upsam-
+plers face a fundamental limitation in how training supervi-
+sion is constructed. Since ground-truth high-resolution fea-
+tures are unavailable for frozen backbones, task-agnostic up-
+samplers must construct training targets from proxy signals
+derived from the frozen encoder itself [17, 21, 45, 54]. Early
+efforts such as FeatUp [17] enforce multi-view consistency
+by downsampling predicted dense features back to low res-
+olution, which provides only an indirect constraint on fine
+spatial locations [21]. LoftUp [21] introduces external class-
+agnostic masks (e.g., SAM [22]) and self-distillation, mak-
+ing target quality heavily reliant on external mask priors.
+JAFAR [10] supervises upsampling at low resolutions and
+small scaling ratios, assuming the learned operator gen-
+eralizes to finer grids without direct high-resolution guid-
+ance.
+More recently, AnyUp [54] obtains direct spatial
+1
+arXiv:2612.06770v1  [cs.CV]  4 Dec 2026
+
+
+supervision from high-resolution local crops. It improves
+segmentation and depth estimation over earlier learned up-
+samplers when evaluated with readouts pretrained on native
+features. However, encoding local crops changes the en-
+coder’s surrounding context [32, 37, 50] and positional co-
+ordinates [14, 55], so the same image location can receive
+different target features across crop windows. Our paired-
+crop diagnostic (Appendix A.1, Table A1) shows that these
+differing targets impose an irreducible reconstruction error
+when one prediction is matched to both views. This moti-
+vates combining local-crop detail with references that retain
+full-image context.
+Beyond training supervision, convex aggregation pre-
+vents an upsampler from reconstructing features outside the
+source-token convex hull [5]. Methods such as JAFAR and
+AnyUp [10, 54] preserve the source feature channels by
+combining coarse tokens with nonnegative weights that sum
+to one. Learning better aggregation weights can improve re-
+construction within this hull, but cannot expand the set of
+reachable features [5]. Consequently, convex aggregation
+inevitably dampens extreme activations and blurs sharp se-
+mantic transitions. Our reachability analysis with a frozen
+DINOv2 encoder and linear readout identifies misclassified
+pixels for which no convex combination of the source to-
+kens yields the correct class (Appendix A.2, Table A2).
+We address both limitations in AffineUp. First, we con-
+struct Hybrid Supervision by combining three references
+from a frozen backbone: native-grid features, cross-scale
+features, and density-matched local-crop features. The full-
+image references provide global context, while the local-
+crop reference adds spatial detail. We align all three fea-
+ture maps to a common spatial grid and fuse them using
+fixed weights.
+Second, to break the convex-hull barrier
+without introducing heavy channel-transforming decoders
+that distort the native VFM space, we replace single-branch
+nonnegative aggregation with a bounded affine reconstruc-
+tion head. Specifically, AffineUp pairs dual positive and
+negative attention branches over the same frozen value to-
+kens, relaxing nonnegative interpolation into a bounded
+affine combination (signed weights summing to one) that
+enables controlled feature extrapolation across sharp bound-
+aries with minimal parameter overhead.
+In summary, our main contributions are threefold:
+• We identify and empirically diagnose two key bottlenecks
+in modern feature upsampling: context-inconsistent su-
+pervision caused by local crop targets, and the convex-
+hull expressive ceiling imposed by nonnegative to-
+ken aggregation.
+• We propose Hybrid Supervision, which combines native-
+grid, cross-scale, and density-matched local-crop features
+to provide complementary global context and local spatial
+detail for feature upsampling.
+• We introduce a lightweight bounded affine reconstruc-
+tion head that expands the output space from the convex
+hull to bounded affine combinations while preserving the
+frozen VFM feature space, achieving consistent improve-
+ments across semantic segmentation, monocular depth es-
+timation, and multi-backbone benchmarks.
+2. Related Work
+2.1. Feature Upsampling
+Learnable feature upsamplers recover dense representations
+from coarse Vision Foundation Model (VFM) tokens using
+either nonlinear feature decoders [21, 45] or token reassem-
+bly operators [8, 10, 17, 54]. While coordinate-based and
+convolutional decoders [21, 45] can synthesize new feature
+values, transforming the channel space often perturbs the
+frozen backbone’s native embedding geometry [54]. Token-
+reassembly methods include joint bilateral filtering [17, 23,
+41] and attention-based aggregation [8, 10, 54], with vari-
+ants incorporating 3D ray guidance [12] or regularized in-
+verse formulations [26]. Their reconstruction constraints
+differ: JAFAR and AnyUp aggregate unchanged complete
+value vectors with nonnegative, unit-sum weights, confining
+outputs to the source-token convex hull [5]; head-specific
+mixing and learned filtering [29, 30, 52] require separate
+analysis. AffineUp retains the original value channels while
+relaxing the convex restriction through a bounded affine
+combination.
+2.2. Training Supervision for Feature Upsampling
+In the absence of ground-truth high-resolution features,
+self-supervised upsamplers construct proxy targets from
+the frozen encoder via multi-view reconstruction [17, 37],
+mask-guided distillation [21], cross-scale downsampling [8,
+10, 45], or high-resolution local cropping [26, 54]. Multi-
+view and cross-scale objectives optimize reconstruction in-
+directly or at reduced resolutions, whereas distillation meth-
+ods [21] depend on external segmentation masks [22]. To
+obtain direct high-resolution targets, AnyUp [54] and multi-
+view fusion methods [13, 26, 37] extract features from lo-
+cal crops or tiles, yet restricting the encoder’s field of view
+alters global self-attention context and causes inconsistent
+supervision across overlapping regions. We combine local-
+crop features with native-grid and cross-scale features from
+the same frozen backbone, forming a hybrid reference that
+brings together local detail and full-image context without
+learning an additional fusion module.
+3. Method
+Figure 1 summarizes AffineUp. Hybrid Supervision com-
+bines aligned native-grid, cross-scale, and local-crop fea-
+tures from a frozen encoder into a dense training target.
+2
+
+
+a Hybrid Supervision
+b Feature reconstruction
+c Dual-query details
+Frozen VFM
+I 448 × 448
+Native grid
+Fnative
+1/4
+Cross-scale
+Fscale
+1/2
+Local crop
+Fcrop
+1/4
++
+S 64 × 64
+Supervision
+AffineUp
+IL 224 × 224
+Frozen VFM
+P 16 × 16
+I 448 × 448
+c
+Dual
+query
+A+
+A−P =
+F+ 64 × 64
+F−64 × 64
+F+ + g (F+−F−)
+F̂ 64 × 64
+Feature loss
+c
+I 448 × 448
+P 16 × 16
+Query/key
+encoding
+W
+Q⁺
+K
+⟨·,·⟩
+softmax
+mean
+A+
+Q⁻
+K
+⟨·,·⟩
+softmax
+mean
+A−
+Frozen
+Trainable
+Figure 1. Overview of AffineUp. (a) Hybrid Supervision combines aligned native-grid, cross-scale, and local-crop features into a dense
+training target. (b) Two attention branches aggregate unchanged source values; a bounded gate combines their outputs to permit extrapola-
+tion beyond the convex hull. (c) The branches share keys and use linearly related queries. Blue modules are trainable; yellow modules are
+frozen. Dashed lines indicate training supervision. Inference requires only coarse features and RGB guidance.
+An RGB-guided bounded affine upsampler learns to recon-
+struct this target from coarse features while preserving the
+original value channels. We first describe the construction
+of training supervision, and then derive the reconstruction
+rule and its parameterization.
+3.1. Training Supervision
+Without high-resolution feature ground truth, we con-
+struct supervision from frozen encoder features. We com-
+pare several constructions, combine their complementary
+strengths through Hybrid Supervision, and quantify their
+task-balanced performance using TRER.
+3.1.1. Revisiting Existing Training Supervision
+We compare five supervision constructions and our fusion
+using the same frozen DINOv2-S/14 encoder. All feature
+maps are aligned to a 64 × 64 grid in full-image coordi-
+nates. Native-grid interpolation bilinearly upsamples full-
+image features to give the TRER baseline, Fbase = Fnative.
+Local-crop supervision [12, 26, 54] stitches indepen-
+dently encoded regions into Fcrop, preserving each crop’s
+context and positional coordinates.
+Cross-scale supervi-
+sion [8, 10, 45] encodes the enlarged full image as Fscale at
+the same sampling density. Mask refinement uses SAM [22]
+to refine features within regions, following LoftUp’s first
+stage [21]. Shift fusion [13] averages aligned features from
+shifted views.
+Mask refinement leads in mIoU and boundary accuracy,
+local crops in small-region accuracy, and Hybrid Super-
+vision in depth, normals, and correspondence (Figures 3
+and 2). Appendix D details the constructions. Tables A3
+and A4 report full metrics and fusion ablations, including a
+read-only dense-query reference.
+3.1.2. Hybrid Supervision
+The complementary strengths of individual sources moti-
+vate Hybrid Supervision [27]. We combine aligned native-
+grid, cross-scale, and density-matched local-crop features
+from the same frozen encoder:
+Shybrid(I) = 1
+4Fnative(I) + 1
+2Fscale(I) + 1
+4Fcrop(I). (1)
+We select these fixed weights using TRER on an indepen-
+dent multi-task development set sampled from the training
+splits of ADE20K, NYUv2, and SPair-71k. The develop-
+ment set contains 200 ADE20K images, 81 NYUv2 images,
+and 648 SPair-71k pairs (36 per category). Development
+readouts for NYUv2 are fitted on the remaining 714 train-
+ing images; final benchmark readouts use all 795 training
+images. We fix the selected weights before final evaluation.
+The three-source mixture achieves a full-benchmark TRER
+of 4.049, close to the best four-source result of 4.122, while
+reducing the complexity of supervision generation by omit-
+ting the additional dense-query reference. Table A4 reports
+component ablations and alternative weights.
+We directly average the final-layer-normalized source
+features [3] without additional normalization or a learned
+fusion module.
+The fixed weights are shared across im-
+ages. Hybrid Supervision is generated only during train-
+ing. At inference, AffineUp requires only coarse features
+and RGB guidance.
+3.1.3. Task-balanced Relative Error Reduction
+Task-balanced Relative Error Reduction (TRER) compares
+segmentation, depth, normals, and correspondence.
+For
+endpoint k with score sk(F), we define ek(F) = 100 −
+sk(F) for percentage mIoU and PCK, and ek(F) = sk(F)
+3
+
+
+Figure 2. Feature visualization of training supervision. The first row compares six supervision constructions on one scene. The second
+row shows the boxed regions at approximately 3× magnification. Figure A1 shows both scenes.
+mIoU
+Boundary
+Small
+region
+Depth
+Normal
+PCK .10
+PCK .05
+PCK .01
+.5
+1
+Hybrid +4.049
+Scale
++1.292
+Bilinear
+0.000
+Shift
+−1.524
+Crops
+−6.416
+Mask
+−7.521
+Task profiles
+TRER (%) ↑
+Figure 3.
+Complementary strengths of training supervision.
+Each radar axis is independently min–max normalized over the
+six constructions, with larger radii indicating better performance.
+The ranking reports original TRER values. Full metrics and fusion
+ablations appear in Tables A3 and A4.
+for error metrics. Relative to the bilinear baseline Fbase,
+TRER is
+TRER(F) = 100
+4
+4
+X
+t=1
+1
+|Mt|
+X
+k∈Mt
+
+1 −
+ek(F)
+ek(Fbase)
+
+,
+(2)
+where Mt contains the endpoints for task t: three segmen-
+tation endpoints (mIoU, boundary error, and small-region
+error), depth RMSE, mean normal error, or three correspon-
+dence endpoints (PCK at 0.10, 0.05, and 0.01). We first
+compute dataset-level metrics, then average relative error
+reductions within each task and across tasks. Each task has
+weight 1/4, regardless of its number of endpoints. The base-
+line scores zero; positive scores indicate improvement. Ap-
+pendix E gives the full calculation and a numerical example.
+3.2. Bounded Affine Feature Reconstruction
+Motivation.
+While training supervision defines the tar-
+get features, the reconstruction rule determines what the
+(a) Conventional HR reconstruction
+(b) Our HR reconstruction
+Limited to the convex hull
+Beyond the convex hull
+Figure 4. High-resolution feature reconstruction within and
+beyond the convex hull.
+Both panels use the same synthetic
+3D input features (dark vertices); the blue polytope is their con-
+vex hull. Blue dots represent reconstructed feature samples inside
+this hull. Convex aggregation keeps all outputs inside, whereas
+bounded affine aggregation can also produce outputs outside (or-
+ange dots), making the starred target reachable.
+The arrow
+illustrates extrapolation.
+upsampler can represent. Convex token-reassembly meth-
+ods, including JAFAR and AnyUp [10, 54], aggregate
+unchanged input features pj
+∈RC using nonnegative
+normalized weights:
+ˆfi =
+X
+j∈Si
+aijpj,
+aij ≥0,
+X
+j∈Si
+aij = 1,
+(3)
+where Si indexes candidate source tokens for output loca-
+tion i. Every output lies in conv{pj : j ∈Si} [5]; better
+training can improve the weights aij, but it cannot expand
+this reachable set.
+This formulation has two limitations. First, restricting Si
+to a local window excludes helpful tokens elsewhere in the
+image. Second, even with global access, nonnegative aver-
+aging cannot cancel shared background components mixed
+into coarse tokens. For instance, if p1 = 0.8a + 0.2b and
+p2 = 0.4a + 0.6b, no convex combination can isolate a,
+4
+
+
+whereas the affine combination 1.5p1−0.5p2 = a recovers
+it exactly. Motivated by this property, we introduce bounded
+affine reconstruction, which pairs global token access with
+a controlled relaxation of nonnegativity (Figure 4).
+Two weight distributions over shared features.
+RGB
+guidance supplies high-resolution queries, while keys com-
+bine RGB and coarse features [54]. We form a second query
+branch as Q−= Q+W⊤. Both branches share keys and
+attend to all source tokens using scaled dot-product atten-
+tion [50]:
+a±,(h)
+ij
+= softmaxj
+ 
+⟨q±,(h)
+i
+, k(h)
+j
+⟩
+√dh
+!
+.
+(4)
+Here h indexes four heads with dh = 32 channels each; Q±
+stack the 128-channel queries as rows before head splitting.
+We initialize the bias-free 128 × 128 matrix W orthogo-
+nally [40] and the gate parameter γ to zero, giving g = 0.25
+initially. The added matrix and scalar contain 16,385 pa-
+rameters. The matrices A± contain head-averaged weights
+a±
+ij = 1
+4
+P4
+h=1 a±,(h)
+ij
+. Flattening P with N source tokens
+gives P ∈RN×C, with rows p⊤
+j . The branch maps are
+F ± = reshape(A±P).
+Bounded affine combination. We combine the two convex
+aggregations via a bounded affine rule:
+ˆfi = (1 + g)f +
+i −gf −
+i ,
+g = βmaxσ(γ),
+(5)
+where σ is the sigmoid function, γ is a learnable scalar
+shared across locations and images, and βmax = 0.5. The
+difference F + −F −sets the extrapolation direction; g con-
+trols its scale and bounds the negative weight mass.
+The effective weights wij = (1+g)a+
+ij −ga−
+ij, collected
+in wi = (wi1, . . . , wiN)⊤, satisfy
+X
+j
+wij = 1,
+X
+j
+max(−wij, 0) ≤g ≤βmax,
+∥wi∥1 ≤1 + 2g ≤2.
+(6)
+The effective weights sum to one and have bounded neg-
+ative mass, preserving constant signals while allowing re-
+construction outside the convex hull. Using unchanged val-
+ues also preserves the input feature dimension. For fixed
+weights, source perturbations bounded by ∥∆pj∥≤ϵ pro-
+duce an aggregated perturbation bounded by 2ϵ, by Equa-
+tion 6. Thus, the reconstruction can extrapolate without ar-
+bitrarily amplifying perturbations of its source values.
+Unlike Differential Transformer’s difference of attention
+maps [58], our effective weights sum to one, have bounded
+negative mass, and aggregate unchanged frozen values.
+Learning with Hybrid Supervision.
+We freeze the vi-
+sion encoder and train AffineUp from scratch without down-
+stream task labels. The student maps 16×16 coarse features
+P and 448 × 448 RGB guidance I to a 64 × 64 output ˆF,
+supervised by S = Shybrid(I). For feature maps X, Y , let
+xi, yi ∈RC denote corresponding feature vectors at M spa-
+tial positions. We combine cosine distance with a scaled
+squared error [10, 54]:
+ℓ(X, Y ) = 1
+M
+M
+X
+i=1
+
+1 −cos(xi, yi) + ∥xi −yi∥2
+2
+Cr2
+i
+
+, (7)
+where
+cos
+denotes
+cosine
+similarity
+and
+ri = maxc yic −minc yic + 10−6.
+The
+cosine
+term
+matches feature direction, while the target’s channel range
+scales the squared-error term. Let U(I, P; R) denote the
+output on an R × R grid and D16 area downsampling to
+the input grid. Each loss term averages over its own spatial
+grid. With ˆF = U(I, P; 64), the objective is
+L = ℓ( ˆF, S) + 0.1ℓ(D16( ˆF), P)
++ 0.1ℓ
+ U(eI, P; 224), sg[U(I, P; 224)]
+
+,
+(8)
+where sg stops gradients [9] and eI changes the RGB appear-
+ance while preserving spatial alignment. The two regulariz-
+ers preserve coarse input features and encourage stable out-
+puts under appearance changes [18, 24]. Appendix C gives
+the augmentation and optimization details.
+4. Experiments
+We evaluate AffineUp on dense prediction benchmarks un-
+der both frozen and task-trained readouts, followed by zero-
+shot transfer across vision encoders and output resolutions,
+as well as computational efficiency.
+4.1. Experimental Setup
+We compare AffineUp with bilinear interpolation, FeatUp-
+JBU [17], JAFAR [10], LoftUp [21], AnyUp [54], NAF [8],
+and RaysUp [12]. AffineUp is trained with frozen DINOv2-
+S/14 features. We use the ImageNet [39] training images
+without class labels and train for 100,000 AdamW [28] up-
+dates with batch size four and a learning rate of 2 × 10−4.
+Frozen-readout evaluation uses heads pretrained on native
+features at 448 × 448; task-trained evaluation fits segmen-
+tation probes at 448 × 448 and geometry readouts under
+Probe3D [4] at 224 × 224.
+Segmentation probes use 5
+epochs on COCO-Stuff and 20 epochs on PASCAL VOC
+and ADE20K.
+Evaluation covers segmentation on ADE20K [61],
+COCO-Stuff [6], and PASCAL VOC [16]; depth and
+normals on NYUv2 [43]; and correspondence on SPair-
+71k [33]. ADE20K uses 150 semantic classes with unla-
+beled pixels ignored. Boundary error is measured in a 5 × 5
+neighborhood of label transitions; small-region error uses
+four-connected same-class components of at most 196 pix-
+els on the 448-pixel grid. We evaluate all 2,000 ADE20K
+5
+
+
+Method
+ADE20K
+NYUv2 depth
+NYUv2 normals
+SPair-71k
+Overall
+mIoU ↑
+Bnd. ↓
+Small ↓
+RMSE ↓
+δ1 ↑
+Mean ↓
+PCK .10 ↑
+.05 ↑
+.01 ↑
+TRER ↑
+Bilinear
+39.7300
+50.2800r
+78.6500r
+0.5060
+81.6000
+24.3900r
+54.3600r
+38.2000r
+4.7800r
+0.0000
+FeatUp-JBU ICLR’24 40.1900
+47.6900r
+81.1400r
+0.5040
+81.8000
+27.7800r
+50.6200r
+33.3400r
+4.2500r
+-4.5315
+JAFAR NeurIPS’25
+39.0600
+46.0300r
+77.6300r
+0.5030
+81.5000
+24.0900r
+46.4600r
+27.2100r
+3.0500r
+-1.9002
+LoftUp ICCV’25
+4.2700
+70.5400r
+81.2200r
+0.7650
+80.2000
+32.6100r
+43.7600r
+26.5500r
+3.4200r
+-33.3805
+AnyUp ICLR’26
+40.8300
+44.9900r
+77.4800r
+0.4980
+82.2000
+23.1500r
+45.9900r
+27.9100r
+3.2700r
+-0.2289
+NAF CVPR’26
+41.6000r
+45.1800r
+79.4700r
+0.4520r
+84.4000r
+23.3600r
+51.9600r
+33.8900r
+4.5600r
+3.7020
+RaysUp ECCV’26
+40.8700r
+46.7300r
+79.2300r
+0.4520r
+84.4000r
+23.4800r
+48.6800r
+30.0400r
+3.6900r
+2.0525
+AffineUp (ours)
+42.8400±0.1970 44.1600±0.1450 75.5100±0.0380 0.4430±0.0005 85.1000±0.2490
+23.0000±0.0280 56.0900±0.1770 40.2600±0.0140 6.7200±0.0150
+7.0779±0.0280
+Table 1. Dense-task evaluation with frozen readouts. Evaluation uses DINOv2-S/14 at 448 × 448 resolution with readouts pretrained on
+native features. Superscript r marks reproduced baseline metrics. Other baseline metrics come from published papers, including LoftUp’s
+4.27 mIoU with a frozen readout [54]. TRER uses the source metrics and the Bilinear baseline. In Tables 1–4, our results are reported as
+mean ± standard deviation over three random seeds. Bold and underline mark best and second best. These conventions apply to later tables.
+Method
+Segmentation mIoU ↑
+NYUv2 absolute depth
+NYUv2 relative depth
+NYUv2 normals
+COCO
+VOC
+ADE20K
+RMSE ↓
+δ1 ↑
+RMSE ↓
+δ1 ↑
+RMSE ↓
+Bilinear
+59.4800
+81.4300
+40.5400
+0.4925
+80.8100
+0.3582
+91.1200
+32.7000
+FeatUp-JBU ICLR’24
+61.9500
+83.3700
+42.1900
+0.4816
+81.5600
+0.3413
+91.9300
+32.6900
+JAFAR NeurIPS’25
+61.8200
+84.3600
+42.0600
+0.4906
+80.5200
+0.3481
+91.8000
+31.5400
+LoftUp ICCV’25
+62.1500
+83.6900
+42.0200
+0.4847
+81.2700
+0.3478
+91.6600
+33.9400
+AnyUp ICLR’26
+62.1600
+84.0000
+42.4300
+0.4755
+82.1600
+0.3378
+92.3300
+31.1700
+NAF CVPR’26
+62.1700r
+84.6700r
+42.7000r
+0.4664r
+83.1200r
+0.3467r
+91.7900r
+31.7300r
+RaysUp ECCV’26
+62.2500r
+84.3300r
+42.3100r
+0.4622r
+83.6600r
+0.3384r
+92.3800r
+31.2600r
+AffineUp (ours)
+63.0300±0.5810
+85.3800±0.0170
+44.9000±0.0140
+0.4337±0.0015
+85.3600±0.0670
+0.3012±0.0015
+93.8300±0.5730
+29.6400±0.0850
+Table 2. Dense-task evaluation with task-trained readouts. Evaluation uses DINOv2-S/14, with segmentation probes trained at 448×448
+and depth and normal readouts trained under the Probe3D protocol [4] at 224 × 224.
+Method
+DINOv2
+SigLIP
+DeiT
+mIoU ↑
+Abs. ↓
+Rel. ↓
+mIoU ↑
+Abs. ↓
+Rel. ↓
+mIoU ↑
+Abs. ↓
+Rel. ↓
+Bilinear
+59.4800
+0.4925
+0.3582
+51.6400r
+0.6482r
+0.5106r
+50.6500r
+0.6138r
+0.4805r
+AnyUp ICLR’26
+(DINOv2-S)
+62.1600
+0.4755
+0.3378
+58.5100
+0.9111
+0.5780
+53.9300
+0.6467
+0.4970
+AnyUp ICLR’26
+(multi-backbone)
+62.0400
+0.4767
+0.3392
+59.5200
+0.9088
+0.5776
+54.8300
+0.6418
+0.4886
+NAF CVPR’26
+62.1700r
+0.4664r
+0.3467r
+57.2900r
+0.6598r
+0.5175r
+53.1600r
+0.6195r
+0.4847r
+RaysUp ECCV’26
+62.2500r
+0.4622r
+0.3384r
+59.5200r
+0.6285r
+0.4885r
+53.8300r
+0.6020r
+0.4642r
+AffineUp (ours)
+63.0300±0.5810
+0.4337±0.0015
+0.3012±0.0015
+60.5300±0.0430
+0.5679±0.0005
+0.4245±0.0002
+54.6200±0.0830
+0.5811±0.0007
+0.4384±0.0007
+Table 3. Transfer across feature encoders. Upsampler weights are frozen when transferring to DINOv2, SigLIP, and DeiT features,
+with task-trained readouts for COCO segmentation and NYUv2 depth. DeiT uses the non-distilled DeiT-B/16 ImageNet-1k checkpoint
+pretrained at 224 × 224, with final-layer patch features and ImageNet normalization.
+validation images, 654 NYUv2 test images, and 12,234
+SPair-71k test pairs. All methods share task-specific evalua-
+tion settings; Appendix E details the splits, readouts, masks,
+and metric aggregation.
+4.2. Comparison on Dense Vision Tasks
+Tables 1 and 2 report frozen-readout and task-trained results,
+respectively. Frozen readouts test compatibility with exist-
+ing heads, whereas task-trained readouts test how well a
+new head can use the refined features. The results under
+both protocols show that spatial detail can improve while
+preserving the original feature space. Individual metrics use
+published baseline values where available. TRER is com-
+puted from the source metrics against the Bilinear row in
+Table 1, following Section 3.1.3.
+Frozen-readout performance. AffineUp leads on all nine
+frozen-readout endpoints and reaches a TRER of 7.08 (Ta-
+ble 1).
+It improves ADE20K mIoU by 1.24 percentage
+points over the strongest baseline and raises PCK@0.01
+from 4.78% to 6.72%, with consistent gains in depth and
+normals. Figure 5 shows qualitative comparisons.
+Task-trained performance.
+AffineUp also leads on all
+eight task-trained endpoints (Table 2).
+Relative to the
+strongest baselines, it improves ADE20K mIoU by 2.20
+percentage points and reduces absolute depth RMSE from
+6
+
+
+Method
+16 →112
+32 →224
+32 →112
+mIoU ↑
+Abs. ↓
+Rel. ↓
+mIoU ↑
+Abs. ↓
+Rel. ↓
+mIoU ↑
+Abs. ↓
+Rel. ↓
+Bilinear
+56.3800
+0.4927
+0.3586
+59.4200
+0.4606
+0.3274
+59.4000
+0.4600
+0.3273
+FeatUp-JBU ICLR’24
+58.8800
+0.4357
+0.3231
+61.9200
+0.4507
+0.3145
+61.7600
+0.4513
+0.3160
+JAFAR NeurIPS’25
+59.7900
+0.4871
+0.3458
+61.9100
+0.4825
+0.3489
+61.6600
+0.4812
+0.3498
+LoftUp ICCV’25
+58.9700
+0.4896
+0.3533
+61.6800
+0.4591
+0.3264
+61.2000
+0.4636
+0.3296
+AnyUp ICLR’26
+59.6300
+0.4746
+0.3364
+62.2500
+0.4441
+0.3079
+62.0700
+0.4455
+0.3073
+NAF CVPR’26
+57.7900r
+0.4675r
+0.3477r
+61.9100r
+0.4321r
+0.3089r
+61.6300r
+0.4347r
+0.3102r
+RaysUp ECCV’26
+59.0800r
+0.4634r
+0.3394r
+61.9500r
+0.4326r
+0.3094r
+61.4500r
+0.4356r
+0.3118r
+AffineUp (ours)
+61.3000±0.2130
+0.4344±0.0007
+0.3014±0.0002
+62.7800±0.1490
+0.4170±0.0007
+0.2941±0.0001
+62.0300±0.0630
+0.4167±0.0002
+0.2939±0.0007
+Table 4. Transfer across input and output resolutions. Evaluation uses task-trained readouts for COCO segmentation and NYUv2 depth.
+Each pair specifies the side lengths of the input and output feature grids; RGB guidance matches the output resolution.
+Method
+Params
+112 × 112
+224 × 224
+448 × 448
+(M)
+ms ↓
+GFLOPs ↓
+GB ↓
+ms ↓
+GFLOPs ↓
+GB ↓
+ms ↓
+GFLOPs ↓
+GB ↓
+Bilinear
+0.000000r
+0.143r
+0.034r
+0.020r
+0.180r
+0.135r
+0.079r
+0.562r
+0.539r
+0.312r
+FeatUp-JBU ICLR’24
+0.172772r
+6.449r
+6.351r
+0.231r
+23.506r
+25.406r
+0.896r
+101.721r
+101.622r
+3.556r
+JAFAR NeurIPS’25
+0.628480r
+4.360r
+11.657r
+0.077r
+18.535r
+59.151r
+0.579r
+107.073r
+436.987r
+7.214r
+LoftUp ICCV’25
+4.303894r
+7.903r
+94.364r
+0.184r
+46.401r
+408.976r
+0.846r
+251.839r
+2140.253r
+8.240r
+AnyUp ICLR’26
+0.878080r
+9.313r
+11.909r
+0.078r
+38.631r
+60.804r
+0.287r
+258.883r
+454.118r
+1.271r
+NAF CVPR’26
+0.662528r
+4.707r
+18.412r
+0.151r
+14.594r
+72.246r
+0.448r
+67.323r
+288.985r
+1.759r
+RaysUp ECCV’26
+0.102592r
+3.835r
+3.241r
+0.135r
+10.400r
+12.964r
+0.519r
+45.962r
+51.858r
+2.024r
+AffineUp (ours)
+0.894465
+4.394
+11.871
+0.075
+19.637
+60.231
+0.263
+122.432
+444.851
+1.010
+Table 5. Computational efficiency on an RTX A6000. All methods are measured on the same GPU with batch size 1, FP32, TF32
+disabled, 384 feature channels, and input grids of side length H/14 for output resolution H × H. Costs cover a single upsampler call.
+Variant
+Reconstruction
+ADE20K
+NYUv2 depth
+NYUv2 normals
+SPair-71k
+Overall
+mIoU ↑Bnd. ↓Small ↓RMSE ↓
+δ1 ↑
+Mean ↓PCK .10 ↑
+.05 ↑
+.01 ↑TRER ↑
+A. Single-branch convex
+F +
+40.894 45.897
+77.704
+0.44803 84.396
+23.503
+53.204 36.098 5.203
+4.30
+B. Dual-branch convex
+(1 −g)F + + gF −
+41.097 44.904
+77.696
+0.45798 84.103
+23.897
+52.197 36.104 6.198
+3.51
+C. AffineUp
+(1 + g)F + −gF −
+42.84
+44.16
+75.51
+0.443
+85.1
+23.00
+56.09
+40.26
+6.72
+7.08
+Table 6. Ablation of the upsampler reconstruction rule. Metrics follow the frozen-readout evaluation in Table 1, which also provides
+the AffineUp row. TRER is calculated from the source metrics using the Bilinear baseline in Table 1.
+0.4622 m to 0.4337 m, showing that its benefits extend to
+readouts fitted on the upsampled features.
+4.3. Encoder and Resolution Transfer
+Encoder transfer.
+We transfer the frozen upsampler to
+SigLIP [48] and DeiT [47], with DINOv2 as an in-domain
+control and task-trained readouts for each encoder (Table 3).
+The DINOv2 control follows Table 2, whereas Table 1 uses
+frozen readouts. AffineUp leads on all three SigLIP met-
+rics, including a 1.01-point gain in COCO mIoU over the
+strongest baseline. On DeiT, it achieves the best depth re-
+sults and the second-best segmentation result, slightly be-
+low multi-backbone AnyUp (54.62% versus 54.83%).
+On ADE20K, we apply the same frozen AffineUp check-
+point to DINOv2-S/14, B/14, and L/14. AffineUp achieves
+the highest mIoU and lowest small-region error on both
+larger backbones, with mIoU gains of 2.87 and 3.53 per-
+centage points over Bilinear, respectively (Table 8).
+Resolution transfer. Table 4 evaluates 16 →112, 32 →
+224, and 32 →112 feature-grid transfer, with RGB guid-
+ance matching the output resolution. AffineUp leads on all
+endpoints in the first two settings and on both depth met-
+rics at 32 →112, where its segmentation mIoU is slightly
+below AnyUp (62.03% versus 62.07%).
+4.4. Computational Efficiency
+Table 5 compares single-call upsampler costs on the same
+RTX A6000, using batch size 1 and FP32 with TF32 dis-
+abled. Measurements exclude the encoder and task readout;
+Appendix C provides the timing, FLOP-counting, and im-
+plementation details. Latency is the median CUDA-event
+7
+
+
+Training supervision
+ADE20K
+NYUv2 depth
+NYUv2 normals
+SPair-71k
+Overall
+mIoU ↑
+Bnd. ↓
+Small ↓
+RMSE ↓
+Mean ↓
+PCK .10 ↑
+.05 ↑
+.01 ↑
+TRER ↑
+Native-grid interpolation
+40.51
+48.49
+78.52
+0.461
+23.89
+54.61
+38.69
+5.21
+3.30
+Local-crop supervision
+41.21
+46.48
+75.81
+0.4802
+23.99
+52.02
+36.49
+5.20
+2.20
+Cross-scale
+41.99
+45.71
+76.19
+0.455
+23.51
+56.19
+40.52
+6.89
+5.58
+Hybrid Supervision
+42.84
+44.16
+75.51
+0.443
+23.00
+56.09
+40.26
+6.72
+7.08
+Table 7. Effect of training supervision on AffineUp. We train the same AffineUp architecture using native-grid interpolation, density-
+matched local-crop features, cross-scale features, or three-source Hybrid Supervision, keeping all other training settings fixed. Evaluation
+follows the frozen-readout protocol in Table 1, with the same Bilinear baseline for TRER.
+Figure 5. Qualitative results on dense prediction tasks. From
+top to bottom: semantic segmentation, depth estimation, and sur-
+face normal estimation. Each row shows the input image, ground
+truth, and predictions from AnyUp, NAF, and AffineUp.
+time over five measurement rounds. Peak allocated mem-
+ory includes the model, inputs, and output. FLOPs count
+two operations per MAC, including attention, resizing, and
+normalization. AffineUp processes output queries in chunks
+while keeping all source tokens available to each query.
+At 448 × 448, AffineUp takes 122.432 ms versus
+AnyUp’s 258.883 ms, with peak memory of 1.010 GB ver-
+sus 1.271 GB. Hybrid Supervision adds no inference cost.
+4.5. Upsampler Ablation
+Table 6 isolates branch capacity from the reconstruction
+rule.
+A uses one convex branch; B uses the same dual-
+branch architecture and gate as AffineUp but combines out-
+puts as (1 −g)F + + gF −; C uses (1 + g)F + −gF −. All
+variants share global token access and Hybrid Supervision,
+and B and C have matched parameter counts.
+Adding a second convex branch improves segmentation
+but worsens depth and normals.
+At matched parameter
+count, bounded affine reconstruction improves all nine
+endpoints over the dual-branch convex variant and raises
+TRER from 3.51 to 7.08. Both variants use two attention
+distributions over the same source tokens; their main dif-
+ference is whether the final combination permits negative
+DINOv2
+Upsampler
+mIoU ↑
+∆(pp)
+Bnd. ↓
+Small ↓
+S/14
+Bilinear
+39.73
+0.00
+50.28r
+78.65r
+AnyUp
+40.83
++1.10
+44.99r
+77.48r
+NAF
+41.60r
++1.87
+45.18r
+79.47r
+AffineUp (ours)
+42.84
++3.11
+44.16
+75.51
+B/14
+Bilinearr
+42.31
+0.00
+49.33
+77.37
+AnyUpr
+43.52
++1.21
+44.66
+77.65
+NAFr
+44.35
++2.04
+43.78
+78.68
+AffineUp (ours)
+45.18
++2.87
+44.91
+77.10
+L/14
+Bilinearr
+42.50
+0.00
+49.39
+77.01
+AnyUpr
+43.94
++1.44
+44.56
+77.05
+NAFr
+44.92
++2.42
+43.80
+78.67
+AffineUp (ours)
+46.03
++3.53
+44.93
+76.86
+Table 8. Transfer across DINOv2 backbone sizes. ADE20K
+evaluation uses frozen readouts. S/14 results come from Table 1.
+B/14 and L/14 use 150-class mIoU. ∆is the mIoU gain over Bi-
+linear.
+coefficients. The comparison therefore links the improve-
+ment to the reconstruction rule.
+Allowing one learned
+feature mixture to subtract from another provides a benefit
+that the additional convex branch alone does not achieve.
+Effect of supervision.
+With the AffineUp architecture
+fixed, native-grid, local-crop, cross-scale, and Hybrid
+Supervision achieve TRER scores of 3.30, 2.20, 5.58,
+and 7.08, respectively (Table 7). Local crops outperform
+cross-scale supervision on small-region error but yield
+lower overall performance.
+Compared with cross-scale
+supervision, Hybrid Supervision increases mIoU from
+41.99% to 42.84% and reduces depth RMSE from 0.455 m
+to 0.443 m, while also improving boundary, small-region,
+and normal errors. Cross-scale supervision retains a small
+advantage on all three correspondence metrics. This trade-
+off supports Hybrid Supervision as a balanced training
+target across tasks.
+Together, Tables 6 and 7 examine
+the two design choices under controlled conditions: the
+reconstruction rule with supervision fixed, and training
+supervision with the upsampler architecture fixed.
+8
+
+
+5. Discussion and Limitations
+With shared region denominators, Table A2 reports glob-
+ally unreachable-error rates of 2.465% on boundaries
+and 10.662% in small regions for AnyUp and JAFAR,
+versus 0.007450% and 0.329135% for bounded affine
+reconstruction.
+Two limitations remain.
+Outputs are confined to the
+affine span of the source features, so directions outside that
+span remain unreachable. Global attention costs scale with
+the product of source and output token counts [11], and Hy-
+brid Supervision requires additional encoder passes during
+training.
+6. Conclusion
+We presented AffineUp,
+which combines Hybrid Su-
+pervision with bounded affine feature reconstruction.
+Complementary frozen-encoder features provide dense su-
+pervision, while signed aggregation expands reconstruction
+beyond the source-token convex hull. Experiments show
+gains across dense prediction tasks, feature encoders, and
+output resolutions.
+Acknowledgments
+This work was supported by the project “Research on Multi-
+modal Semantic Alignment Mechanism under Visual Mani-
+fold Structural Fidelity Constraints” (Grant No. 62676114).
+References
+[1] Shir Amir, Yossi Gandelsman, Shai Bagon, and Tali Dekel.
+Deep ViT features as dense visual descriptors. arXiv preprint
+arXiv:2112.05814, 2021.
+[2] Mahmoud Assran, Quentin Duval, Ishan Misra, Piotr Bo-
+janowski, Pascal Vincent, Michael Rabbat, Yann LeCun, and
+Nicolas Ballas. Self-supervised learning from images with
+a joint-embedding predictive architecture. In CVPR, pages
+15619–15629, 2023.
+[3] Jimmy Lei Ba, Jamie Ryan Kiros, and Geoffrey E. Hin-
+ton. Layer normalization. arXiv preprint arXiv:1607.06450,
+2016.
+[4] Mohamed El Banani, Amit Raj, Kevis-Kokitsi Maninis, Ab-
+hishek Kar, Yuanzhen Li, Michael Rubinstein, Deqing Sun,
+Leonidas Guibas, Justin Johnson, and Varun Jampani. Prob-
+ing the 3D Awareness of Visual Foundation Models.
+In
+CVPR, pages 21795–21806, 2024.
+[5] Stephen Boyd and Lieven Vandenberghe. Convex Optimiza-
+tion. Cambridge University Press, 2004.
+[6] Holger Caesar, Jasper Uijlings, and Vittorio Ferrari. COCO-
+Stuff: Thing and Stuff Classes in Context. In CVPR, 2018.
+[7] Mathilde Caron, Hugo Touvron, Ishan Misra, Hervé Jégou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing Properties in Self-Supervised Vision Transformers. In
+ICCV, 2021.
+[8] Loïck Chambon, Paul Couairon, Éloi Zablocki, Alexandre
+Boulch, Nicolas Thome, and Matthieu Cord.
+NAF: Zero-
+shot feature upsampling via neighborhood attention filtering.
+In CVPR, 2026.
+[9] Xinlei Chen and Kaiming He. Exploring simple siamese rep-
+resentation learning. In CVPR, pages 15750–15758, 2021.
+[10] Paul Couairon, Loïck Chambon, Louis Serrano, Jean-
+Emmanuel Haugeard, Matthieu Cord, and Nicolas Thome.
+JAFAR: Jack up any feature at any resolution. In NeurIPS,
+2025.
+[11] Tri Dao, Daniel Y. Fu, Stefano Ermon, Atri Rudra, and
+Christopher Ré. FlashAttention: Fast and memory-efficient
+exact attention with IO-awareness. In NeurIPS, 2022.
+[12] Yuchuan Ding, Linfei Li, Lin Zhang, and Ying Shen. Ray-
+sUp: Ultra-light universal feature upsampling via geometry-
+aware ray representation. In ECCV, 2026.
+[13] Ronan Docherty,
+Antonis Vamvakeros,
+and Samuel J.
+Cooper.
+Upsampling DINOv2 features for unsupervised
+vision tasks and weakly supervised materials segmentation.
+arXiv:2410.19836, 2024.
+[14] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An Image is
+Worth 16x16 Words: Transformers for Image Recognition at
+Scale. In ICLR, 2021.
+[15] Johan Edstedt, Qiyu Sun, Georg Bökman, Mårten Waden-
+bäck, and Michael Felsberg. RoMa: Robust dense feature
+matching. In CVPR, pages 19790–19800, 2024.
+[16] Mark Everingham,
+Luc Van Gool,
+Christopher K. I.
+Williams, John Winn, and Andrew Zisserman. The PASCAL
+Visual Object Classes (VOC) Challenge. International Jour-
+nal of Computer Vision, 2010.
+[17] Stephanie Fu, Mark Hamilton, Laura Brandt, Axel Feld-
+mann, Zhoutong Zhang, and William T. Freeman. FeatUp:
+A model-agnostic framework for features at any resolution.
+In ICLR, 2024.
+[18] Jean-Bastien Grill, Florian Strub, Florent Altché, Corentin
+Tallec, Pierre H. Richemond, Elena Buchatskaya, Carl Do-
+ersch, Bernardo Avila Pires, Zhaohan Daniel Guo, Moham-
+mad Gheshlaghi Azar, Bilal Piot, Koray Kavukcuoglu, Rémi
+Munos, and Michal Valko. Bootstrap your own latent: A new
+approach to self-supervised learning. In NeurIPS, 2020.
+[19] Mark Hamilton, Zhoutong Zhang, Bharath Hariharan, Noah
+Snavely, and William T. Freeman. Unsupervised semantic
+segmentation by distilling feature correspondences. In ICLR,
+2022.
+[20] Kaiming He et al. Masked autoencoders are scalable vision
+learners. In CVPR, 2022.
+[21] Haiwen Huang, Anpei Chen, Volodymyr Havrylov, Andreas
+Geiger, and Dan Zhang.
+LoftUp: Learning a coordinate-
+based feature upsampler for vision foundation models. In
+ICCV, 2025.
+[22] Alexander
+Kirillov
+et
+al.
+Segment
+anything.
+arXiv:2304.02643, 2023.
+[23] Johannes Kopf, Michael F. Cohen, Dani Lischinski, and Matt
+Uyttendaele. Joint Bilateral Upsampling. ACM Transactions
+on Graphics, 26(3), 2007.
+9
+
+
+[24] Samuli Laine and Timo Aila. Temporal ensembling for semi-
+supervised learning. In ICLR, 2017.
+[25] Boyi Li, Kilian Q. Weinberger, Serge Belongie, Vladlen
+Koltun, and René Ranftl. Language-driven semantic segmen-
+tation. In ICLR, 2022.
+[26] Wentong Li, Zhiyuan Qi, Zichen Zhao, Kai Zhang, and Lei
+Zhang. Weighted reverse convolution for feature upsampling.
+arXiv:2605.17472, 2026.
+[27] Xinjie Li and Huijuan Xu. MEID: Mixture-of-Experts with
+Internal Distillation for Long-Tailed Video Recognition. In
+AAAI, pages 1451–1459, 2023.
+[28] Ilya Loshchilov and Frank Hutter. Decoupled Weight Decay
+Regularization. In ICLR, 2019.
+[29] Hao Lu, Wenze Liu, Hongtao Fu, and Zhiguo Cao. FADE:
+Fusing the assets of decoder and encoder for task-agnostic
+upsampling. In ECCV, pages 231–247, 2022.
+[30] Hao Lu, Wenze Liu, Zixuan Ye, Hongtao Fu, Yuliang Liu,
+and Zhiguo Cao. SAPA: Similarity-aware point affiliation
+for feature upsampling. In NeurIPS, 2022.
+[31] Timo Lüddecke and Alexander Ecker. Image segmentation
+using text and image prompts. In CVPR, pages 7086–7096,
+2022.
+[32] Yiming Ma, Hongkun Yang, Lionel Z. Wang, Bin Chen,
+Weizhi Xian, and Jianzhi Teng. DeAR: Fine-Grained VLM
+Adaptation by Decomposing Attention Head Roles. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 31514–31523, 2026.
+[33] Juhong Min, Jongmin Lee, Jean Ponce, and Minsu Cho.
+SPair-71k: A Large-scale Benchmark for Semantic Corre-
+spondence. arXiv preprint arXiv:1908.10543, 2019.
+[34] Maxime Oquab et al. DINOv2: Learning robust visual fea-
+tures without supervision. arXiv preprint arXiv:2304.07193,
+2023.
+[35] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever.
+Learning transferable visual
+models from natural language supervision. In ICML, 2021.
+[36] René Ranftl, Alexey Bochkovskiy, and Vladlen Koltun. Vi-
+sion Transformers for Dense Prediction.
+In ICCV, pages
+12179–12188, 2021.
+[37] Mike Ranzinger, Greg Heinrich, Pavlo Molchanov, Bryan
+Catanzaro, and Andrew Tao. FeatSharp: Your vision model
+features, sharper. In ICML, 2025.
+[38] Yongming Rao, Wenliang Zhao, Guangyi Chen, Yansong
+Tang, Zheng Zhu, Guan Huang, Jie Zhou, and Jiwen
+Lu. DenseCLIP: Language-Guided Dense Prediction with
+Context-Aware Prompting. In CVPR, pages 18082–18091,
+2022.
+[39] Olga Russakovsky, Jia Deng, Hao Su, Jonathan Krause, San-
+jeev Satheesh, Sean Ma, Zhiheng Huang, Andrej Karpathy,
+Aditya Khosla, Michael Bernstein, Alexander C. Berg, and
+Li Fei-Fei. ImageNet Large Scale Visual Recognition Chal-
+lenge. International Journal of Computer Vision, 115:211–
+252, 2015.
+[40] Andrew M. Saxe, James L. McClelland, and Surya Ganguli.
+Exact solutions to the nonlinear dynamics of learning in deep
+linear neural networks. In ICLR, 2014.
+[41] Minseok Seo, Mark Hamilton, and Changick Kim. Upsam-
+ple anything: A simple and hard to beat baseline for feature
+upsampling. arXiv preprint arXiv:2511.16301, 2025.
+[42] Baifeng Shi, Ziyang Wu, Maolin Mao, Xin Wang, and Trevor
+Darrell. When do we not need larger vision models?
+In
+ECCV, 2024.
+[43] Nathan Silberman, Derek Hoiem, Pushmeet Kohli, and Rob
+Fergus. Indoor Segmentation and Support Inference from
+RGBD Images. In ECCV, 2012.
+[44] Oriane Siméoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seung Eun Yi, Michaël Ramamonjisoa,
+Francisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan
+Wang, Timothée Darcet, Théo Moutakanni, Leonel Sentana,
+Claire Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt,
+Camille Couprie, Julien Mairal, Hervé Jégou, Patrick La-
+batut, and Piotr Bojanowski. DINOv3. Transactions on Ma-
+chine Learning Research, 2026.
+[45] Saksham Suri, Matthew Walmer, Kamal Gupta, and Abhinav
+Shrivastava. LiFT: A surprisingly simple lightweight feature
+transform for dense ViT descriptors. In ECCV, 2024.
+[46] Luming Tang, Menglin Jia, Qianqian Wang, Cheng Perng
+Phoo, and Bharath Hariharan.
+Emergent correspondence
+from image diffusion. In NeurIPS, 2023.
+[47] Hugo Touvron, Matthieu Cord, Matthijs Douze, Francisco
+Massa, Alexandre Sablayrolles, and Herve Jegou. Training
+data-efficient image transformers and distillation through at-
+tention. In ICML, 2021.
+[48] Michael Tschannen et al.
+SigLIP 2: Multilingual vision-
+language encoders with improved semantic understand-
+ing, localization, and dense features.
+arXiv preprint
+arXiv:2502.14786, 2025.
+[49] Cheng-Hao Tu, Zheda Mai, and Wei-Lun Chao.
+Visual
+Query Tuning: Towards Effective Usage of Intermediate
+Representations for Parameter and Memory Efficient Trans-
+fer Learning. In CVPR, 2023.
+[50] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+reit, Llion Jones, Aidan N. Gomez, Lukasz Kaiser, and Illia
+Polosukhin. Attention Is All You Need. In NeurIPS, 2017.
+[51] Krispin Wandel, Jingchuan Wang, and Hesheng Wang. ViT-
+Up: Faithful Feature Upsampling for Vision Transformers.
+arXiv preprint arXiv:2606.14024, 2026.
+[52] Jiaqi Wang, Kai Chen, Rui Xu, Ziwei Liu, Chen Change Loy,
+and Dahua Lin. CARAFE: Content-aware reassembly of fea-
+tures. In ICCV, pages 3007–3016, 2019.
+[53] Lixu Wang, Bingqi Shang, Yi Li, Payal Mohapatra, Wei
+Dong, Xiao Wang, and Qi Zhu.
+Split adaptation for pre-
+trained vision transformers. In 2025 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+20092–20102. IEEE, 2025.
+[54] Thomas Wimmer, Prune Truong, Marie-Julie Rakotosaona,
+Michael Oechsle, Federico Tombari, Bernt Schiele, and
+Jan Eric Lenssen. AnyUp: Universal feature upsampling. In
+ICLR, 2026.
+[55] Jiawei Yang, Katie Z. Luo, Jiefeng Li, Congyue Deng,
+Leonidas Guibas, Dilip Krishnan, Kilian Q. Weinberger,
+Yonglong Tian, and Yue Wang. Denoising vision transform-
+ers. In ECCV, 2024.
+10
+
+
+[56] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth Anything: Unleashing
+the power of large-scale unlabeled data. In CVPR, 2024.
+[57] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth Any-
+thing V2. In NeurIPS, 2024.
+[58] Tianzhu Ye, Li Dong, Yuqing Xia, Yutao Sun, Yi Zhu, Gao
+Huang, and Furu Wei. Differential Transformer. In ICLR,
+2025.
+[59] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and Lu-
+cas Beyer. Sigmoid loss for language image pre-training. In
+ICCV, pages 11975–11986, 2023.
+[60] Junyi Zhang, Charles Herrmann, Junhwa Hur, Luisa Pola-
+nia Cabrera, Varun Jampani, Deqing Sun, and Ming-Hsuan
+Yang. A Tale of Two Features: Stable Diffusion Comple-
+ments DINO for Zero-Shot Semantic Correspondence. In
+NeurIPS, 2023.
+[61] Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela
+Barriuso, and Antonio Torralba.
+Scene Parsing through
+ADE20K Dataset. In CVPR, 2017.
+[62] Chong Zhou, Chen Change Loy, and Bo Dai. Extract free
+dense labels from CLIP. In ECCV, 2022.
+[63] Jinghao Zhou, Chen Wei, Huiyu Wang, Wei Shen, Cihang
+Xie, Alan Yuille, and Tao Kong. iBOT: Image BERT pre-
+training with online tokenizer. In ICLR, 2022.
+11
+
+
+Appendix
+A. Evidence for the Two Limitations
+A.1. Crop-Dependent Training Supervision
+We test whether identical image patches receive consistent
+target features when encoded within different local crop
+windows. Our diagnostic evaluates 50 ADE20K validation
+images with 16 aligned patch queries per image. After re-
+sizing the shorter side to 448 pixels and taking a central
+448×448 view, we extract two overlapping 224×224 crops
+with top-left coordinates (56, 56) and (154, 154). Because
+their 98-pixel offset is an exact multiple of the 14-pixel
+patch stride, paired queries cover the exact same underly-
+ing image pixels while differing only in surrounding crop
+context and relative positional coordinates.
+Each crop is encoded independently with a frozen
+DINOv2-S/14
+backbone
+to
+obtain
+normalized
+384-
+dimensional patch features.
+Let tA and tB denote the
+resulting target features at the same physical image loca-
+tion, and let f be any shared prediction that does not depend
+on the crop identity. Under channel-averaged mean squared
+error (MSE), the paired reconstruction loss decomposes as:
+E(f) = 1
+2
+
+MSE(f, tA) + MSE(f, tB)
+
+= 1
+4 MSE(tA, tB)
+|
+{z
+}
+V
++ MSE
+ f, tA+tB
+2
+
+.
+(A1)
+Here V forms an exact irreducible lower bound for any
+single-valued prediction f. To compare V against actual
+model predictions, we evaluate AnyUp on the full 224×224
+image (16 × 16 coarse tokens upsampled to a 32 × 32 grid)
+and sample its predictions at the aligned query locations to
+compute the empirical paired error E.
+Quantity
+Mean
+Repeated-view MSE
+0.0000
+Cross-crop MSE D
+2.1219
+Shared-output lower bound V
+0.5305
+AnyUp paired MSE E
+2.7458
+Floor / paired error ρ (%)
+19.32
+Table A1. Crop-dependent references at identical image loca-
+tions. Results use 50 images and 800 paired queries. ρ is the ratio
+of mean V to mean E.
+As shown in Table A1, although repeated forward passes
+on the same view yield zero discrepancy and the overlap-
+ping patches share identical pixel content prior to positional
+encoding, encoding them within different crops produces a
+large cross-crop MSE (D = 2.1219). Consequently, the
+shift in context and relative position induces an irreducible
+error floor V
+= 0.5305, which accounts for 19.32% of
+AnyUp’s total paired error E.
+A.2. Reconstruction Reachability
+We evaluate the same 128 ADE20K validation images for
+all methods, using frozen DINOv2-S/14 features and the
+official ADE150 linear readout [34].
+Each image is re-
+sized along its shorter side and center-cropped to 448×448.
+All diagnostics allow access to all 1,024 source tokens,
+with infeasibility established by linear-programming certifi-
+cates [5].
+Let Um,i be the set of method m’s erroneous pixels in
+image i for which no admissible source-token combination
+yields the correct class. For a family of pixel sets G = (Gi)i
+shared by all methods, we report
+Rm(G) = 100
+P
+i |Um,i ∩Gi|
+P
+i |Gi|
+.
+(A2)
+AnyUp and JAFAR use nonnegative, unit-sum coeffi-
+cients [10, 54]. AffineUp uses unit-sum coefficients with
+negative mass bounded by the checkpoint’s gate g ≈0.5.
+FeatUp-JBU [17] retains its frozen final channel transforma-
+tion and observed effective gain and negative-mass budgets,
+relaxed to groupwise bounds. Its rates are certified lower
+bounds; the 140 numerically unresolved pixels lie outside
+both the boundary and small-region masks.
+Unreachable errors (% of region pixels) ↓
+Method
+All valid
+Boundary
+Small region
+Shared pixels
+23,792,956
+2,281,845
+59,550
+AnyUp
+1.077823
+2.465110
+10.661629
+JAFAR
+1.077823
+2.465110
+10.661629
+FeatUp-JBU
+≥0.413996 ≥0.950547
+≥5.554996
+AffineUp
+0.000824
+0.007450
+0.329135
+Table A2. Globally unreachable errors with shared denomi-
+nators. Each column uses the same valid-pixel mask for every
+method on 128 ADE20K images. Reconstruction constraints are
+described above; FeatUp-JBU rates are certified lower bounds.
+12
+
+
+We pool pixel counts across images. The three masks cover all valid pixels, a boundary band, and small regions. Boundaries
+are formed by marking both sides of horizontal and vertical transitions between valid labels, dilating with a 5 × 5 neighbor-
+hood, and intersecting with the valid-pixel mask. Small regions are four-connected same-label components with at most 196
+pixels. Unlabeled pixels are excluded. Boundary and small-region masks can overlap.
+AnyUp and JAFAR share identical convex-unreachable sets (Table A2). Their small-region rate is 9.89 times the full-image
+rate. Bounded affine reconstruction reduces the small-region count from 6,349 to 196 (96.91%) and the boundary count from
+56,250 to 170. Figure A2 maps these spatial patterns, including the single small component containing all 196 remaining
+affine-unreachable pixels.
+B. Training Supervision: Full Results
+Supervision
+Segmentation
+Depth Normals
+Correspondence
+Overall
+mIoU ↑Bnd. ↓Small ↓RMSE ↓
+Mean ↓PCK .10 ↑
+.05 ↑.01 ↑TRER ↑
+Bilinear
+44.02
+50.15
+81.73
+0.56054
+24.223
+54.46 38.40
+5.09
+0.000
+Local crops† (AnyUp, WRC, RaysUp)
+41.17
+47.15
+73.72
+0.68035
+25.099
+49.15 36.50
+7.00
+-6.416
+Cross-scale† (LiFT, JAFAR, NAF)
+43.91
+46.53
+75.81
+0.58293
+23.832
+54.98 41.12
+7.75
+1.292
+Mask refinement†‡ (LoftUp)
+45.59
+46.19
+81.86
+0.57575
+25.372
+33.80 19.91
+2.20
+-7.521
+Shift fusion† (HR-Dv2)
+43.73
+50.65
+79.03
+0.58167
+24.681
+54.15 37.42
+4.29
+-1.524
+Hybrid Supervision (ours)
+45.38
+46.20
+76.93
+0.55489
+23.138
+56.94 42.84
+8.21
+4.049
+Table A3. Comparison of training supervision across dense vision tasks. All supervision features are aligned to a 64×64 grid. ADE20K
+uses full images resized to 448 × 448, with features bilinearly resized to this resolution before the frozen readout. NYUv2 readouts are
+trained separately for each supervision construction. TRER uses the Bilinear baseline in this table. Linked papers identify representative
+uses of each mechanism; † denotes controlled adaptations, with RaysUp referring to its crop variant and LoftUp to stage 1. ‡ indicates
+pretrained SAM mask priors. Segmentation and PCK values are percentages, depth RMSE is in metres, and normal error is in degrees.
+Bold and underline indicate the best and second-best values, with ties sharing the same rank.
+Supervision
+Weights
+Segmentation
+Depth Normals
+Correspondence
+Overall
+(αn, αq, αs, αc) mIoU ↑Bnd. ↓Small ↓RMSE ↓
+Mean ↓PCK .10 ↑
+.05 ↑.01 ↑TRER ↑
+Native only
+(1, 0, 0, 0)
+44.02
+50.15
+81.73
+0.56054
+24.223
+54.46 38.40
+5.09
+0.000
+Query only
+(0, 1, 0, 0)
+44.28
+49.45
+76.68
+0.58103
+24.481
+55.41 39.67
+5.74
+-0.108
+Cross-scale only
+(0, 0, 1, 0)
+43.91
+46.53
+75.81
+0.58293
+23.832
+54.98 41.12
+7.75
+1.292
+Native + scale
+( 1
+2 , 0, 1
+2 , 0)
+45.09
+47.42
+78.91
+0.55532
+23.536
+55.65 41.00
+7.20
+2.596
+Query + scale
+(0, 1
+2 , 1
+2 , 0)
+45.25
+47.19
+76.21
+0.56678
+23.717
+56.08 41.61
+7.39
+2.414
+Uniform Native + Query + Scale
+( 1
+3 , 1
+3 , 1
+3 , 0)
+45.36
+47.69
+78.24
+0.55761
+23.666
+56.16 41.31
+7.08
+2.550
+Native + query + scale
+( 1
+4 , 1
+4 , 1
+2 , 0)
+45.31
+47.14
+77.64
+0.55922
+23.568
+56.00 41.58
+7.48
+2.766
+Native + Query + Scale + Crop
+( 1
+5 , 1
+5 , 2
+5 , 1
+5 )
+45.65
+46.46
+76.90
+0.55213
+23.209
+57.21 42.80
+7.99
+4.122
+Uniform four-source fusion
+( 1
+4 , 1
+4 , 1
+4 , 1
+4 )
+45.72
+46.69
+77.20
+0.55160
+23.225
+57.28 42.84
+7.86
+4.078
+Query + Scale + Crop
+(0, 1
+4 , 1
+2 , 1
+4 )
+45.49
+46.09
+75.49
+0.56052
+23.227
+57.00 42.93
+8.24
+3.912
+Native + Query + Crop
+( 1
+3 , 1
+3 , 0, 1
+3 )
+45.45
+47.31
+77.67
+0.55784
+23.426
+56.66 42.11
+7.33
+3.142
+Hybrid: Native + Scale + Crop
+( 1
+4 , 0, 1
+2 , 1
+4 )
+45.38
+46.20
+76.93
+0.55489
+23.138
+56.94 42.84
+8.21
+4.049
+Table A4. Components and fusion weights of training supervision. Weights follow Native, Query, Cross-scale, and Crop order. All
+eight task metrics and TRER use the same definitions, units, and full-benchmark evaluation as Table A3. Bold and underline mark the best
+and second-best displayed values per metric, respectively; ties share the same rank.
+C. Implementation Details
+Training images and features. We train on the 1,281,167
+ImageNet training images [39] without using their class la-
+bels. We resize each image’s shorter side to 448 pixels and
+take a central 448×448 crop. RGB values are scaled to [0, 1]
+and normalized with ImageNet mean (0.485, 0.456, 0.406)
+and standard deviation (0.229, 0.224, 0.225). The frozen
+DINOv2-S/14 encoder supplies 384-dimensional patch fea-
+tures after its final layer normalization. For the student in-
+put, we downsample the guidance image I to a 224 × 224
+view IL using antialiased bilinear interpolation and extract
+a 16 × 16 feature map P. The student receives this map
+and the 448-pixel RGB guide, and predicts 64×64 features.
+Hybrid Supervision is constructed from the same 448-pixel
+view using the procedure in Appendix D.
+13
+
+
+Additional Qualitative Results
+Figure A1. Full comparison of training supervision. Two scenes compare the six supervision constructions. The row below each full
+view shows the boxed regions at approximately 3× magnification.
+Upsampler. We retain AnyUp’s RGB-guided query and
+key encoders [54]. Cross-attention uses 128-dimensional
+queries and keys split into four heads. Both query branches
+attend to every source token. We average attention weights
+across heads before multiplying by the original source val-
+ues. The second branch adds a bias-free 128 × 128 ma-
+trix, initialized orthogonally, and one scalar gate parameter
+initialized to zero. Hence, g = 0.5σ(0) = 0.25 at initial-
+ization. These additions contain 16,385 parameters. The
+output keeps the input feature dimension because the value
+vectors are used directly. Query chunks of 1,024 positions
+reduce memory use while retaining all source keys for each
+query.
+With N source tokens and M = HoutWout output loca-
+tions, the head-averaged matrices A± ∈RM×N multiply
+P ∈RN×C, the flattened source map P with rows p⊤
+j :
+F ± = reshape(A±P),
+f ±
+i =
+X
+j
+a±
+ijpj,
+(A3)
+The reshape operation restores the Hout × Wout × C grid.
+The second query projection is applied before head splitting,
+and both branches share the feature encoders, keys, and val-
+ues.
+Feature loss. The feature and training losses are defined
+in Equations 7 and 8. Here, sg stops gradients. The sec-
+ond term preserves the coarse input features. The last term
+encourages the same output under appearance changes to
+the RGB guide [54]. We use AnyUp’s strength-1 appear-
+ance transform [54]: color changes, grayscale, blur, JPEG
+compression, contrast and sharpness changes, and noise.
+These transforms preserve spatial alignment and use the
+same coarse features P.
+Optimization. All upsampler parameters are trained; the
+vision encoder and reference construction are frozen. We
+train for a total of 100,000 AdamW [28] updates with batch
+size four, matching the training budget of AnyUp [54]. The
+learning rate is 2 × 10−4, with (β1, β2) = (0.9, 0.999),
+weight decay 10−5, and ϵ = 10−8. We accumulate gra-
+dients over microbatches of two and use activation check-
+pointing.
+Student forward passes use BF16; the feature
+losses and final affine combination use FP32.
+Inference. The student takes RGB guidance, coarse fea-
+tures, and the requested output grid; reference generation
+is confined to training. The same weights support different
+feature dimensions and grid sizes. Table 5 measures a single
+FP32 student call on an RTX A6000.
+14
+
+
+0
+4
+8
+12
+AnyUp
+JAFAR
+FeatUp-JBU
+AffineUp
+1.078
+1.078
+≥0.414
+0.000824
+All valid pixels
+0
+4
+8
+12
+2.465
+2.465
+≥0.951
+0.007450
+Boundary pixels
+0
+4
+8
+12
+10.662
+10.662
+≥5.555
+0.329135
+Small-region pixels
+Unreachable errors / region pixels (%)
+Image 00000672
+RGB
+26.390%
+AnyUp / JAFAR
+≥25.648%
+FeatUp-JBU
+0.100%
+AffineUp
+Image 00001943
+2.753%
+≥0.630%
+0.000%
+Image 00001728
+14.928%
+≥3.187%
+0.000%
+Unreachable error
+Small-region outline (RGB)
+Figure A2. Spatial distribution of globally unreachable errors. Top: regional rates from Table A2, with identical denominators across
+methods. Bottom: red marks certified unreachable errors; cyan outlines small regions in the RGB views. AnyUp and JAFAR share the
+same masks. From top to bottom, the examples have the largest convex-unreachable pixel counts over the full image, small regions, and
+boundaries, respectively. Labels below the method views use each image’s full valid-pixel count as the shared denominator. Insets show
+the same 70 × 70 crop containing the remaining affine-unreachable component. FeatUp-JBU rates are lower bounds. These maps depict
+reconstruction reachability, not learned error correction.
+Efficiency measurement. We measure one upsampler call,
+excluding the encoder, readout, multi-view inference, and
+task-specific postprocessing. Latency is the median CUDA-
+event time across five measurement rounds. Peak allocated
+GPU memory is reported in decimal GB and includes the
+model, inputs, and output. FLOPs count two operations per
+MAC and include attention, resizing, and normalization. At
+112 × 112, NAF pads its attention tensors to 126 × 126 and
+crops the output while retaining dilation 14; these adapta-
+tion costs are included. The measured AffineUp implemen-
+tation uses cached projections, combined signed attention,
+and preallocated output buffers with query chunks of 4096.
+15
+
+
+Downstream Task Comparisons
+RGB
+Ground truth
+AnyUp
+NAF
+AffineUp
+Figure A3. Semantic segmentation on ADE20K. Selected validation examples compare AnyUp, NAF, and AffineUp with a shared frozen
+readout. Colors denote semantic classes and black indicates ignored pixels.
+Full task-pipeline costs additionally depend on feature ex-
+traction, multi-view inference, and postprocessing.
+D. Construction of Supervision References
+Shared coordinates.
+Each construction starts from the
+same 448×448 RGB view and returns a 64×64×384 map.
+We use frozen DINOv2-S/14 in evaluation mode and re-
+tain its final normalized patch tokens. Feature resizing uses
+bilinear interpolation with align_corners=False, ex-
+cept where specified below.
+Native and cross-scale features.
+Native features come
+from one 448-pixel encoder pass, followed by 32 →64
+feature interpolation. Cross-scale features come from bilin-
+early enlarging the RGB image to 896×896 before normal-
+ization and encoding. This produces a 64 × 64 patch grid
+directly. These two paths use the same encoder weights at
+different image sampling scales.
+Let Norm denote input normalization, Ep the frozen en-
+coder’s final-layer-normalized patch features excluding the
+CLS token, and B bilinear resizing. The native and cross-
+scale references are
+Fnative = B32→64
+ Ep(Norm(I))
+
+.
+(A4)
+Fscale = Ep
+ Norm(B448→896(I))
+
+.
+(A5)
+Native interpolation adds no encoder observations; cross-
+scale encoding recomputes contextual interactions on the
+denser token grid.
+Local crops.
+We split the 448 × 448 image into
+four
+non-overlapping
+224 × 224
+quadrants
+and
+re-
+size each to 448 × 448 with bilinear interpolation
+(align_corners=False, antialias=False). The
+frozen encoder produces a 32 × 32 feature map for each
+crop. We stitch these maps at their original image loca-
+tions to form a 64 × 64 reference, without feature interpola-
+tion. Patch centers are spaced seven pixels apart in original-
+image coordinates, matching cross-scale encoding. Each
+crop is encoded with its own context and positional embed-
+dings.
+For NYUv2, each supervision construction has its own
+depth and normal readouts, trained and evaluated on fea-
+tures from that construction with the same capacity and
+16
+
+
+RGB
+Ground truth
+AnyUp
+NAF
+AffineUp
+Figure A4. Monocular depth estimation on NYUv2. Selected test examples use a shared frozen depth readout. All ground-truth and
+predicted depth maps use the same color scale, spanning 0–6 m. Black denotes pixels with invalid ground-truth depth.
+training budget. The readouts are biased 1 × 1 linear layers
+mapping 384 channels to log depth or a three-component
+unit normal. We select the learning rate from {10−4, 3 ×
+10−4, 10−3} on an 81-image subset of the training split, fit-
+ting on the other 714 images. Final heads are trained on
+all 795 training images for 50 epochs with batch size 4 and
+AdamW. We evaluate the final-epoch heads on all 654 test
+images and average results over three seeds.
+Mask refinement. Following the mask-based construction
+of LoftUp [21], we first resize native features to 448 × 448
+using bicubic interpolation.
+SAM ViT-H [22] generates
+class-agnostic masks from the same RGB view. Its auto-
+matic mask generator uses 32 points per side, predicted-IoU
+threshold 0.88, stability threshold 0.95, and no additional
+crop layers. For each mask pixel set M, we compute the
+current mean µM = |M|−1 P
+j∈M fj and update its fea-
+tures as
+fi ←0.2fi + 0.8µM,
+i ∈M.
+(A6)
+Masks are applied in the generator’s returned order, so over-
+lapping regions receive successive updates. Pixels outside
+all masks keep their interpolated features. We then resize
+the result to 64 × 64.
+Shift fusion. Following the aligned-view principle of HR-
+Dv2 [13], we use the original view and eight directions at
+each of two offsets, one and two pixels, giving 17 views.
+Shifts are circular image translations. Each view is encoded
+independently; its feature map is expanded to 448 × 448
+with nearest-neighbor sampling and shifted back by the op-
+posite offset. We average the aligned maps equally and re-
+size to 64 × 64.
+Optional read-only dense-query reference. We evaluate
+this construction as an additional fusion component in Ta-
+ble A4. Visual Query Tuning [49] learns queries that sum-
+marize frozen intermediate ViT features; ViT-Up [51] uses
+patch-initialized coordinate queries in a trainable hierarchi-
+cal decoder. Here, both query initialization and feature ex-
+traction use the frozen encoder. A standard full-image en-
+coder pass caches the keys and values at all 12 transformer
+layers, including the CLS token. We place 4,096 query cen-
+ters on the 64 × 64 grid, at coordinates (i + 1
+2)448/64,
+i = 0, . . . , 63, along each axis.
+Around each center, a
+14 × 14 RGB window is sampled with bilinear interpola-
+tion and reflection padding. The frozen patch embedding
+maps each window to a 384-dimensional query. We add the
+native positional embeddings interpolated to the query grid.
+17
+
+
+RGB
+Ground truth
+AnyUp
+NAF
+AffineUp
+Figure A5. Surface normal estimation on NYUv2. Selected test examples use the same frozen normal readout. RGB encodes the x, y,
+and z components of the unit normals. Black marks pixels outside the common validity mask.
+At each layer, queries use the frozen query projection to
+attend to that layer’s cached keys and values. The attention
+output projection, residual paths, layer scales, and MLP are
+the encoder’s original frozen operations. Queries do not add
+keys or values to the cache. Final layer normalization gives
+the dense reference. All queries therefore read the same full-
+image context while their initial windows provide spatial
+detail.
+Hybrid target. For aligned source maps indexed by K =
+{n, q, s, c}, candidate mixtures take the form
+Sα(I) =
+X
+k∈K
+αkFk(I),
+X
+k∈K
+αk = 1,
+αk ≥0,
+k ∈K,
+(A7)
+where n, q, s, and c denote native-grid, dense-query, cross-
+scale, and local-crop features. Weights are shared across
+images. The fixed quadrants make the crop reference de-
+terministic for a given input image.
+The selected three-
+source Hybrid sets α = ( 1
+4, 0, 1
+2, 1
+4), omitting dense-query
+features. The crop map is formed by stitching the four en-
+coded quadrants described above. Fusion directly averages
+the final-layer-normalized features, without additional nor-
+malization, norm matching, or a learned fusion network.
+Fusion comparisons. We construct an independent multi-
+task development set by randomly sampling from the train-
+ing splits of ADE20K, NYUv2, and SPair-71k. It contains
+200 ADE20K images, 81 NYUv2 images, and 648 SPair-
+71k pairs, with 36 pairs per category. We compare candidate
+fusion weights on this set using TRER and its eight compo-
+nent metrics. NYUv2 readouts used for development are
+fitted on the remaining 714 training images for 50 epochs
+with batch size 4 and three seeds; learning rates are selected
+on the 81-image development subset. The selected weights
+for Native, Scale, and Crop are ( 1
+4, 1
+2, 1
+4) and are fixed be-
+fore final benchmark evaluation. For that evaluation, the
+final NYUv2 heads are trained on all 795 training images.
+Table A4 reports full-benchmark results for the fixed mix-
+ture, component ablations, and alternative weights.
+E. TRER Calculation
+Converting scores to errors.
+TRER measures relative
+progress from a fixed bilinear baseline.
+For endpoint k
+with percentage mIoU or PCK score sk, we use the error
+ek = 100 −sk. For boundary error, small-region error,
+18
+
+
+Source
+Target GT
+AnyUp
+NAF
+AffineUp
+Aeroplane
+Bicycle
+Cat
+Figure A6. Semantic correspondence on SPair-71k. Each row shows a source image, annotated target keypoints, and predictions from
+AnyUp, NAF, and AffineUp on full images. Matching colors identify corresponding keypoints across columns.
+depth RMSE, and normal angular error, we use the reported
+error directly. Its relative error reduction against baseline
+error ebase
+k
+is
+rk = 100
+
+1 −
+ek
+ebase
+k
+
+.
+(A8)
+Thus, rk = 10 means a 10% reduction in error from the
+baseline. For example, increasing mIoU from 40 to 46 re-
+duces the gap from 60 to 54 and gives rk = 10. Reducing
+depth RMSE from 0.50 to 0.45 gives the same relative re-
+duction.
+Equal task weights. We average endpoints within each
+task, then average the four task scores:
+Rseg = (rmIoU + rBnd + rSmall)/3,
+Rdepth = rRMSE,
+Rnormal = rMean,
+Rcorr = (rPCK.10 + rPCK.05 + rPCK.01)/3,
+TRER = (Rseg + Rdepth + Rnormal + Rcorr)/4.
+(A9)
+Each task contributes one quarter of the total score. Each
+segmentation or correspondence endpoint therefore has
+weight 1/12, while depth and normals each have weight
+1/4. The baseline scores zero; positive values indicate av-
+erage relative error reduction. Scores are not clipped, so
+increased error contributes a negative term.
+Endpoint aggregation. We compute dataset-level metrics
+before forming error ratios. For the main frozen-readout
+benchmark and the supervision comparisons, ADE20K
+mIoU is computed over 150 semantic classes from the accu-
+mulated confusion matrix on all 2,000 validation images, ex-
+cluding unlabeled pixels. Boundary and small-region errors
+are the fractions of incorrectly classified valid pixels in their
+respective masks. The boundary mask expands adjacent-
+label transitions with a 5 × 5 neighborhood; small regions
+are four-connected same-class components of at most 196
+pixels on the 448-pixel evaluation grid. Depth and normals
+are evaluated on all 654 NYUv2 test images, with depth
+restricted to (0, 10] m.
+The main frozen-readout bench-
+mark uses heads pretrained on native features [54].
+For
+supervision-reference comparisons, we train depth and nor-
+mal heads on each reference using the same training proto-
+col and average results over three seeds. For surface nor-
+mals in the frozen-readout benchmark, we evaluate three
+frozen linear readouts pretrained on native DINOv2 fea-
+tures; all upsamplers share the same readouts, central crop,
+and valid-depth mask, averaging per-pixel angular errors
+within each image and across images and seeds. Correspon-
+dence uses all 12,234 SPair-71k test pairs. We resize full
+images to 448 × 448, bilinearly sample source features at
+annotated keypoints, and retrieve cosine nearest neighbors
+in the dense target feature map. PCK thresholds of 0.10,
+19
+
+
+0.05, and 0.01 are normalized by the maximum side length
+of the original target bounding box [60], without cropping
+the input. Keypoint recall is averaged within each class and
+then across all 18 classes.
+Transfer protocols. The COCO and NYUv2 transfer eval-
+uations in Tables 3 and 4 follow AnyUp’s benchmark [54]
+with task-trained readouts. Table 8 reports frozen ADE20K
+readout results with 150-class mIoU for DINOv2-B/14 and
+L/14. AnyUp’s single-backbone and multi-backbone check-
+points are evaluated under the same setup.
+In resolu-
+tion transfer, RGB guidance matches the requested output
+grid, and FeatUp-JBU retains its prescribed output-resizing
+adapter.
+Score calculation. For Tables 1, 6, and 7, TRER uses the
+eight reported endpoints and the Bilinear baseline in Table 1,
+retaining published values where available. Calculations re-
+tain the full available precision of the source metrics and
+intermediate scores; rounding is applied only for display.
+δ1 is excluded. Reference comparisons use their original
+unrounded metrics and their own bilinear baseline. Radar
+normalization affects only visualization.
+20
