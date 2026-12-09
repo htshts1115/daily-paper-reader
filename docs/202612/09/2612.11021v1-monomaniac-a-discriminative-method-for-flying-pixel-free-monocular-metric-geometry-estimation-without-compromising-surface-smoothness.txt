@@ -1,0 +1,3157 @@
+MonoManiac: A Discriminative Method for Flying-Pixel-Free Monocular Metric
+Geometry Estimation Without Compromising Surface Smoothness
+Alexandre Olech∗
+Santiago Velasco-Forero†
+Jean-Emmanuel Deschaud∗
+Mines Paris - PSL
+∗Centre for Robotics (CAOR), Mines Paris, PSL University
+†Centre for Statistics and Images (STIM), Mines Paris, PSL University
+alexandre.olech@minesparis.psl.eu
+Input / GT
+OursStandalone
+OursEnhancer (MoGe2)
+MDA
+PPD
+MoGe2
+Figure 1. First row: input image from WMGStereo-Indoor [33] and visualizations of normalized depth predictions for each method. Second
+and third rows: visualizations of point maps produced by camera rays and optimal metric alignment of each method’s predicted depth.
+Camera rays and position are represented by the yellow frame. Fourth row: same point map from a closer look, with surface normals
+visualization as detected by the Polyscope library. Check Figure 3 for a similar visualization on a more challenging example.
+Abstract
+Monocular depth estimation aims to recover a scene’s 3D
+geometry from a single image. At occlusion boundaries,
+interpolating between foreground and background depths
+creates spurious 3D points known as flying pixels. Although
+recent works have suggested that only generative approaches
+could overcome flying-pixel artifacts, we show that a prob-
+lem reformulation enables flying-pixel-free depth estima-
+tion with a discriminative model, preserving the substantial
+inference-speed advantage of discriminative approaches. We
+further observe that anti-flying-pixel monocular depth meth-
+ods tend to compromise surface smoothness. We present
+MonoManiac, a framework for flying-pixel-free metric depth
+estimation that preserves surface smoothness. MonoManiac
+reformulates depth estimation as structural graph prediction
+through a combination of regression and classification tasks,
+explicitly predicting geometric boundaries and interpolation
+relations between points. From the same trained neural net-
+work, we derive two inference methods: (1) a standalone
+depth estimator and (2) a plug-and-play enhancer that pro-
+vides anti-flying-pixel capabilities to any depth estimator,
+without fine-tuning, additional training, or method-specific
+configuration. MonoManiac achieves state-of-the-art perfor-
+1
+arXiv:2612.11021v1  [cs.CV]  7 Dec 2026
+
+
+Figure 2. Available outputs of OursStandalone, all computed from
+a single neural network pass, without any external metric alignment
+needed. (a) RGB input from DIODE [28], (b) predicted depth, (c)
+pixel-level instance assignments, (d) structural graph, (e) horizontal
+and (f) vertical pixel connectivity, (g) 3D point map, and (h) mesh.
+These types of outputs are also available in OursEnhancer. See
+Fig. 3 for predictions from other state-of-the-art depth estimators
+on the same sample.
+mance in standard and boundary-focused depth metrics on
+zero-shot indoor benchmarks, while directly producing met-
+ric predictions, unlike previous anti-flying-pixel approaches.
+The predicted structural graph also enables 3D mesh extrac-
+tion without external reconstruction algorithms. We release
+the code, pretrained model, and data-processing, training,
+benchmarking, and visualization scripts.
+1. Introduction
+1.1. Anti-Flying-Pixel Monocular Depth Estimation
+Monocular Depth Estimation. Monocular depth estimation
+aims to recover a depth map from a single image. Recent
+advances have improved performance on standard depth met-
+rics [31, 35], high-resolution depth estimation [5], depth
+estimation for rare objects [2], 3D geometry [15], and gen-
+eralization across domains. Despite these improvements, a
+major limitation persists: flying-pixel artifacts.
+Flying Pixels. Flying pixels are artifacts arising when re-
+constructing 3D point maps from depth maps. They typi-
+cally occur where the true depth is discontinuous. Rather
+than preserving discontinuities, depth estimation methods
+may predict intermediate depths near boundaries. When
+back-projected into 3D, these values produce spurious points
+located between actual surfaces, commonly referred to as
+flying pixels.
+A Systemic Artifact. Flying pixels are not isolated arti-
+facts in state-of-the-art monocular depth estimation. Rather,
+they systematically occur near depth discontinuities in most
+methods, including those leading on standard metrics (δ1
+and AbsRel). This occurs in well-established methods such
+as [5, 17, 31, 35]. These artifacts are widely considered
+inherent to pixelwise regression and appear to persist despite
+increased data or compute.
+Consequences for Applications.
+In point-cloud-based
+robotic navigation, flying pixels can falsely indicate obsta-
+cles in empty space, causing navigable paths to be classified
+as blocked. They also degrade surface reconstruction from
+predicted point maps, as shown in Suppl. Fig. 6, which
+harms applications that require accurate 3D meshes.
+Anti-Flying-Pixel Monocular Depth Estimation.
+In
+2025–2026, methods aiming to make correct predictions
+at occlusion boundaries to avoid flying pixels emerged, such
+as Pixel-Perfect-Depth (PPD) [32] and Modeling-Depth-
+Ambiguity (MDA) [3], both relying on an alternative prob-
+lem formulation to the traditional regression problem: flow
+matching [18] in pixel space for the former, mixture density
+networks [4] for the latter.
+1.2. Limitations of PPD [32] and MDA [3]
+To the best of our knowledge, PPD and MDA are the most
+effective monocular depth estimators for preventing flying-
+pixel artifacts. However, they have three limitations affecting
+performance and practical applicability:
+1. Compromising Surface Smoothness. Compared with
+pixel-regression methods such as MoGe2 [31], PPD and
+MDA produce fewer flying pixels, as can be seen in Fig. 1.
+However, they produce less smooth surfaces than MoGe2
+and have incorrect normals on planar surfaces (fourth row).
+We observe this across all PPD and MDA point clouds:
+surfaces that should be smooth are systematically irregu-
+lar. Consequently, depth gradients and Laplacians are very
+noisy, preventing direct extraction of curvature and boundary
+information.
+2. Non-Metric Methods. PPD and MDA are relative depth
+estimators that typically need to align their predictions with
+those of a metric depth estimator, like MoGe2, in order to
+2
+
+
+OursStandalone
+OursEnhancer (MoGe2)
+MDA
+PPD
+MoGe2
+Figure 3. First row: visualizations of normalized depth predictions for each method. The input image from DIODE [28] is the same as in
+Fig. 2. Rows below: visualizations of point maps produced by camera rays and optimal metric alignment of each method’s predicted depth.
+make them metric. Metric applications thus require two
+depth models, increasing inference time and VRAM usage.
+3. Remaining Flying Pixels. Although PPD produces far
+fewer flying pixels than discriminative methods and VAE-
+based generative methods such as Marigold [13] and Depth-
+FM [11], visualizations in [3] and [15] show that many re-
+main in PPD’s point clouds. This is also visible in Fig. 1
+and Fig. 3. MDA largely avoids flying pixels in Fig. 1, but
+produces many in the more challenging example of Fig. 3.
+1.3. General Intuition
+1.3.1. Three Potential Causes of Flying Pixels
+Consistent with the analysis in [32], we identify three poten-
+tial causes of flying pixels in discriminative methods using
+traditional pixel regression (see supplementary material for
+a definition of this formulation):
+C1: Flying Pixels in the Training Data. Flying pixels in
+training targets encourage the model to reproduce them.
+C2: Architecture Averaging Bias. Architectures relying on
+successive downsampling and upsampling operations may
+introduce averaging effects in their predictions. Notably,
+interpolation and spatial aggregation can mix neighboring
+regions, producing intermediate depths near discontinuities.
+This is common in convolutional architectures.
+C3: Regression to the Mean/Median. As discussed in [1],
+the optimal predictor of a supervised regression problem
+yields the expected conditional mean under squared-error
+loss and the conditional median under absolute-error loss.
+Consequently, when a pixel’s depth is ambiguous, the regres-
+sion objective encourages predictions toward these central
+values. In particular, if predicting the depth of a pixel located
+at the boundary between two unconnected objects A and B
+is ambiguous, with no objective criterion to determine which
+object the pixel belongs to, the regression formulation will
+lead to predicting the mean or median depth, producing a
+flying pixel.
+1.3.2. Our Strategy vs. C1, C2, and C3
+Our approach follows a strategy similar to PPD for address-
+ing C1 and C2: we train on flying-pixel-free datasets and
+avoid convolutional architectures, relying solely on Vision
+Transformers and patch-level multilayer perceptrons (MLPs).
+Our main departure from existing approaches concerns C3.
+While PPD addresses regression ambiguity through genera-
+3
+
+
+tive modeling, and MDA through mixture density networks,
+we adopt a fundamentally different strategy: we replace
+dense pixel-wise depth regression with a collection of geo-
+metric classification and conditional regression tasks. The
+central idea is to predict a structural graph encoding mul-
+tiple levels of low-ambiguity, patch-level geometric infor-
+mation. This representation transforms the pixel-level pre-
+diction problem: rather than directly estimating the exact
+depth of every pixel through regression, the network first
+determines its geometric assignment, for example, whether
+it belongs to instance A or instance B. Depth regression
+is nevertheless retained, but its role is substantially modi-
+fied. Instead of performing dense regression over the entire
+image grid, we estimate depth at a sparse set of selected
+points where the depth is less ambiguous, as well as con-
+nectivity between dense pixels and sparse nodes. We then
+infer dense depth values by interpolating the depth values of
+each pixel’s connected sparse nodes. Overall, our approach
+decomposes monocular depth estimation into several com-
+plementary tasks designed to reduce local ambiguity while
+enforcing global geometric consistency at the patch level.
+1.4. Contributions
+We aim to develop a flying-pixel-free metric monocular
+depth estimation method without compromising surface
+smoothness.
+We show that a discriminative model can
+achieve this by appropriately reformulating the depth predic-
+tion problem. On zero-shot indoor benchmarks, MonoMa-
+niac achieves state-of-the-art performance on standard and
+boundary-focused depth metrics. To the best of our knowl-
+edge, this work introduces three contributions to monocular
+geometry estimation:
+1. Flying-Pixel-Free Metric Depth Estimation with Im-
+proved Surface Fidelity. We introduce a state-of-the-art
+method for preventing flying-pixel artifacts that, unlike al-
+ternatives, does not compromise surface smoothness. Our
+method is the first to combine anti-flying-pixel and metric
+capabilities. Anti-flying-pixel methods often work on simple,
+synthetic-like scenes, but our approach improves on more
+challenging, real-world examples.
+2. Versatile Anti-Flying-Pixel Enhancement. In addition
+to the standalone version, our network can also be used as an
+enhancer, providing anti-flying-pixel capability to any depth
+estimator, without requiring additional training or method-
+specific configuration.
+3. 3D Mesh Prediction with Efficient Inference. Our
+method predicts a surface mesh alongside the point map. The
+mesh is directly derived from the predicted structural graph,
+eliminating the need for additional surface reconstruction
+algorithms and their associated computational overhead.
+2. Related Work
+Discriminative Methods. Compared with multi-view depth
+estimation, monocular depth estimation is a relatively young
+research field, with limited capabilities before the 2000s.
+Between 2009 and 2015, advances in deep learning led to
+increasingly effective approaches [8, 9, 25], but with limited
+generalization beyond training domains. In the early 2020s,
+zero-shot methods emerged, enabling predictions on unseen
+datasets, even across domains. MegaDepth [16] demon-
+strated zero-shot generalization by leveraging large and di-
+verse data. MiDAS [22] showed that using a scale-and-shift-
+invariant loss enabled successful training on a large, diverse
+mixture of datasets, improving zero-shot performance. The
+Depth-Anything family of methods [17, 34, 35] improved
+performance with larger and more diverse training datasets
+pseudo-labeled using teacher-student methods. Most recent
+approaches rely on vision transformers (ViT) [7] as feature
+extractors. The DPT [21] decoder improved prediction detail
+and global coherence over earlier convolutional decoders.
+However, DPT’s convolutional operations can cause spatial
+averaging and flying pixels (1.3.1). DepthPro [5] achieved
+resolutions up to 1536 × 1536 by combining multi-scale
+crop predictions through DPT decoders. It also achieved
+sharper, more accurate boundaries by leveraging gradient
+and Laplacian-based losses. Another important development
+was introduced by MoGe [30], which directly predicts 3D
+point maps via an affine-invariant representation, enabling
+better 3D reconstructions. Metric capabilities were added
+by MoGe2 [31]. Despite these advances, these methods
+still systematically produce flying pixels. MoGe3 [15] intro-
+duced a self-guided sparse volumetric refiner module within
+a ViT-based discriminative architecture, which significantly
+improves the representation of fine geometric details. How-
+ever, in the limitations section, the authors note that their
+approach still produces flying pixels. They further state
+that these flying pixels are inherent to the “regression-based
+paradigm” and “could be addressed by integrating generative
+formulations”. One of our core claims is that a discriminative
+formulation can achieve this.
+Generative Methods. Marigold [13], GeoWizard [10] and
+Depth-FM [11] achieved finer-grained results by leveraging
+generative models, notably by fine-tuning pretrained image-
+generation models such as Stable Diffusion 2 [24] to generate
+depth maps conditioned on the input image. Pixel-Perfect-
+Depth (PPD) [32] showed that boundary quality could be
+further improved by removing the variational auto-encoder
+(VAE) component, substituting latent diffusion by direct
+pixel-space diffusion. Its architecture combines fine-tuned
+transformer features with features extracted from frozen,
+pretrained discriminative depth encoders. Importantly, PPD
+reports a substantially lower proportion of flying pixels in the
+resulting point clouds compared with previous approaches.
+However, as we highlight in 1.2, this approach does not fully
+4
+
+
+solve the flying-pixel problem and introduces new issues.
+Discriminative Flying-Pixel-Free Attempts. The recent
+work MDA [3] observes that the flying-pixel problem is far
+from solved. Instead of relying on a generative solution, they
+reformulate the problem so the model can predict, for each
+pixel, the probability of multiple depth hypotheses. Their ap-
+proach can be trained with various depth architectures, such
+as DAV3 [17] or VGGT [29], replacing their single-output
+predictions with multimodal ones. To our knowledge, MDA
+is the only existing discriminative method, apart from ours,
+that claims to avoid flying pixels. Although their analysis of
+the problem and intuition about what approaches might solve
+it align with ours, their proposed solution relies on mixture
+density networks [4] that model ambiguity through implicit
+hypotheses, whereas our methods use explicit geometric hy-
+potheses. For example, the MDA model can predict which
+pixels have multiple plausible depth hypotheses and stick to
+one. Our approach, instead, relies on explicitly predicting
+geometric properties at the patch and pixel level, in order
+to deduce each pixel’s depth, allowing for various explicit
+geometrical outputs in addition to the depth map and point
+map, such as 3D mesh, structural graph, connectivity, and
+pixel instance assignments (Fig. 2).
+3. Method
+Overview. Given an image and the camera rays associated
+with it, our network does not predict a dense depth map
+directly. Instead, it predicts a sparse structural graph at
+the patch level (nodes carry depths, edges encode surface
+connectivity), together with pixel-to-node assignments. We
+then recover a dense Euclidean depth map by interpolating a
+surface over this graph.
+3.1. Inputs and Outputs
+We tackle the problem of estimating metric depth from a
+single RGB image I ∈[0, 1]Hd×Wd×3, whose dimensions
+(Hd, Wd) may vary across samples, with the goal of recover-
+ing an accurate 3D point map PM ∈RHd×Wd×3 in camera
+coordinates. We assume that the camera model is known
+and provided as input, and represent it using model-agnostic
+spherical rays r ∈[−1, 1]Hd×Wd×3, with ∥ru,v∥2 = 1 for
+every pixel (u, v). Our representation is consistent with
+Depth-Anything-3 [17], with the simplification that all rays
+start from the origin. The point map PM thus decomposes
+as:
+PM =
+PM
+∥PM∥2
+∥PM∥2 = r ⊙e
+(1)
+where the Euclidean depth e ∈RHd×Wd×1
++
+and rays r are
+defined as e = ∥PM∥2 and r =
+PM
+∥PM∥2 . The operator ⊙de-
+notes element-wise multiplication with broadcasting along
+the channel dimension. We resize I and r to the internal res-
+olution (Hn, Wn) for network inference, predict Euclidean
+depth at this resolution, and resize it with nearest-neighbor
+interpolation to obtain e′ ∈RHd×Wd×1. The final point map
+is reconstructed using the original rays as in Eq. (2). We
+assume every pixel has an associated 3D point and constrain
+Euclidean depth to [m, M].
+P
+′
+M = r ⊙e′
+(2)
+3.2. MonoManiac Network
+The MonoManiac network is illustrated in panel (a) of Fig. 4.
+Consider a sample i, with the associated (Hn, Wn, C) re-
+sized image I, the (Hn, Wn, 3) resized rays, and, in the
+case of a training sample from a dataset of size N, the
+(Hn, Wn, 3) resized point map PM.
+With a patch size
+P = 16, consider the patched (Hp, Wp, P 2, 3) point map,
+where (Hp, Wp) = ( Hn
+P , Wn
+P ). We define the notion of
+“patch geometric instance” as a set of points inside a patch
+that are connected together by a continuous surface, in the
+sense that for any pair of points in the same geometric in-
+stance, there is a continuous path through some points inside
+the patch. Our encoder is a DINOv3 [27] ViT [7], modified
+to accept inputs (B, 6, Hn, Wn) of batch size B, formed by
+channel-wise concatenation of images and rays. It produces
+features (B, Np, D) where Np = Hp × Wp is the num-
+ber of patches per sample. Spatialized as (B, D, Hp, Wp),
+these features feed five patch-level MLP heads predicting
+the structural graph and pixel interpolation relations:
+Node Activation Head (D →K logits). It predicts logits
+ai,j
+logit over the possible number of geometric instances per
+patch j. Taking the argmax yields the predicted number
+of geometric instances ai,j
+Pred ∈{1, ..., K}, where K is the
+maximum number of predictable instances per patch. We
+use K = 3 and assume each patch contains at least one
+geometric instance.
+Node Depth Head (D →K Euclidean depth values). It
+predicts the Euclidean depths ei,j
+Pred ∈[m, M]K of the 2D
+median point of each of the potential K geometric instances
+in the patch, ordered from nearest to farthest. We bound
+predictions in [m, M] using a sigmoid transformation. The
+resulting points form graph nodes.
+Two Connectivity Heads (D →2K logits for K poten-
+tial instances and two binary activation values). Separate
+heads handle horizontal (left/right) and vertical (top/bottom)
+connectivity. Each prediction indicates whether a geometric
+instance is directly connected to an instance in the corre-
+sponding neighboring patch through a continuous surface.
+Pixel Instance Head (D →P 2K such that each pixel
+of the patch has K logits). It predicts which geometric
+instance within the patch each pixel belongs to (closest,
+second closest, third, etc.), as shown in panel (c) of Fig. 2.
+5
+
+
+ViT
+Image
+Rays
+Node Depth
+MLP
+Node Activation
+MLP
+Pixel Instance
+MLP
+Connectivity
+MLPs
+Node Depth
+Node Activation
+Horiz Connect
+Pixel Instance
+Verti Connect
+Hp,Wp,K
+Hp,Wp,K
+Hp,Wp-1,K
+Hp-1,Wp,K
+Hn,Wn
+Hn,Wn,3
+Hn,Wn,3
+MonoManiac
+Network
+Image
+Rays
+Structural Graph
+Pixel Instance
+Hn,Wn
+Hn,Wn,3
+Hn,Wn,3
+Graph
+Interpolation
+Euclidean Depth
+Hn,Wn
+Image
+Rays
+Hd,Wd,3
+Hd,Wd,3
+Resize
+Resize
+Resize
+Euclidean Depth
+Hd,Wd
+Point Map
+Hd,Wd,3
+MonoManiac
+Network
+Image
+Rays
+Any Depth Estimator
+(MoGe2, DAV3, DepthPro...)
+No Training Needed
+Node Depth
+Node Activation
+Horiz Connect
+Pixel Instance
+Verti Connect
+Hp,Wp,K
+Hp,Wp,K
+Hp,Wp-1,K
+Hp-1,Wp,K
+Hn,Wn
+Hn,Wn,3
+Hn,Wn,3
+MonoManiac Network
+Enhancer Network
+Two Inference Methods
+Image
+Rays
+Hn,Wn,3
+Hn,Wn,3
+Supervision
+MonoManiac
+Network
+Node Activation
+Horiz Connect
+Pixel Instance
+Verti Connect
+Hp,Wp,K
+Hp,Wp-1,K
+Hp-1,Wp,K
+Hn,Wn
+Node Depth
+Hp,Wp,K
+Target Node Activation
+Target Horiz Connect
+Target Pixel Instance
+Target Verti Connect
+Target Node Depth
+L1 Inverse Loss
+CE Loss
+CE Loss
+CE Loss
+CE Loss
+L1 Scale-Invariant Loss
+Hp,Wp,K
+Hp,Wp-1,K
+Hp-1,Wp,K
+Hn,Wn
+Hp,Wp,K
+Structural Graph
+Structural Graph
+OR
+Enhancer
+Network
+Standalone
+Inference
+Enhancer
+Inference
+(a)
+(b)
+(c)
+(d)
+Figure 4. MonoManiac framework. P is the patch size, K the maximum number of nodes per patch. (Hn, Wn), (Hd, Wd), (Hp, Wp)
+respectively denote network, data and patch grid resolutions. Blue blocks represent tensors, yellow blocks operators, and green blocks neural
+networks. Note that a single trained MonoManiac network always supports two inference configurations: standalone and enhancer.
+3.3. Supervision
+Supervision is illustrated in panel (b) of Fig. 4. Each head
+has a dedicated loss.
+Node Activation Loss. These labels are learned with the
+classification loss Lact (Eq. (4)), where lCE is a standard
+cross-entropy term.
+Node Depth Loss. These values are learned with the regres-
+sion loss Lreg (Eq. (5)). Although this branch aims to learn
+the Euclidean depth of specific points, knowledge from the
+field of monocular depth estimation on dense pixels can be
+used to better supervise this part. Following DepthPro [5],
+we supervise over inverse depth (Eqs. (6) and (8)) as well as
+scale-invariant depth (Eqs. (7) and (9)). In Eq. (9), si ∈R is
+the optimal scaling for sample i to align the predicted node
+depths with their targets in ℓ2 distance. Unlike DepthPro,
+which applies metric and scale/shift-invariant losses to differ-
+ent datasets, we found that combining both on every sample
+improved training. We use scale invariance alone, as shift
+invariance provided no benefit. We supervise only active
+patch nodes, as defined by ai,j
+True, ignoring inactive nodes’
+predictions.
+Connectivity Loss. We supervise connectivity with cross-
+entropy over active instances only.
+Pixel Instance Loss. These labels are learned through clas-
+sification via a cross-entropy loss.
+Training Loss. Our training loss is described in Eq. (3),
+where Linst, Lhz, Lvt denote the pixel instance, horizontal
+connectivity and vertical connectivity losses.
+L(θ) = Lreg(θ) + Lact(θ) + Linst(θ) + Lhz(θ) + Lvt(θ)
+(3)
+Lact (θ) = 1
+N
+N
+X
+i=1
+1
+Np
+Np
+X
+j=1
+lCE
+
+ai,j
+logit (θ) , ai,j
+True
+
+(4)
+Lreg (θ) = Linv (θ) + Lscaled (θ)
+(5)
+Linv (θ) = 1
+N
+N
+X
+i=1
+1
+Np
+Np
+X
+j=1
+linv
+
+ei,j
+Pred (θ) , ei,j
+True, ai,j
+True
+
+(6)
+Lscaled (θ) = 1
+N
+N
+X
+i=1
+1
+Np
+Np
+X
+j=1
+lscaled
+
+ei,j
+Pred (θ) , ei,j
+True, ai,j
+True
+
+(7)
+linv
+
+ei,j
+Pred, ei,j
+True, ai,j
+True
+
+=
+1
+ai,j
+True
+ai,j
+True
+X
+c=1
+
+1
+ei,j,c
+Pred
+−
+1
+ei,j,c
+True
+
+(8)
+lscaled
+
+ei,j
+Pred, ei,j
+True, ai,j
+True
+
+=
+1
+ai,j
+True
+ai,j
+True
+X
+c=1
+si × ei,j,c
+Pred −ei,j,c
+True
+
+(9)
+3.4. Inference
+Structural Graph. During inference only, a structural graph
+is derived from predictions. Panel (d) of Fig. 2 shows a 3D
+6
+
+
+WMGStereo-Indoor
+Boundaries
+Metric
+Scaled
+Scaled + Shifted
+Method
+CD ↓T2P ↓P2T ↓AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑
+Methods with observed anti-flying-pixel capacity
+OursEnhancer (MoGe2) 0.203 0.232 0.175
+16.68
+75.82
+7.64
+90.56
+6.89
+92.64
+OursStandalone
+0.227 0.266 0.189
+24.37
+57.17
+8.88
+92.52
+7.82
+94.73
+MDA [3]
+0.206 0.281 0.132
+57.70
+0.70
+6.02
+92.77
+5.83
+94.30
+PPD [32]
+0.275 0.310 0.239
+77.49
+1.52
+22.03
+71.62
+10.90
+87.91
+Methods with systematic flying-pixel artifacts
+DepthPro [5]
+0.204 0.206 0.202
+18.12
+65.49
+6.64
+92.65
+5.85
+94.64
+MoGe2 [31]
+0.226 0.220 0.232
+16.63
+75.87
+7.54
+90.67
+6.74
+92.73
+DAV2 [35]
+0.301 0.371 0.230
+101.70
+0.01
+127.04
+38.24
+8.88
+89.33
+DAV3 [17]
+0.214 0.261 0.167
+60.81
+0.47
+6.67
+92.06
+6.22
+93.79
+Table 1. Boundary and standard metrics evaluated on WMGStereo-
+Indoor [33], a synthetic dataset with high-quality boundaries.
+Among methods with anti-flying-pixel capacity, the top-3 results
+are highlighted as first , second , and third .
+visualization of the resulting graph. We detail its construc-
+tion here. The predicted node activations determine which
+nodes are active in each patch: we activate one node per
+active geometric instance. For nodes with connections pre-
+dicted as active, we connect the node to the neighboring
+patch node with the closest predicted depth. We mask pixel
+assignments to inactive instances with −∞logits, restricting
+assignments to predicted active instances. We deduce each
+instance’s 2D median from pixel assignments. We recover
+its 3D node by multiplying the corresponding camera ray by
+its predicted depth. To ensure consistency with pixel-level
+instance assignments, we remove predicted connections be-
+tween instances lacking adjacent pixels. The resulting 3D
+active nodes and their connections fully define the structural
+graph.
+Two Inference Methods. Our two inference methods are
+illustrated in panel (d) of Fig. 4. They differ only in how
+node depths are estimated.
+• In the standalone method, node depths come from the
+dedicated MLP head described in Sec. 3.2.
+• In the enhancer method, they are estimated using any
+other depth estimation method by querying the 2D node
+coordinates predicted by MonoManiac on the dense depth
+map predicted by the external method. The resulting en-
+hancer network is illustrated in panel (c) of Fig. 4.
+Graph Interpolation. During inference only, we recover
+dense pixel depths by fitting points to an interpolation surface
+that connects the node of the geometric instance of the pixel
+with the immediate vertical (top and bottom) and horizontal
+(left and right) connected nodes. For isolated nodes, all as-
+signed pixels inherit the node depth. We obtain a (Hn, Wn)
+depth map at the internal resolution, which we resize to the
+original data resolution (Hd, Wd) using nearest-neighbor
+interpolation.
+3.5. Training Details
+We train and evaluate our method on indoor datasets. The
+training dataset consists of 25K samples collected from the
+Hypersim [23] dataset, with erroneous scenes removed upon
+visualization of rays, depth maps, and images. We process
+each sample to generate the geometric training labels: node
+activations, depths, connectivity, and pixel instances. Hori-
+zontal flipping of all tensors doubles the dataset to 50K sam-
+ples. We optimize with AdamW [19] and a cosine annealing
+scheduler to minimize the loss in Eq. (3). We initialize the
+ViT with DINOv3 [27] ViT-H+ pretrained weights and make
+all modules learnable. We trained for 9 epochs, as the differ-
+ent loss terms began to exhibit signs of overfitting at slightly
+different points around this epoch. Training took 10 h 32 min
+on a single H100 GPU. We provide further details on data
+curation, data processing, and training in the supplementary
+material.
+4. Experiments
+We evaluate all methods at each dataset’s original resolu-
+tion to avoid bias toward methods specialized for a specific
+benchmark resolution. For all methods, we resize the final
+prediction using nearest-neighbor interpolation, which gives
+the best results in terms of avoiding flying pixels and bound-
+ary quality. For all OursEnhancer results presented here,
+MoGe2 [31] is the enhanced method.
+4.1. Qualitative Results
+Anti-Flying-Pixel Capability. By “anti-flying-pixel capabil-
+ity”, we denote the ability for a method to not systematically
+produce flying pixels at each depth discontinuity. Fig. 1
+shows that MoGe2 lacks this capability. Systematic fly-
+ing pixels also appear for DAV3 [17] in the first figure of
+MDA [3], and for DAV2 [35] and DepthPro [5] in the first
+figure of PPD [32]. Fig. 1, Fig. 3, and visualizations in [3]
+show that PPD still produces visible but more isolated flying
+pixels than MoGe2, preserving empty space in some regions.
+In Fig. 1, most boundary regions are free of flying pixels
+for OursStandalone, OursEnhancer, and MDA. In the more
+complex scene of Fig. 3, MDA and PPD produce systematic
+flying pixels around the first four rows of seats, unlike our
+standalone and enhancer methods.
+Surface Smoothness. In the fourth row of Fig. 1, PPD re-
+constructs a noisy, irregular surface with incorrect normals.
+MDA produces a less noisy but still irregular surface, re-
+sembling small vertical planes with incorrect normals where
+the surface should be horizontal. Our enhancer and stan-
+dalone methods produce smoother surfaces with accurate
+normal colors on horizontal and vertical planes, approaching
+MoGe2’s surface quality. Overall, only our enhancer and
+standalone methods avoid flying pixels without compromis-
+ing surface smoothness.
+4.2. Quantitative Results
+Tables 1 and 2 report zero-shot results on four datasets:
+NYU-Depth-V2 [26], DIODE-Indoor [28], iBims-1 [14],
+7
+
+
+NYU-Depth-V2
+DIODE-Indoor
+iBims-1
+Metric
+Scaled
+Scaled + Shifted
+Metric
+Scaled
+Scaled + Shifted
+Metric
+Scaled
+Scaled + Shifted
+Method
+AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑AbsRel ↓δ1 ↑
+Methods with observed anti-flying-pixel capacity
+OursEnhancer (MoGe2)
+7.09
+96.31
+4.14
+97.51
+3.73
+97.67
+23.52
+43.33
+8.22
+91.39
+6.02
+93.94
+14.75
+73.76
+4.15
+98.19
+3.01
+98.56
+OursStandalone
+13.15
+86.09
+6.48
+96.28
+5.35
+96.96
+22.24
+53.85
+10.65
+87.92
+7.72
+92.18
+12.65
+86.15
+5.55
+96.86
+4.30
+98.23
+MDA [3]
+60.27
+1.17
+5.06
+96.16
+4.63
+96.47
+61.16
+3.90
+8.37
+90.48
+6.23
+93.63
+63.34
+2.07
+5.02
+96.71
+3.52
+97.56
+PPD [32]
+81.28
+1.59
+24.17
+65.75
+5.76
+95.67
+82.28
+2.20
+29.43
+56.65
+8.25
+91.05
+82.45
+1.50
+24.36
+65.97
+5.75
+95.67
+Methods with systematic flying-pixel artifacts
+DepthPro [5]
+9.24
+93.22
+5.18
+96.97
+4.47
+97.38
+29.08
+25.72
+8.92
+90.59
+6.76
+93.87
+11.86
+88.76
+4.84
+97.12
+3.69
+97.94
+MoGe2 [31]
+7.06
+96.37
+4.10
+97.57
+3.67
+97.73
+23.51
+43.35
+8.21
+91.41
+6.01
+93.95
+14.71
+73.60
+4.01
+98.37
+2.84
+98.73
+DAV2 [35]
+101.23
+0.00
+107.59
+45.35
+4.37
+97.85
+104.58
+0.00
+92.29
+47.66
+6.40
+95.46
+101.48
+0.00
+87.72
+49.55
+4.00
+98.09
+DAV3 [17]
+58.15
+1.66
+5.73
+95.83
+5.00
+96.67
+62.39
+2.90
+11.17
+86.92
+7.90
+91.43
+64.43
+1.96
+5.19
+96.03
+4.31
+97.16
+Table 2. Classical depth metrics evaluated on three real-world indoor datasets: NYU-Depth-V2 [26], DIODE-Indoor [28], and iBims-1 [14].
+Among methods with anti-flying-pixel capacity, the top-3 results are highlighted as first , second , and third .
+and WMGStereo-Indoor [33]. We report AbsRel and δ1
+under three settings. Each setting compares a different pre-
+diction tensor against zgt. The “Metric” setting evaluates raw
+depth predictions without external metric alignment. The
+“Scaled” setting evaluates predictions optimally scaled to
+minimize ℓ2 distance. The “Scaled + Shifted” setting opti-
+mally aligns predictions in scale and shift by minimizing ℓ2
+distance (calculations detailed in the supplementary).
+Relative Depth. We assess relative depth performance using
+the “Scaled + Shifted” columns. OursStandalone outper-
+forms DAV3 on δ1 across all four datasets. It also outper-
+forms MDA and PPD on iBims-1, NYU-Depth-V2, and
+WMGStereo-Indoor. On AbsRel, OursStandalone is behind
+MDA but outperforms PPD across all datasets and DAV3 on
+DIODE-Indoor. OursEnhancer largely preserves MoGe2’s
+performance, with only minor drops in δ1 and AbsRel. We
+attribute these differences to geometry changes near depth
+boundaries, where δ1 and AbsRel are unreliable metrics that
+tend to favor methods that produce flying pixels; conse-
+quently, these differences should not be interpreted as evi-
+dence of degraded geometric quality (further discussion in
+the supplementary). Among methods with anti-flying-pixel
+capabilities, OursEnhancer outperforms PPD and MDA on
+both metrics for NYU-Depth-V2, DIODE-Indoor, and iBims-
+1. On WMGStereo-Indoor, it outperforms PPD on both
+metrics. Both variants achieve state-of-the-art zero-shot rel-
+ative depth performance on indoor datasets: OursEnhancer
+leads among anti-flying-pixel methods, while our standalone
+model remains competitive and outperforms PPD.
+Metric Capabilities. OursStandalone achieves competi-
+tive metric performance, outperforming MoGe2 on both
+metrics for iBims-1 and DIODE-Indoor. OursEnhancer re-
+tains MoGe2’s advantage over DepthPro on both metrics
+for WMGStereo-Indoor and NYU-Depth-V2. In contrast,
+earlier anti-flying-pixel methods such as MDA and PPD are
+non-metric and do not claim metric capability. Thus, our
+two variants are the only known methods combining metric
+and anti-flying-pixel capabilities.
+Boundary Quality. To assess reconstruction near depth dis-
+continuities, we optimally align each predicted depth map
+and back-project it along camera rays into 3D. Following
+PPD and MDA, we measure boundary accuracy using ℓ2
+Chamfer distance (CD) between predicted and ground-truth
+point subsets near Canny-detected edges [6]. We refer to
+these subsets as Canny points. We evaluate this metric only
+on WMGStereo-Indoor, a synthetic dataset with accurately
+defined depth boundaries. We exclude real-world datasets
+because their acquisition processes do not sufficiently pre-
+serve boundary geometry for reliable evaluation. We also
+report the two directional components of CD: ground-truth-
+to-prediction (T2P) and prediction-to-ground-truth (P2T).
+T2P measures the distance from each ground-truth Canny
+point to its nearest predicted Canny point, reflecting how
+well the prediction covers the ground-truth boundaries. Con-
+versely, P2T measures the distance from each predicted
+Canny point to its nearest ground-truth Canny point, reflect-
+ing how closely predicted boundaries adhere to the ground
+truth. Consequently, T2P better indicates missing or poorly
+reconstructed boundary regions, whereas P2T is more sen-
+sitive to spurious geometry and flying pixels near depth
+discontinuities. OursEnhancer ranks first on CD, ahead of
+DepthPro and MDA, substantially improving over MoGe2
+alone. It also substantially outperforms MDA and PPD on
+T2P, indicating better boundary reconstruction. On P2T,
+OursEnhancer is behind MDA but substantially outperforms
+PPD. OursStandalone outperforms PPD and DAV2 on CD.
+It also outperforms PPD, DepthPro, MoGe2, and DAV2 on
+P2T, which is consistent with its observed anti-flying-pixel
+capabilities.
+Inference Time and Memory. (Measurement details in
+Suppl. Table 3.) Our methods are substantially faster than
+PPD, reflecting the inference-speed advantage of discrimina-
+tive over generative approaches. In addition, OursStandalone
+uses less VRAM than both MDA and PPD, benefiting from
+being metric and therefore not requiring alignment with a
+second loaded depth model.
+8
+
+
+5. Conclusion
+We have presented MonoManiac, a framework for flying-
+pixel-free metric depth estimation. Both our Standalone and
+Enhancer variants achieve state-of-the-art performance on
+quantitative depth benchmarks. Qualitative results demon-
+strate their superior ability to avoid flying pixels while pre-
+serving surface smoothness, a combination not achieved by
+existing methods. Standalone provides an all-in-one solution
+with low VRAM requirements, while Enhancer can enhance
+any depth estimation model to avoid flying pixels while
+largely preserving its original predictions. Furthermore, by
+directly predicting a structural graph, MonoManiac enables
+3D mesh extraction without additional reconstruction algo-
+rithms, opening up new possibilities for 3D applications.
+6. LLM Usage Statement
+Only one generative AI tool was used in this work: ChatGPT
+Plus in “Chat” mode. No agentic AI coding tools, such as
+Codex or Claude Code, were used. The specific uses are
+detailed below.
+No LLMs were used for related work research, ideation, or
+conducting experiments.
+Writing assistance:
+• Refining the wording of selected author-written sentences
+without altering their meaning or the structure of the text.
+Revisions were performed one sentence at a time, with
+every suggested change reviewed by the authors before
+being applied.
+• Identifying typographical and grammatical errors, with all
+suggested corrections individually reviewed by the authors
+before being applied.
+Code assistance:
+• Suggesting debugging approaches during project develop-
+ment. The vast majority of the code was written manually
+by the authors, and no AI-generated code was incorporated
+without prior review.
+• Generating scripts to create tables from JSON files, with
+all generated code reviewed by the authors. All experi-
+mental scripts used to run benchmarks and produce these
+JSON files were written entirely by the authors.
+• Generating scripts to assemble existing PNG images into
+PDF figures, with all generated code reviewed by the au-
+thors. All experimental scripts used to generate these PNG
+images were written entirely by the authors.
+9
+
+
+MonoManiac: A Discriminative Method for Flying-Pixel-Free Monocular Metric
+Geometry Estimation Without Compromising Surface Smoothness
+Supplementary Material
+Table of Contents
+7. Code
+11
+8. Limitations and Potential Improvements
+11
+9. Discussion
+11
+9.1.
+Post-hoc Flying-Pixel Removal vs. Accurate
+Boundary Estimation . . . . . . . . . . . .
+11
+9.2. Importance of Metric Capability for Appli-
+cations . . . . . . . . . . . . . . . . . . . .
+11
+9.3. Depth Estimation With or Without Knowl-
+edge of Camera Rays and Consequences for
+Applications . . . . . . . . . . . . . . . . .
+12
+9.4. A General Formulation of the Traditional
+Monocular Depth Estimation Discriminative
+Problem . . . . . . . . . . . . . . . . . . .
+12
+9.5. How Standard Depth Metrics May Favor
+Flying-Pixel-Prone Approaches . . . . . . .
+12
+9.6.
+Hard vs. Soft Constraints for Depth Estimation 14
+10. Additional Quantitative Results
+14
+10.1. Inference Cost . . . . . . . . . . . . . . . .
+14
+10.2. Additional Enhancer Results . . . . . . . .
+15
+11. Additional Qualitative Results
+15
+11.1. Consequences of Flying Pixels and Com-
+promised Surface Smoothness for Surface
+Reconstruction Applications . . . . . . . .
+15
+11.2. Additional Comparisons of 3D Point Map
+Predictions
+. . . . . . . . . . . . . . . . .
+15
+11.2.1. Comparative Analysis of Failure
+Cases and Remaining Flying Pixels
+in MonoManiac vs. MDA [3] and
+PPD [32] . . . . . . . . . . . . . .
+15
+11.2.2. Surface Smoothness
+. . . . . . . .
+16
+11.2.3. Zero-Shot Outdoor Prediction Attempt 16
+11.3. Limitations of the Canny-Based Chamfer
+Distance Metric . . . . . . . . . . . . . . .
+16
+11.4. Additional Comparisons of Depth Map Pre-
+dictions and Laplacian Visualizations
+. . .
+17
+12. Additional Benchmark Details
+30
+12.1. Benchmark Datasets
+. . . . . . . . . . . .
+30
+12.2. Benchmark Methods
+. . . . . . . . . . . .
+30
+12.2.1. Variants and Implementation . . . .
+30
+12.2.2. Comparison of Parameter Counts
+and Training Data Scale
+. . . . . .
+31
+12.3. Evaluation Metrics and Optimal Alignments
+31
+12.4. Additional Details about Qualitative Visual-
+izations
+. . . . . . . . . . . . . . . . . . .
+33
+13. Additional Architecture Details
+34
+13.1. MLP Architecture . . . . . . . . . . . . . .
+34
+13.2. Sigmoid Bounding
+. . . . . . . . . . . . .
+34
+13.3. Graph Interpolation . . . . . . . . . . . . .
+34
+13.4. Mesh Prediction . . . . . . . . . . . . . . .
+34
+14. Additional Training Details
+34
+14.1. Hyperparameters and Pre-Trained Weights .
+34
+14.2. Training Dataset Processing
+. . . . . . . .
+35
+14.2.1. Training Data Curation . . . . . . .
+35
+14.2.2. Automatic Geometric Annotations .
+35
+14.3. Training Attempts . . . . . . . . . . . . . .
+35
+10
+
+
+7. Code
+The code for MonoManiac is publicly available at https:
+//github.com/Ol3x/monomaniac. The repository
+contains the data-processing, training, benchmarking, and
+visualization scripts used in our experiments, together with
+instructions for reproducing the results reported in the paper.
+8. Limitations and Potential Improvements
+We discuss limitations of the current method and potential
+directions for further improvement.
+1. Remaining Flying Pixels on Vegetation. We still ob-
+serve flying pixels around trees, where the complex pattern
+of depth discontinuities can be poorly captured by our patch-
+based representation, as shown in Fig. 8. Vegetation is also
+challenging for all other methods evaluated in our bench-
+mark, which likewise exhibit flying-pixel artifacts in such re-
+gions. For MonoManiac specifically, this limitation could be
+partly due to the fixed level of geometric complexity imposed
+by our representation within each patch. Our current imple-
+mentation uses a maximum of K = 3 geometric instances
+per patch, providing a practical balance between geometric
+expressiveness and computational efficiency. Highly com-
+plex regions, such as those containing trees with many fine
+depth discontinuities, could benefit from additional instances.
+While increasing K or the image resolution provides straight-
+forward ways to increase representational capacity, a more
+efficient direction would be to adapt the number of potential
+geometric instances to local scene complexity, rather than
+using a fixed-size prediction for every patch.
+2. Preserving Sharp Normal Transitions. As shown in
+Fig. 1 of the main paper, our standalone and enhancer meth-
+ods produce smooth surfaces with more accurate normals
+than PPD [32] and MDA [3], while preserving sharp depth
+discontinuities. In some cases, such as the boundary between
+the green and purple planes, the transition between surfaces
+with different orientations is smoother than in MoGe2 [31]’s
+prediction and the ground truth. This behavior follows from
+our formulation, which explicitly models depth disconti-
+nuities while interpolating within continuous regions. A
+promising extension would be to incorporate depth-gradient
+discontinuities into the definition of geometric instances,
+enabling sharper transitions between differently oriented
+surfaces while retaining surface smoothness.
+9. Discussion
+9.1. Post-hoc Flying-Pixel Removal vs.
+Accurate
+Boundary Estimation
+In Sec. 1 from the main paper, we define Anti-Flying-Pixel
+Monocular Depth Estimation as the problem of producing
+accurate depth predictions at occlusion boundaries so as to
+avoid flying pixels. We distinguish this objective from post-
+hoc flying-pixel suppression in reconstructed point clouds.
+Although both can be useful for point-cloud applications
+requiring reduced flying-pixel artifacts, they address funda-
+mentally different research problems: estimating the depth at
+a pixel versus removing the corresponding 3D point. Remov-
+ing a point does not determine what the depth at that pixel
+should be and therefore does not constitute depth estimation.
+Formally, given an input image I and an externally defined
+validity mask M, the estimator is expected to predict a depth
+value for every valid pixel:
+f(I)p ∈R>0,
+∀p such that Mp = 1.
+(10)
+For evaluation against ground-truth depth zgt, the set of eval-
+uated pixels is determined exclusively by the ground-truth
+validity mask:
+V =
+
+p
+ M gt
+p = 1
+	
+,
+L = 1
+|V|
+X
+p∈V
+ℓ(f(I)p, zgt,p) ,
+(11)
+where ℓdenotes the evaluation error measure. Thus, every
+pixel marked as valid by the ground truth contributes to the
+evaluation, independently of whether the estimator would
+prefer to suppress or invalidate that prediction. The validity
+mask is therefore imposed externally by the input or evalua-
+tion protocol and is not chosen by the estimator. A method
+cannot avoid making a depth prediction at a difficult pixel
+by declaring that pixel invalid. A method that instead pre-
+dicts its own validity mask and suppresses selected points
+addresses a point-suppression problem rather than the depth-
+estimation problem defined here.
+9.2. Importance of Metric Capability for Applica-
+tions
+Relative-depth methods are attractive because removing the
+requirement to recover absolute physical scale simplifies
+the learning problem and facilitates training across hetero-
+geneous datasets with incompatible depth scales or conven-
+tions, as emphasized for example by MiDaS [22]. However,
+this invariance comes at the cost of metric information. In
+particular, the other anti-flying-pixel methods that we are
+aware of and consider in our benchmark, MDA and PPD,
+are non-metric. As discussed in Sec. 1 in the main paper,
+using such methods in metric 3D applications requires an
+additional alignment or metric-depth module. For a non-
+metric z-depth prediction defined up to a global scale and
+shift, the scale ambiguity alone does not distort the recon-
+structed geometry, since it simply induces a global scaling
+of the point cloud. In contrast, an additive shift in z-depth
+produces different 3D displacements along different cam-
+era rays and therefore generally distorts the reconstructed
+geometry. Consequently, directly projecting a scale-and-
+shift-ambiguous z-depth prediction along the camera rays
+does not guarantee a point cloud that is geometrically correct
+11
+
+
+even up to a global similarity transform. We illustrate this ef-
+fect in Fig. 5, where we compare point clouds reconstructed
+directly from the raw predicted z-depth with those obtained
+after optimal scale-and-shift alignment of z-depth. The dis-
+tortion is particularly apparent for PPD without alignment.
+Although directly projecting the raw PPD prediction onto
+rays is not the reconstruction procedure implemented in the
+authors’ released code, where MoGe2 can be used for metric
+alignment, this comparison illustrates a more general limi-
+tation of scale-and-shift-ambiguous depth prediction: such
+methods cannot be used to reconstruct undistorted 3D geom-
+etry without first resolving the shift ambiguity through an
+external alignment mechanism. This therefore limits the ap-
+plicability of scale-and-shift-ambiguous depth methods not
+only in metric point-cloud applications, but in point-cloud
+reconstruction more generally. Interestingly, the AbsRel
+and δ1 results of MDA in the “Scaled” setting of Tabs. 1
+and 2 in the main paper show that it already performs well
+when only a global scale is corrected, whereas PPD benefits
+substantially more from scale-and-shift alignment. Consis-
+tently, Fig. 5 shows that the unaligned predictions of both
+MDA and OursStandalone yield largely undistorted geom-
+etry when projected along the camera rays, whereas the
+unaligned PPD z-depth prediction produces clear geometric
+distortion. This illustrates that undistorted point clouds can
+be reconstructed without external alignment in two cases:
+when the method is effectively accurate up to a global scale,
+as observed for MDA, or when the method is already metric,
+as for OursStandalone.
+9.3. Depth Estimation With or Without Knowledge
+of Camera Rays and Consequences for Appli-
+cations
+Our method assumes that the camera rays are known and
+provides them explicitly as input. In contrast, some methods
+do not assume known camera rays, but instead estimate the
+camera geometry or directly predict a point map without
+constraining the predicted 3D points to lie on the true rays.
+Such methods may appear to have broader applicability be-
+cause they can also operate when the camera calibration is
+unknown. However, this does not necessarily make them
+more broadly applicable in practice. In many robotics and
+calibrated-camera settings, the camera rays are known and
+it is desirable to enforce that each predicted 3D point lies
+on the ray corresponding to its image pixel. Methods that
+predict unconstrained 3D points do not in general guaran-
+tee this consistency with the known camera geometry. In
+MonoManiac, by contrast, the reconstructed points are hard-
+constrained to lie on the provided camera rays. This makes
+the prediction intrinsically consistent with the calibrated
+camera model and directly suited to applications in which
+such geometric consistency is required.
+9.4. A General Formulation of the Traditional
+Monocular Depth Estimation Discriminative
+Problem
+As introduced in Sec. 1 in the main paper, we use the term tra-
+ditional pixel regression formulation to refer to the standard
+discriminative formulation of monocular depth estimation
+described below. For a predictor fθ of parameters θ, the
+basic regression objective of monocular depth estimation
+can be characterized by the following loss term:
+L (θ) =
+1
+|M|
+X
+i∈M
+l (yi, fθ (xi))
+(12)
+where M is the mask of valid pixels, yi represents the depth
+of pixel i, and xi is the input to the predictor, which is usually
+a single image xi ∈[0, 1]H×W ×3 of height H and width
+W, or a tuple consisting of the image and additional camera
+information, which we express as unit-sphere camera rays
+r ∈RH×W ×3 satisfying ∥ru,v∥2 = 1 for every pixel (u, v).
+The loss l is typically the absolute error, l : R × R →R+,
+with l(yi, zi) = |yi −zi|. We use traditional pixel regression
+formulation to refer to any weighted combination of the stan-
+dard pixel regression loss (12), its scale-and-shift-adjusted
+variants, and auxiliary losses or regularization terms.
+9.5. How Standard Depth Metrics May Favor
+Flying-Pixel-Prone Approaches
+As discussed in Sec. 4 in the main paper, the small changes in
+AbsRel and δ1 observed when applying our anti-flying-pixel
+enhancer should not be interpreted directly as evidence of
+degraded boundary quality. The enhancer primarily modifies
+predictions around depth discontinuities, whereas standard
+pixelwise depth metrics do not explicitly measure whether
+the predicted geometry at such discontinuities lies on one
+of the physical surfaces or instead lies spuriously between
+them. In some cases, these metrics can even favor flying-
+pixel-prone predictions. We distinguish two situations below.
+Evaluation Ground Truth Containing Flying Pixels.
+NYU-Depth-V2 [26], DIODE [28], and iBims-1 [14] con-
+tain flying-pixel artifacts in their evaluation depth maps. In
+this setting, a method can improve standard pixelwise depth
+metrics by reproducing an acquisition artifact present in
+the ground truth. Conversely, an anti-flying-pixel method
+that predicts a physically more plausible surface depth at
+the same pixel can receive a larger error simply because its
+prediction does not reproduce the artifact. Standard metrics
+computed against such ground truth therefore cannot be inter-
+preted as measuring the correctness of boundary geometry.
+Flying-Pixel-Free Evaluation Ground Truth. The same
+issue can arise even when the evaluation depth itself is flying-
+pixel-free, as in WMGStereo [33]. Consider two neighbor-
+ing pixels on opposite sides of an occlusion boundary, with
+ground-truth z-depths of 3 m and 4 m. Suppose an anti-
+flying-pixel method predicts (3, 3) m: one pixel is assigned
+12
+
+
+Figure 5. Point-cloud reconstruction with and without metric alignment. We compare two views of point clouds reconstructed from the
+predictions of MDA, PPD, and OursStandalone on an image from NYU-Depth-V2 [26]. “Raw” denotes direct projection of the predicted
+z-depth along the planar camera rays without metric alignment, whereas “Aligned” denotes projection after optimal scale-and-shift alignment
+to the ground-truth z-depth. Within a scale-and-shift ambiguity, the scale component alone induces only a global scaling of the reconstructed
+point cloud, whereas the shift component generally distorts its geometry. Accordingly, the unaligned PPD prediction exhibits clear geometric
+distortion, while the unaligned MDA prediction remains largely undistorted, consistent with its strong performance under scale-only
+alignment. OursStandalone, being metric, also reconstructs an undistorted point cloud directly from its unaligned prediction without an
+external alignment mechanism.
+exactly to the correct surface, while the other is assigned
+to the wrong surface. Now consider a flying-pixel-prone
+method that predicts (3.5, 3.5) m, placing both pixels at an
+intermediate depth that corresponds to neither physical sur-
+face. For the anti-flying-pixel prediction, the two-pixel Ab-
+sRel is
+1
+2
+|3 −3|
+3
++ |3 −4|
+4
+
+= 0.125,
+(13)
+while δ1 = 0.5, since only the first pixel satisfies the δ1
+13
+
+
+criterion. For the flying-pixel-prone prediction,
+1
+2
+|3.5 −3|
+3
++ |3.5 −4|
+4
+
+≈0.146,
+(14)
+yet δ1 = 1.0, because both intermediate predictions remain
+within the multiplicative 1.25 threshold of their respective
+ground-truth depths. This example illustrates the mismatch
+particularly clearly. If, for instance, an application considers
+an absolute depth error larger than 30 cm to be a failure,
+the anti-flying-pixel method produces one exact hit and one
+miss, whereas the flying-pixel-prone method produces two
+misses, each lying 50 cm away from the corresponding phys-
+ical surface. Nevertheless, δ1 assigns the flying-pixel-prone
+prediction a perfect score over these two pixels, while assign-
+ing only 0.5 to the anti-flying-pixel prediction; AbsRel is
+also relatively similar between the two cases. Thus, standard
+depth metrics can reward intermediate predictions at occlu-
+sion boundaries even when those predictions correspond to
+flying pixels rather than to either physical surface. These
+examples motivate evaluating anti-flying-pixel behavior with
+metrics that explicitly account for 3D boundary geometry,
+rather than relying exclusively on conventional pixelwise
+depth metrics such as AbsRel and δ1.
+9.6. Hard vs. Soft Constraints for Depth Estimation
+Monocular depth estimation can be viewed as the problem
+of approximating a dense depth function
+e : {1, . . . , H} × {1, . . . , W} →R+,
+(15)
+or equivalently a z-depth function, depending on the adopted
+convention. Beyond minimizing the prediction error itself,
+one generally seeks depth functions with desirable geometric
+properties, such as accurate occlusion boundaries, smooth
+surfaces, and the absence of flying pixels. From this perspec-
+tive, incorporating geometric priors amounts to restricting
+the space of admissible depth functions toward solutions
+satisfying these properties.
+A common approach is to retain a direct dense-regression
+formulation while encouraging the desired geometry through
+additional loss terms or regularizers. For example, Depth-
+Pro [5] supplements depth supervision with losses involving
+depth gradients and the Laplacian. Such terms impose soft
+constraints: violations remain possible, but are penalized by
+the training objective. The extent to which these geometric
+properties are ultimately respected therefore depends on the
+optimization process, the relative weighting of the losses,
+and the capacity of the model to satisfy several objectives
+simultaneously.
+MonoManiac instead moves part of the geometric prior
+from the loss function into the output representation itself.
+Rather than directly predicting an unconstrained dense depth
+map, the network predicts a structural graph through node
+depths, node activations, connectivity, and pixel-instance
+assignments. The final dense Euclidean-depth prediction is
+then deterministically reconstructed from these quantities
+through graph interpolation. Consequently, the predicted
+depth map is restricted to the family of depth functions rep-
+resentable by this structural formulation.
+This distinction can be expressed abstractly by consider-
+ing a conventional predictor
+fθ : X →E,
+(16)
+where E denotes the space of dense depth maps. In Mono-
+Maniac, the network instead predicts a graph representation
+gθ : X →G,
+(17)
+followed by a deterministic reconstruction operator Φ,
+e = Φ(gθ(x)) .
+(18)
+The resulting prediction therefore belongs to the restricted
+set
+Egraph = {Φ(G) | G ∈G} ⊆E.
+(19)
+The structural rules imposed by Φ therefore act as hard
+constraints on the form of the final prediction: once a graph
+has been predicted, the reconstructed depth map cannot vio-
+late the structural relations encoded by that graph. This does
+not imply that the predicted graph itself is necessarily cor-
+rect; errors in node activation, connectivity, or pixel-instance
+assignment can still lead to incorrect geometry. Rather, it
+means that the admissible output space is constrained by
+construction, instead of relying exclusively on penalties that
+encourage the desired behavior.
+This formulation also allows MonoManiac to rely pri-
+marily on comparatively simple regression and classification
+objectives, based mostly on ℓ1 and cross-entropy losses,
+without requiring careful weighting between complex loss
+terms or elaborate loss-scheduling procedures (such as ac-
+tivating a gradient loss only after a predefined number of
+training epochs) while encoding part of the desired geomet-
+ric behavior directly in the prediction representation and
+reconstruction procedure.
+10. Additional Quantitative Results
+10.1. Inference Cost
+Table 3 reports memory usage and inference time for metric
+point-map prediction using anti-flying-pixel methods. Un-
+like in Tables 1 and 2 from the main paper, this evaluation
+does not use ground-truth depth for metric alignment. To bet-
+ter reflect a typical inference scenario, we align non-metric
+predictions using an external metric model and include its
+memory and runtime costs. We use MoGe2 [31] as an ex-
+ternal alignment module, which, as reported in the table,
+14
+
+
+offers relatively low memory consumption and fast infer-
+ence compared with other state-of-the-art methods, such as
+DepthPro [5]. Our standalone method uses substantially
+less VRAM than PPD+MoGe2 and MDA+MoGe2, and runs
+faster than PPD+MoGe2 but slower than MDA+MoGe2.
+Our enhancer requires more VRAM than PPD but less than
+MDA, and runs faster than PPD but slower than MDA.
+10.2. Additional Enhancer Results
+To further evaluate the generality of the enhancer formula-
+tion, we report results for OursEnhancer using three different
+base depth regressors: MoGe2, DepthPro, and DAV3. In
+Tab. 4, each enhancer variant is compared directly against
+its corresponding base regressor. Across all three variants,
+adding MonoManiac leads to lower P2T boundary error.
+This consistent improvement is particularly relevant to the
+anti-flying-pixel capability of the enhancer, since P2T mea-
+sures the distance from predicted boundary points to the cor-
+responding ground-truth boundary geometry. Conversely, we
+observe higher T2P for the enhancer variants than for their
+corresponding base regressors, indicating reduced coverage
+of the ground-truth boundary geometry. The results therefore
+reveal a tradeoff in which the enhancer improves the geomet-
+ric accuracy of predicted boundary points while not neces-
+sarily improving boundary coverage. For CD, OursEnhancer
+(MoGe2) achieves the best result among the six evaluated
+configurations.
+11. Additional Qualitative Results
+11.1. Consequences of Flying Pixels and Compro-
+mised Surface Smoothness for Surface Re-
+construction Applications
+Figure 6 compares meshes produced directly from our pre-
+dictions with meshes reconstructed using Poisson Surface
+Reconstruction [12] from the point maps predicted by com-
+peting methods. For Poisson mesh reconstructions, per-point
+normals were first estimated from the point maps. The same
+parameters were then applied to all point clouds using ver-
+sion 18.75 of the Poisson reconstruction code1: an octree
+depth of 12, 2 samples per node, and a surface trimming
+threshold of 6. This comparison highlights three aspects.
+First, our method directly produces a surface representa-
+tion, avoiding the need for a separate reconstruction stage
+after point-map prediction. Second, methods prone to flying-
+pixel artifacts, such as MoGe2 [31], induce spurious surfaces
+around these erroneous points. Third, while existing anti-
+flying-pixel methods such as MDA [3] and PPD [32] reduce
+such artifacts, their reconstructed surfaces remain noticeably
+less smooth than those produced by our methods. Additional
+details are provided in the figure caption.
+1https : / / www . cs . jhu . edu / ˜misha / Code /
+PoissonRecon/Version18.75/
+11.2. Additional Comparisons of 3D Point Map Pre-
+dictions
+11.2.1. Comparative Analysis of Failure Cases and
+Remaining Flying Pixels in MonoManiac vs.
+MDA [3] and PPD [32]
+Reduced Flying-Pixel Proportion on Challenging Scenes.
+In Fig. 7, we show reconstructed point clouds obtained after
+optimal scale-and-shift alignment of the predicted z-depth
+to the ground truth, followed by projection along the camera
+rays. In this challenging scene, we observe substantially
+fewer flying pixels for OursStandalone and OursEnhancer
+(MoGe2) than for PPD and MDA. A precise comparison
+is difficult because no flying-pixel-free ground-truth point
+cloud is available for this NYU-Depth-V2 sample. Com-
+pared with our methods, MDA exhibits a similar prevalence
+of flying-pixel artifacts on simpler scenes such as in Fig. 1 of
+the main paper, but substantially more flying pixels on more
+complex scenes such as those in Fig. 3 of the main paper and
+Fig. 7.
+Failure Case Analysis. The last two rows of Fig. 7 highlight
+an informative failure case of OursStandalone. These rows
+show two views of a lamp attached to the ceiling. OursStan-
+dalone makes a connectivity error in this region, incorrectly
+connecting a graph node on the lamp to a node on the wall
+above the bookcase. Because the reconstruction interprets
+this connection as a continuous surface, pixels between the
+two nodes are interpolated, producing a localized but substan-
+tial set of flying pixels. PPD and MDA also struggle around
+the lamp and produce numerous flying pixels in this region.
+In contrast, OursEnhancer (MoGe2) correctly separates the
+lamp from the wall and does not exhibit the same flying-pixel
+structure. A plausible explanation is that its estimated lamp
+depth places the lamp farther from the wall, causing the er-
+roneous candidate connection to become disproportionately
+long and therefore to be rejected by the graph-interpolation
+logic.
+Remaining Flying Pixels in Ours vs. MDA. The errors in
+Fig. 7 also illustrate a pattern that we observe across many
+of our qualitative point-cloud comparisons. MonoManiac
+tends to produce flying-pixel artifacts in fewer boundary
+neighborhoods overall. However, when it makes an incor-
+rect connectivity prediction, the resulting error can contain
+a comparatively large number of flying pixels concentrated
+within a localized region. This behavior follows naturally
+from the representation: once two nodes are predicted to be
+connected, the reconstruction interpolates a surface between
+them. In contrast, methods such as MDA can exhibit flying
+pixels across a larger number of boundary regions while
+producing less spatially concentrated artifacts at some indi-
+vidual failure locations. These behaviors represent different
+error profiles, each of which may be better suited to different
+downstream applications.
+15
+
+
+Relative depth Metric alignment
+Total Inference Time
+Memory
+Method
+Median (ms)
+Median (ms)
+Mean (ms) ↓Median (ms) ↓Std (ms) FPS ↑Peak VRAM (GB) ↓
+Methods with observed anti-flying-pixel capacity
+OursStandalone
+-
+-
+184.7
+180.0
+11.0
+5.55
+3.70
+OursEnhancer (MoGe2)
+-
+-
+218.5
+215.7
+6.3
+4.64
+5.67
+MDA [3] + MoGe2 [31] align.
+84.4
+38.8
+123.5
+123.4
+15.5
+8.10
+7.40
+PPD [32] + MoGe2 [31] align.
+426.9
+42.5
+470.2
+469.3
+4.5
+2.13
+5.36
+Methods with systematic flying-pixel artifacts
+DepthPro [5]
+-
+-
+379.7
+379.1
+5.1
+2.64
+8.00
+MoGe2 [31]
+-
+-
+39.3
+39.3
+0.6
+25.46
+2.28
+Table 3. Inference cost of metric 3D point-map prediction from an RGB image and camera rays, evaluated on 400 samples from NYU-
+Depth-V2 [26], DIODE-Indoor [28], iBims-1 [14], and WMGStereo-Indoor [33], using 100 randomly selected samples from each dataset.
+All methods use a batch size of 1. For methods requiring metric alignment, we report relative-depth inference, alignment, and total costs
+separately. Among methods with anti-flying-pixel capacity, the top-3 results are highlighted as first , second , and third .
+WMGStereo-Indoor
+Boundaries
+Metric
+Scaled
+Scaled + Shifted
+Method
+CD ↓
+T2P ↓
+P2T ↓
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+MoGe2
+0.226
+0.220
+0.232
+16.63
+75.87
+7.54
+90.67
+6.74
+92.73
+OursEnhancer (MoGe2)
+0.203
+0.232
+0.175
+16.68
+75.82
+7.64
+90.56
+6.89
+92.64
+DepthPro
+0.204
+0.206
+0.202
+18.12
+65.49
+6.64
+92.65
+5.85
+94.64
+OursEnhancer (DepthPro)
+0.205
+0.236
+0.175
+18.17
+65.50
+6.77
+92.54
+6.00
+94.53
+DAV3
+0.214
+0.261
+0.167
+60.81
+0.47
+6.67
+92.06
+6.22
+93.79
+OursEnhancer (DAV3)
+0.218
+0.275
+0.162
+60.80
+0.46
+6.67
+92.13
+6.23
+93.84
+Table 4. Additional boundary results for OursEnhancer. We compare MoGe2, DepthPro, and DAV3 with their corresponding
+OursEnhancer variants. For all three base regressors, adding MonoManiac reduces P2T, consistently improving the localization of predicted
+boundary geometry relative to the ground truth. Since flying pixels correspond to predicted 3D points displaced away from the true
+occlusion-boundary geometry, this reduction in P2T is consistent with the Anti-Flying-Pixel capability of the enhancer. Conversely, T2P
+increases, indicating reduced coverage of the ground-truth boundary geometry. OursEnhancer (MoGe2) achieves the best CD among the six
+evaluated configurations. We additionally report the remaining boundary and standard depth metrics for completeness.
+11.2.2. Surface Smoothness
+Across the point-cloud visualizations in Figs. 5, 7 and 9, we
+consistently observe the same surface-smoothness pattern
+discussed in Sec. 4 of the main paper: PPD [32] produces no-
+ticeably noisy or irregular surfaces, MDA [3] produces less
+noisy but still visibly irregular surfaces, while our standalone
+and enhancer methods produce substantially smoother sur-
+faces. At the current level of performance, these qualita-
+tive differences are readily observable in the reconstructed
+point clouds. However, as methods improve on this aspect,
+quantitative metrics specifically designed to measure sur-
+face smoothness will become increasingly important and
+represent a useful direction for future work.
+11.2.3. Zero-Shot Outdoor Prediction Attempt
+Although MonoManiac was not trained on outdoor data,
+Fig. 8 shows a zero-shot prediction attempt on an outdoor
+scene from DIODE [28]. Across the two point-cloud views,
+OursEnhancer (MoGe2) substantially reduces flying-pixel
+artifacts relative to MoGe2. The predicted-graph visualiza-
+tions further show that MonoManiac captures much of the
+scene structure, including the bench, the tree trunk, and the
+different walls. Remaining flying pixels are visible around
+the trees, where graph nodes and edges are incorrectly pre-
+dicted between the tree and the wall, consistent with the
+limitations discussed in Sec. 8. We also observe small con-
+nectivity errors on the ground between the tree and the wall.
+One plausible explanation is that the model interprets the
+paving slabs in this region as a stair-like structure.
+11.3. Limitations of the Canny-Based Chamfer Dis-
+tance Metric
+In Fig. 9, we visualize reconstructed point clouds obtained
+after optimal scale-and-shift alignment of the predicted z-
+16
+
+
+GT
+OursStandalone
+OursEnhancer (MoGe2)
+MDA
+PPD
+MoGe2
+Figure 6. Comparison of meshes directly available from our method’s predictions (columns 2 and 3) vs. meshes reconstructed using Poisson
+Surface Reconstruction [12] from the predicted point maps for MDA [3], PPD [32] and MoGe2 [31] (columns 4, 5, 6). The input image
+comes from WMGStereo-Indoor [33] and is the same as in Figure 1 from the main paper. Column 1 shows the ground-truth point map
+for reference (no ground truth mesh was available in the dataset). The first and second rows correspond to 3D views with a unique color,
+where the camera rays and position are represented by the yellow frame. The third row shows a closer inspection of surfaces, with normal
+visualization enabled using the Polyscope library.
+depth to the ground truth, followed by projection along the
+planar camera rays. We identify ground-truth Canny bound-
+ary pixels using the same procedure employed for our bound-
+ary Chamfer-distance metric in Sec. 4, detailed in Sec. 12.3.
+We then retain the pixel indices selected as Canny bound-
+aries and, for every reconstructed point cloud, display the
+corresponding 3D points in red while rendering all remain-
+ing points in white. The visualization shows that the selected
+Canny points generally correspond to actual depth bound-
+aries, indicating good precision of the boundary selection.
+However, many true boundary points are not selected by the
+Canny procedure, resulting in incomplete boundary coverage.
+In this sense, the current configuration has comparatively
+high precision but limited recall with respect to the set of
+geometrically relevant boundary points. We use the same
+Canny settings as MDA [3] and PPD [32] for consistency
+with prior work. A consequence of this limited coverage is
+that substantial flying-pixel artifacts can remain outside the
+subset of points evaluated by the Chamfer-distance metric.
+This is particularly visible for methods such as DepthPro
+and DAV3, which exhibit many flying pixels in the visual-
+ization that are not represented among the selected Canny
+points. These observations highlight an important limitation
+of the current metric and motivate future research on bound-
+ary metrics with better coverage of geometrically relevant
+discontinuities.
+11.4. Additional Comparisons of Depth Map Pre-
+dictions and Laplacian Visualizations
+Depth Map Predictions. In Figs. 10 to 17, we provide addi-
+tional qualitative comparisons of the predicted depth maps
+across DIODE-Indoor [28], NYU-Depth-V2 [26], iBims-
+1 [14], and WMGStereo-Indoor [33]. We visualize normal-
+ized z-depth using the same procedure for all methods. For
+each predicted depth map z, we compute the 1st and 99th
+percentiles over all image pixels,
+zmin = perc1({zp}p) ,
+zmax = perc99({zp}p) ,
+(20)
+and normalize each pixel as
+˜zp = clip
+
+zp −zmin
+max(zmax −zmin, 10−8), 0, 1
+
+.
+(21)
+We then map ˜z through the Spectral colormap. For ground-
+truth depth maps, pixels marked as invalid by the ground-
+truth validity mask, corresponding to locations where no
+ground-truth depth is available, are displayed in black. The
+percentile-based normalization provides useful color vari-
+ation across the depth range while reducing the influence
+of extreme values. The same normalization and colormap
+procedure is applied to all methods, with the percentile
+bounds computed independently for each predicted depth
+map. DAV2 is a notable case because its predicted z-depth
+can span a substantially larger range than the other meth-
+ods after converting its relative inverse-z-depth prediction
+back to z-depth. In particular, small inverse-depth values
+17
+
+
+can map to very large depths, which expands the visualized
+depth range and compresses the color variation over nearer
+regions. Consequently, the comparatively less informative
+color variation of DAV2 in these figures should not by itself
+be interpreted as indicating lower depth-prediction quality;
+it is partly a consequence of applying the same visualization
+procedure to predictions with a different z-depth distribution.
+We include these depth-map visualizations to demonstrate
+MonoManiac’s zero-shot generalization to real-world data,
+where it produces predictions that are competitive with the
+other state-of-the-art methods while preserving fine-grained
+scene details. However, conventional 2D depth-map visu-
+alizations are not particularly well suited to assessing the
+two properties of primary interest in this work: flying-pixel
+artifacts and surface smoothness. Differences in these prop-
+erties can be difficult to perceive directly from colorized
+depth maps, even when they have substantial consequences
+for the reconstructed 3D geometry. For this reason, we place
+particular emphasis throughout the paper on point-map vi-
+sualizations, Laplacian visualizations, and mesh reconstruc-
+tions, which make these geometric properties more directly
+observable.
+Laplacian Visualization. In Figs. 16 and 17, we addi-
+tionally visualize the Laplacian of the predicted z-depth
+on WMGStereo-Indoor [33]. This provides a convenient
+way to analyze flying-pixel behavior directly in a 2D visu-
+alization, without requiring inspection of the reconstructed
+3D point cloud. Specifically, we compute the discrete Lapla-
+cian of the predicted z-depth using the standard five-point
+finite-difference stencil. For each interior pixel (i, j),
+Li,j = zi−1,j + zi+1,j + zi,j−1 + zi,j+1 −4zi,j,
+(22)
+where L denotes the resulting Laplacian response. We define
+VL as the set of pixels for which all depth values required by
+this local finite-difference stencil are valid. We compute
+s = max
+ perc99 ({|Lp| | p ∈VL}) , 10−8
+,
+(23)
+and transform each valid response as
+˜Lp = sign(Lp)
+|Lp|
+s
+2
+.
+(24)
+We visualize ˜L with a diverging blue–white–red colormap
+over the range [−1, 1], such that values outside this range
+saturate at the corresponding endpoint color. The percentile
+normalization reduces the influence of extreme responses,
+while the quadratic magnitude transformation emphasizes
+the strongest local second-order depth variations.
+When inspected at high zoom, a sharp depth discontinu-
+ity produces a thin pair of responses with opposite signs,
+visualized in blue and red. Such thin responses are clearly
+visible around depth discontinuities for MDA [3] and both
+of our methods in the WMGStereo-Indoor visualizations.
+In contrast, when the transition between foreground and
+background extends over multiple pixels, the corresponding
+Laplacian response becomes spatially thicker. Such thick
+responses therefore provide a convenient visual indication
+of flying-pixel regions, as is particularly visible for Depth-
+Pro [5].
+18
+
+
+View 0
+View 1
+View 2
+View 3
+View 4
+Input
+GT depth (Kinect, with artifacts and missing data)
+OursEnhancer (MoGe2)
+OursStandalone
+MDA
+PPD
+Figure 7. Comparison on a Challenging Scene and Failure Case of MonoManiac. The first row shows the input RGB image from
+NYU-Depth-V2 [26] and ground-truth depth. The following rows show five views of the reconstructed point clouds obtained after optimal
+scale-and-shift alignment of the predicted z-depth to the ground truth and projection along the camera rays, for OursEnhancer (MoGe2),
+OursStandalone, MDA, and PPD. Views 0–2 use the same viewpoint across all methods. Views 3–4 focus on the lamp region discussed
+in the failure-case analysis; because the reconstructed lamp does not appear at exactly the same spatial location in all point clouds, the
+viewpoint is adjusted separately for each method to capture the lamp as clearly as possible.
+19
+
+
+Input
+MoGe2 depth
+OursEnhancer (MoGe2) depth
+OursEnhancer (MoGe2) graph, View 2
+MoGe2, View 0
+OursEnhancer (MoGe2), View 0
+OursEnhancer (MoGe2) graph, View 3
+MoGe2, View 1
+OursEnhancer (MoGe2), View 1
+Figure 8. Zero-shot outdoor prediction on DIODE. The first row shows the input image and the predicted z-depth maps of MoGe2 and
+OursEnhancer (MoGe2). The following rows show two views of the graph predicted by OursEnhancer (MoGe2), together with corresponding
+point-cloud views for MoGe2 and OursEnhancer (MoGe2). Despite the outdoor domain shift, MonoManiac produces a coherent graph over
+much of the scene and substantially reduces flying-pixel artifacts relative to the underlying MoGe2 prediction. We discuss the observed
+failure cases in Sec. 11.2.3.
+20
+
+
+GT
+OursStandalone
+MDA
+PPD
+MoGe2
+DepthPro
+DAV3
+Input and predicted depths
+View 1 (RGB colors)
+View 2 (GT Canny points in red)
+Figure 9. Limitations of the Canny-based boundary Chamfer-distance metric. The first column shows the input image followed by
+the predicted depth maps. The second column shows RGB-colored views of the corresponding reconstructed point clouds. In the third
+column, points whose pixel indices are selected by the ground-truth Canny boundary detector are shown in red, while all remaining points
+are shown in white. The selected Canny points generally lie on true depth boundaries, but they cover only a subset of the geometrically
+relevant boundary points. Consequently, flying-pixel artifacts outside this subset, including many visible artifacts for DepthPro and DAV3,
+are not captured by the metric.
+21
+
+
+RGB
+GT
+OursEnhancer (MoGe2)
+OursStandalone
+MDA
+PPD
+MoGe2
+Figure 10. Visualization of normalized predicted z-depth maps on DIODE-Indoor [28] (part 1). Black pixels correspond to locations marked
+as invalid by the ground-truth validity mask, where no ground-truth depth is available.
+22
+
+
+RGB
+GT
+OursEnhancer (DepthPro)OursEnhancer (DAV3)
+DepthPro
+DAV3
+DAV2
+Figure 11. Visualization of normalized predicted z-depth maps on DIODE-Indoor [28] (part 2). Black pixels correspond to locations marked
+as invalid by the ground-truth validity mask, where no ground-truth depth is available.
+23
+
+
+RGB
+GT
+OursEnhancer (MoGe2)
+OursStandalone
+MDA
+PPD
+MoGe2
+Figure 12. Visualization of normalized predicted z-depth maps on NYU-Depth-V2 [26] (part 1). Black pixels correspond to locations
+marked as invalid by the ground-truth validity mask, where no ground-truth depth is available.
+24
+
+
+RGB
+GT
+OursEnhancer (DepthPro)OursEnhancer (DAV3)
+DepthPro
+DAV3
+DAV2
+Figure 13. Visualization of normalized predicted z-depth maps on NYU-Depth-V2 [26] (part 2). Black pixels correspond to locations
+marked as invalid by the ground-truth validity mask, where no ground-truth depth is available.
+25
+
+
+RGB
+GT
+OursEnhancer (MoGe2)
+OursStandalone
+MDA
+PPD
+MoGe2
+Figure 14. Visualization of normalized predicted z-depth maps on iBims-1 [14] (part 1). Black pixels correspond to locations marked as
+invalid by the ground-truth validity mask, where no ground-truth depth is available.
+26
+
+
+RGB
+GT
+OursEnhancer (DepthPro)OursEnhancer (DAV3)
+DepthPro
+DAV3
+DAV2
+Figure 15. Visualization of normalized predicted z-depth maps on iBims-1 [14] (part 2). Black pixels correspond to locations marked as
+invalid by the ground-truth validity mask, where no ground-truth depth is available.
+27
+
+
+RGB
+GT
+OursEnhancer (MoGe2)
+OursStandalone
+MDA
+PPD
+MoGe2
+Figure 16. Visualization of normalized predicted z-depth maps and corresponding depth Laplacians on WMGStereo-Indoor [33] (part 1).
+28
+
+
+RGB
+GT
+OursEnhancer (DepthPro)OursEnhancer (DAV3)
+DepthPro
+DAV3
+DAV2
+Figure 17. Visualization of normalized predicted z-depth maps and corresponding depth Laplacians on WMGStereo-Indoor [33] (part 2).
+29
+
+
+12. Additional Benchmark Details
+12.1. Benchmark Datasets
+Table 5 summarizes the acquisition method, sample count,
+and preprocessing policy for each benchmark dataset. Our
+zero-shot benchmark comprises three real-world datasets
+(NYU-Depth-V2 [26], DIODE-Indoor [28], and iBims-
+1 [14]), as well as one synthetic dataset, WMGStereo-
+Indoor [33]. We include real-world datasets to evaluate
+generalization beyond the synthetic HyperSim [23] data
+used for training.
+However, their acquisition processes
+introduce numerous missing depth values near occlusion
+boundaries, visible as black pixels in the ground-truth depth
+maps in Section 11.4. Additionally, the non-missing values
+near occlusion boundaries often contain flying-pixel artifacts
+caused by interpolation during acquisition. These two is-
+sues make these datasets unsuitable for reliably evaluating
+depth-boundary accuracy. We therefore rely on WMGStereo-
+Indoor for boundary evaluation, as its synthetic ground truth
+provides well-defined depth discontinuities. Furthermore,
+its randomly generated flying objects substantially increase
+the number and diversity of depth discontinuities, making
+it particularly challenging for depth-estimation methods.
+WMGStereo-Indoor is also less commonly used as train-
+ing data than established benchmarks such as HyperSim,
+reducing the likelihood of overlap with the training data of
+methods pretrained on large collections of datasets. Impor-
+tantly, unlike PPD [32], we do not benchmark on the official
+HyperSim test split for three reasons:
+• We use this split as our validation set during training and
+therefore cannot use it as an independent test set.
+• Evaluation on HyperSim would not constitute a strict zero-
+shot setting for methods trained on other HyperSim splits.
+• For some evaluated methods, including DAV2 and MoGe2,
+HyperSim is part of the training data. Since PPD uses
+frozen DAV2 or MoGe2 features, evaluating it on Hyper-
+Sim would consequently introduce additional training-data
+overlap.
+For the three real-world datasets, we largely follow the
+sample-selection protocol used in the MoGe2 benchmark,
+with a small additional filtering criterion for NYU-Depth-V2.
+The resulting selection policy for each dataset is:
+DIODE-Indoor: we use only the validation split, following
+MoGe2, and restrict evaluation to indoor samples.
+NYU-Depth-V2: we use all samples except two containing
+fewer than 30% valid depth pixels, based on our own filtering
+criterion rather than the MoGe2 protocol, resulting in 1,447
+evaluated samples.
+iBims-1: we use all 100 samples.
+WMGStereo-Indoor: we exclude samples containing in-
+valid pixels or depths greater than 15 m, as we observed that
+such samples often contain 2D planes representing exterior
+regions without valid geometric depth. We then randomly se-
+lect 1K samples from the remaining set using a fixed random
+seed of 42.
+12.2. Benchmark Methods
+12.2.1. Variants and Implementation
+For each benchmarked method in Tabs. 1 to 3, we detail the
+weights, checkpoints, code, and configuration used. Table 6
+summarizes the evaluated model variants, parameter counts,
+and key output properties.
+OursStandalone.
+See Sec. 3.5 of the main paper and
+Sec. 14.
+OursEnhancer. The same trained MonoManiac network
+as in OursStandalone is employed. MoGe2 serves as the
+regressor to be enhanced in Tabs. 1 and 2 of the main paper
+and Tab. 3, using the same checkpoint as the MoGe2 baseline
+described below.
+Depth-Anything-V2 [35]. We use the ViT-L variant with
+the official pretrained checkpoint. Inputs are resized follow-
+ing the original Depth Anything V2 preprocessing, with a
+target size of 518 pixels while preserving aspect ratio and
+constraining spatial dimensions to multiples of 14. Predic-
+tions are produced as relative inverse depth maps and resized
+back to the original image resolution using nearest-neighbor
+interpolation.
+Depth-Anything-V3 [17]. The DA3-LARGE-1.1 model
+with the official pretrained weights is employed. Inference
+is performed at a processing resolution of 504 pixels using
+the official upper-bound resize policy. The predicted depth
+maps are resized back to the original image resolution using
+nearest-neighbor interpolation.
+DepthPro [5]. Inference relies on the official DepthPro
+pretrained model and checkpoint. Camera focal length is
+computed from the ground-truth camera rays and provided
+to the model at inference time. Final depth maps are resized
+using nearest-neighbor interpolation.
+MoGe2 [31]. We use the MoGe2 ViT-L model with the
+official pretrained checkpoint. Inference is performed with
+resolution level 9, automatic token selection, FP16 enabled,
+projection enforced, and masking disabled. We do not pro-
+vide an external field of view.
+Modeling-Depth-Ambiguity
+(MDA)
+[3].
+The
+mda mog sky l2
+configuration
+and
+checkpoint
+DA3 MOG Sky LogL2.ckpt
+are
+employed,
+with
+the official sky post-processing enabled.
+Inputs are
+processed at a maximum long-edge resolution of 512 pixels
+using the official MDA preprocessing. We do not provide
+camera intrinsics or extrinsics as network inputs, disable
+output normalization, and resize the predicted depth maps
+back to the original image resolution using nearest-neighbor
+interpolation.
+Pixel-Perfect-Depth (PPD) [32]. The MoGe2-based PPD
+model trained at 1024×768 resolution is selected, with
+MoGe2 serving as its semantic model. Inference follows the
+30
+
+
+Dataset
+Type / Acquisition
+Split / Selection
+Preprocessing
+Processed Samples
+NYU-Depth-V2 [26]
+Real / Microsoft Kinect v1
+Full labeled set
+Exclude samples with < 30% valid depth pixels
+1,447
+DIODE-Indoor [28]
+Real / FARO laser scanner
+Indoor validation split
+Restrict to indoor samples
+325
+iBims-1 [14]
+Real / DSLR + laser scanner
+Full core dataset
+No additional sample filtering
+100
+WMGStereo-Indoor [33]
+Synthetic / procedural generation
+Random subset of valid indoor samples
+Exclude samples with invalid pixels or depths > 15 m
+1,000
+Table 5. Benchmark datasets and sample-selection policies for NYU-Depth-V2 [26], DIODE-Indoor [28], iBims-1 [14], and WMGStereo-
+Indoor [33]. For the real-world datasets, we largely follow the sample-selection protocol used in the MoGe2 [31] benchmark, with an
+additional validity-based filtering criterion for NYU-Depth-V2. For WMGStereo-Indoor, we filter samples with invalid geometry before
+randomly selecting 1,000 samples using a fixed random seed of 42.
+Method
+Model / Variant
+Params. (M)
+Metric
+Systematic Flying Pixels
+Smooth Surfaces
+OursStandalone
+MonoManiac
+878.44
+Yes
+No
+Yes
+OursEnhancer
+MonoManiac + MoGe2 ViT-L
+1209.34
+Yes
+No
+Yes
+MDA [3]
+mda mog sky l2
+1355.73
+No
+No
+No
+PPD [32]
+MoGe2-based (1024×768)
+830.74
+No
+No
+No
+DepthPro [5]
+Official model
+951.99
+Yes
+Yes
+Yes
+MoGe2 [31]
+ViT-L
+330.90
+Yes
+Yes
+Yes
+Depth-Anything-V2 [35]
+ViT-L
+335.32
+No
+Yes
+Yes
+Depth-Anything-V3 [17]
+DA3-LARGE-1.1
+410.94
+No
+Yes
+Yes
+Table 6. Model variants, parameter counts, metric-depth capabilities, systematic flying-pixel behavior, and surface smoothness of the
+benchmarked methods. OursEnhancer inherits the metric capability of the enhanced estimator. For DAV2 and DAV3, metric alignment
+modules exist but require an additional checkpoint; the variants evaluated here are non-metric. Importantly, for non-metric models/variants
+(PPD, MDA, DAV2, DAV3), the parameter counts reported in the table do not include the additional metric-alignment model required to
+obtain metric 3D point maps. The total parameter count required for metric 3D prediction is therefore substantially higher. Green indicates
+the desirable property in each column (metric capability, absence of systematic flying pixels, or smooth surfaces), while red indicates the
+undesirable property.
+authors’ procedure with four sampling steps, and predictions
+are resized to the original image resolution using nearest-
+neighbor interpolation. This variant is preferred over the
+DAV2-based version because the authors reported substan-
+tial improvements with the MoGe2-based model in a GitHub
+update released after the original paper.
+12.2.2. Comparison of Parameter Counts and Training
+Data Scale
+Parameter Counts. Table 6 reports the parameter counts
+associated with each benchmarked method. Among the re-
+ported variants, Anti-flying-pixel methods have relatively
+large and comparable parameter counts, ranging from 831M
+for PPD to 1356M for MDA. The remaining reported vari-
+ants are generally smaller, around 300M–400M parameters,
+with the exception of DepthPro at 952M.
+Training Data Scale. Table 7 reports the amount of depth-
+training data involved in each benchmarked method. For
+methods combining multiple pretrained components or train-
+ing stages, the corresponding depth-training data are reported
+separately. OursStandalone uses only 25K depth-training
+samples, substantially fewer than the other benchmarked
+methods. MDA performs 480K depth-training sample pre-
+sentations, approximately 19 times the number of samples
+used to train OursStandalone, while PPD uses approximately
+five times more samples for its own training, in addition
+to the 8.9M samples used to train its MoGe2 component.
+DepthPro and MoGe2 involve approximately 240 and 356
+times more depth-training samples, respectively. Notably,
+OursStandalone achieves state-of-the-art results without rely-
+ing on a pretrained depth model, unlike MDA and PPD. This
+indicates strong depth-training data efficiency and may also
+suggest improved generalization from limited depth supervi-
+sion. However, this comparison should be interpreted with
+caution, as MonoManiac uses the more recent DINOv3 [27]
+vision foundation model (VFM), whereas most competing
+methods rely on DINOv2 [20], making it difficult to isolate
+the contribution of the proposed method from that of the
+underlying VFM.
+12.3. Evaluation Metrics and Optimal Alignments
+For all methods, depth and point-cloud metrics are com-
+puted using z-depth predictions as input. DepthPro, MoGe2,
+Depth-Anything-V3, MDA, and PPD directly predict z-
+depth and are therefore evaluated without conversion. Ours-
+Standalone and OursEnhancer instead predict Euclidean
+depth. For these methods, we first reconstruct the 3D point
+map using the camera rays (without metric alignment) ac-
+cording to Eq. (25), and then extract its z-coordinate as in
+Eq. (26). This conversion does not introduce additional
+information at evaluation time, since the camera rays are
+already provided as input to our method and therefore suf-
+fice to deterministically recover the corresponding z-depth
+31
+
+
+Method
+Model / Variant
+VFMs Involved
+Depth-Training Samples
+OursStandalone
+MonoManiac
+DINOv3 ViT-H+/16
+25K (MonoManiac)
+OursEnhancer
+MonoManiac + MoGe2 ViT-L
+DINOv3 + DINOv2 ViT-L/14
+(via MoGe2)
+25K
+(MonoManiac)
++
+8.9M
+(MoGe2)
+MDA [3]
+mda mog sky l2 (based on DA3
+Giant)
+DINOv2 ViT-g/14 (via DA3 Gi-
+ant)
+480K sample presentations from the
+DAV3 training mix
+PPD [32]
+MoGe2-based (1024×768)
+DINOv2 ViT-L/14 (via MoGe2)
+124.5K (PPD) + 8.9M (MoGe2)
+DepthPro [5]
+Official model
+DINOv2 ViT-L/14
+∼6M
+MoGe2 [31]
+ViT-L
+DINOv2 ViT-L/14
+8.9M
+Depth-Anything-V2 [35] ViT-L
+DINOv2 ViT-L/14
+595K (teacher) + > 62M (student)
+Depth-Anything-V3 [17] DA3-LARGE-1.1
+DINOv2 ViT-L/14
+Unreported (teacher) + > 1.2M
+(student)
+Table 7. Vision foundation models (VFMs) and depth-training data underlying the evaluated checkpoints. For methods combining multiple
+pretrained components or training stages, the corresponding depth-training data are reported separately. Where the original work does not
+provide a consolidated depth-training sample count, we use the counts reported in the MoGe2 supplementary material.
+prediction.
+P
+′
+M = epred ⊙r,
+(25)
+zpred = P ′
+M[..., 2].
+(26)
+As mentioned in Section 4 from the main paper, we report
+metrics in three different settings: “Metric”, “Scaled” and
+“Scaled+Shifted”. δ1 and AbsRel are evaluated in the three
+settings. Boundary Chamfer distance (CD) is reported in
+the “Scaled+Shifted” setting. In the following, zpred and zgt
+denote flattened z-depth vectors containing only valid pixels
+according to the ground-truth validity mask. We provide
+additional details about each setting.
+Metric Setting. The “Metric” setting evaluates raw depth
+predictions without external metric alignment.
+Scaled Setting. The “Scaled” setting evaluates predictions
+after applying the optimal scalar that minimizes the ℓ2 dis-
+tance to the ground-truth z-depth:
+s⋆= arg min
+s∈R
+∥szpred −zgt∥2
+2 .
+(27)
+The resulting aligned prediction is
+zscaled
+pred
+= s⋆zpred.
+(28)
+The optimal scale admits the closed-form solution
+s⋆= ⟨zgt, zpred⟩
+∥zpred∥2
+2
+.
+(29)
+Proof. Let
+F(s) = ∥szpred −zgt∥2
+2 .
+(30)
+Differentiating with respect to s gives
+F ′(s) = 2s ∥zpred∥2
+2 −2 ⟨zgt, zpred⟩.
+(31)
+Setting F ′(s) = 0 yields Eq. (29).
+Scaled+Shifted Setting. The “Scaled+Shifted” setting eval-
+uates predictions after applying the optimal scale and shift
+that minimize the ℓ2 distance to the ground-truth z-depth:
+(s⋆, t⋆) = arg min
+s,t∈R
+∥szpred + t −zgt∥2
+2 .
+(32)
+The resulting aligned prediction is
+zscaled+shifted
+pred
+= s⋆zpred + t⋆.
+(33)
+Let ¯z denote the mean of z, and let ˜z = z −¯z denote its
+centered version. The optimal scale and shift are
+s⋆= ⟨˜zgt, ˜zpred⟩
+∥˜zpred∥2
+2
+,
+t⋆= ¯zgt −s⋆¯zpred.
+(34)
+Proof. Let
+F(s, t) = ∥szpred + t −zgt∥2
+2 .
+(35)
+Differentiating with respect to t gives
+∂F
+∂t = 2N (s¯zpred + t −¯zgt) .
+(36)
+Here, N is the number of ground-truth valid pixels. Setting
+∂F
+∂t = 0 yields, for any fixed s,
+t(s) = ¯zgt −s¯zpred.
+(37)
+Since F is convex in (s, t), the joint minimization over (s, t)
+reduces to minimizing F(s, t(s)) over s. Using the centered
+vectors defined above, we obtain
+F(s, t(s)) = ∥s˜zpred −˜zgt∥2
+2 .
+(38)
+We thus recover the scale-only problem, yielding the expres-
+sion for s⋆in Eq. (34). Substituting s⋆into Eq. (37) yields
+the corresponding expression for t⋆.
+32
+
+
+Depth-Anything-V2 is handled separately, as it predicts rela-
+tive inverse z-depth. For this method, scale and scale-and-
+shift alignment are performed in inverse-depth space, after
+which the predictions are inverted to z-depth before comput-
+ing the final metrics.
+Depth Metrics. For a given prediction zpred and ground truth
+zgt, δ1 is defined as
+δ1 = 1
+N
+N
+X
+i=1
+1
+
+max
+zpred,i
+zgt,i
+, zgt,i
+zpred,i
+
+< 1.25
+
+,
+(39)
+where N is the number of ground-truth valid pixels. Abso-
+lute Relative Error (AbsRel) is defined as
+AbsRel = 1
+N
+N
+X
+i=1
+|zpred,i −zgt,i|
+zgt,i
+.
+(40)
+For the “Metric”, “Scaled”, and “Scaled+Shifted” settings,
+these metrics are computed using the raw, scaled, and scale-
+and-shift aligned predictions, respectively.
+Boundary Chamfer Distance. The aligned z-depth pre-
+diction from the “Scaled+Shifted” setting is projected onto
+the planar camera rays to obtain the corresponding 3D point
+map:
+Ppred = zscaled+shifted
+pred
+⊙r
+rz
+.
+(41)
+Let B denote the set of evaluated ground-truth depth-
+boundary pixels, and let PB and Pgt
+B denote the predicted
+and ground-truth 3D points at these same pixels. Hence,
+|PB| = |Pgt
+B| = |B|. We define the predicted-to-target (P2T)
+and target-to-predicted (T2P) boundary distances as
+P2T =
+1
+|B|
+X
+p∈PB
+min
+q∈Pgt
+B
+∥p −q∥2.
+(42)
+T2P =
+1
+|B|
+X
+q∈Pgt
+B
+min
+p∈PB ∥q −p∥2.
+(43)
+The symmetric Boundary Chamfer Distance is then
+CD = 1
+2 (P2T + T2P) .
+(44)
+The boundary set B is obtained by applying Canny [6] edge
+detection to the ground-truth z-depth after clamping depths
+to [0.1, 65] m and linearly mapping the valid depth range
+to [0, 255]. We use Canny thresholds of 100 and 200, no
+boundary dilation, and restrict evaluation to pixels whose
+3 × 3 neighborhood is valid. Distances in Eqs. (42) to (44)
+are computed in 3D using the ℓ2 metric.
+Following MDA and PPD, we compute the boundary Cham-
+fer metrics on aligned predictions. We also evaluated these
+metrics without alignment, but found that they then become
+dominated by global metric-scale errors rather than boundary
+geometry: a point cloud that is globally closer to the ground
+truth can obtain better scores even when exhibiting worse
+flying-pixel artifacts or boundary quality. In that setting, the
+metrics therefore no longer provide a reliable measure of
+boundary alignment.
+12.4. Additional Details about Qualitative Visual-
+izations
+Optimal scale-and-shift alignment. In the point cloud vi-
+sualizations of Figs. 1 and 3 from the main paper, we obtain
+point clouds by applying the optimal scale-and-shift align-
+ment to each method’s predicted z-depth and then projecting
+the aligned prediction along planar rays, as in Eq. (41). Non-
+metric methods require such alignment before 3D projection,
+since an incorrect global scale and shift in z-depth distort the
+reconstructed point-cloud geometry, an effect we observed
+particularly clearly for PPD. For fairness, we therefore apply
+the same optimal metric alignment to all methods. An alter-
+native protocol, more representative of a typical inference
+setting, would be to align each non-metric prediction to the
+output of a metric depth estimator such as MoGe2, while
+leaving metric predictions unchanged. However, this would
+make it more difficult to obtain consistent screen captures
+showing equivalent regions of the reconstructed point clouds
+because of residual metric variability across methods, and
+would also make it harder to maintain a consistent point size
+across methods for fair qualitative comparison. It would also
+not affect the main qualitative properties being illustrated
+here: flying-pixel behavior and surface smoothness.
+Visualization of predicted point map without optimal
+alignment. In Figure 2 from the main paper, panel (g), the
+point cloud predicted by OursStandalone is shown without
+optimal scale-and-shift alignment: the metric capability of
+our approach allows it to predict a meaningful, undistorted
+point cloud without requiring an external alignment module.
+No post-processing or point removal. In all point cloud
+visualizations, we do not apply any point-removal or outlier-
+removal post-processing. We did not include post-processing
+methods that other methods mentioned could use in their
+implementation. Although statistical outlier-removal meth-
+ods could suppress some flying pixels, we do not include
+them for several reasons: First, such procedures are not core
+components of the compared methods as presented in their
+respective papers. Second, applying them to all methods
+for fairness would make it harder to isolate prediction errors
+attributable to the underlying methods themselves. Third,
+applying such post-processing after reconstructing the point
+cloud from z-depth would make the qualitative visualiza-
+tions inconsistent with the quantitative results reported in
+Tabs. 1 and 2 in the main paper, which are computed directly
+from the z-depth predictions. Finally, the research problem
+considered here is not point removal, but accurate depth
+33
+
+
+estimation at occlusion boundaries. Removing uncertain
+or erroneous points would therefore avoid the estimation
+problem rather than solve it. We further discuss the distinc-
+tion between post-hoc flying-pixel suppression and accurate
+boundary estimation in Sec. 9.1.
+13. Additional Architecture Details
+13.1. MLP Architecture
+Given a patch feature of dimension D, each head first
+projects it to a hidden dimension of 4D, applies a GELU
+activation, and then projects it to the task-specific output
+dimension. Thus, each head has the form
+h(x) = W2 GELU(W1x + b1) + b2,
+(45)
+where W1 maps from D to 4D dimensions and W2 maps
+from 4D to the corresponding output dimension.
+All prediction heads are implemented as patch-wise MLPs
+using 1 × 1 convolutions. Since 1 × 1 convolutions do not
+mix information across patch tokens, they are equivalent
+here to applying the same MLP independently to each patch
+token.
+This design is substantially simpler than a DPT-style decoder,
+which typically combines features from multiple backbone
+stages through projection, multi-scale fusion, and progres-
+sive upsampling. In contrast, each of our heads consists only
+of two point-wise linear projections separated by a GELU
+activation, without multi-scale fusion, spatial convolutions
+across patch tokens, or learned upsampling. As a result, the
+prediction heads add only a lightweight decoding stage on
+top of the backbone.
+13.2. Sigmoid Bounding
+We bound the predictions of the node depth head to [m, M]
+using a sigmoid transformation (Eq. (46)).
+e ←m + (M −m)σ(e)
+(46)
+where e denotes the unconstrained node Euclidean-depth
+prediction and σ is the sigmoid function.
+13.3. Graph Interpolation
+Graph Interpolation. In some rare cases, we observed that
+discontinuity errors can lead to disproportionate edges in the
+graph. To avoid this, we remove graph connections whose
+3D extent is disproportionate to their local neighborhood.
+For each candidate connection, we compare its 3D length
+with the lengths of neighboring connections and reject it
+when it is at least six times larger than the smallest non-
+negligible neighboring edge or when its length exceeds 1 m.
+This prevents geometrically implausible connections from
+propagating depth information during interpolation. We then
+interpolate the dense Euclidean-depth prediction from the
+retained graph connections and the predicted depth anchors.
+Boundary-Aware Smoothing. Due to the patch-based na-
+ture of the graph, the set of depth nodes connected to a pixel
+can change abruptly when crossing a patch boundary. As
+a result, graph interpolation produces smooth predictions
+within each patch but may introduce small discontinuities
+between neighboring patches. We therefore apply iterative
+boundary-aware smoothing to remove these patch-boundary
+artifacts. The smoothing explicitly respects the predicted
+graph boundaries. Pixel pairs belonging to the same con-
+nected instance are allowed to exchange depth information,
+whereas smoothing is strictly prevented across predicted
+discontinuities. In addition, the smoothing strength is pro-
+gressively reduced in the vicinity of these discontinuities.
+This produces strong smoothing within continuous surfaces
+while preserving sharp depth boundaries, instead of averag-
+ing foreground and background depths across discontinuities
+and thereby introducing flying pixels.
+13.4. Mesh Prediction
+When mesh extraction is enabled, MonoManiac extracts a tri-
+angular mesh directly from the predicted point map by treat-
+ing each pixel as a potential mesh vertex. For each 2×2 pixel
+cell, we add each of its two possible triangles only when
+the corresponding horizontal and vertical pixel connections
+are valid according to the predicted within-patch instances
+and inter-patch graph connectivity. Finally, we simplify the
+resulting mesh using the fast simplification library
+with a target reduction of 95%. The predicted structural
+graph could potentially support the extraction of more struc-
+tured mesh topologies. Here, however, we use this simple
+procedure only to demonstrate that a surface mesh can be
+extracted directly from MonoManiac’s predictions.
+14. Additional Training Details
+14.1. Hyperparameters and Pre-Trained Weights
+In the MonoManiac network, we set m = 0.1 m and
+M = 25 m, which can be interpreted as the validity range
+of our depth pseudo-sensor. We set M = 25 m to cover
+the typical distances encountered in most indoor environ-
+ments. We initialize the ViT backbone from the pretrained
+DINOv3 [27] ViT-H+/16 checkpoint released by the DI-
+NOv3 authors. Since its patch size is 16, we set P = 16
+accordingly. We set the feature dimension to the backbone
+embedding dimension, D = 1280. We use an internal res-
+olution (Hn, Wn) = (768, 1024). We set the base learning
+rate to 3 × 10−4, the weight decay to 10−2, and use 100
+warmup steps. Gradient accumulation yields an effective
+batch size of 128.
+34
+
+
+14.2. Training Dataset Processing
+14.2.1. Training Data Curation
+Enforcing Consistent Conventions. A depth estimator
+should ideally follow a consistent convention regarding
+which physical surfaces are assigned depth. Ambiguities
+arise for materials and scene elements such as water, sky,
+and transparent objects. For example, for a transparent win-
+dow, the target depth may correspond either to the glass
+surface itself or to the objects visible behind it. For super-
+vised training, the important point is that this convention
+remains consistent across samples. In our setting, we aim to
+predict the depth of the physical surface. In particular, trans-
+parent windows should be represented by 3D points located
+on the glass surface rather than on objects visible behind it.
+More generally, we associate depth with material surfaces,
+including liquid surfaces. In HyperSim, water is represented
+geometrically in the same way as solid surfaces and there-
+fore does not introduce a particular ambiguity. Sky regions
+are represented by distant geometry and are consequently
+treated as distant surfaces. Transparent objects require addi-
+tional care because their annotations are not fully consistent
+in HyperSim [23], our training dataset. In some scenes, the
+depth map represents the glass surface, whereas in others
+no geometry is assigned to the transparent surface and the
+depth instead corresponds to objects behind it. Since our
+chosen convention is to predict the transparent surface itself,
+we manually exclude scenes following the latter convention.
+Erroneous Sample Removal. We observed erroneous depth
+annotations for some small glass objects, particularly bottles,
+household liquid containers, and glass lamps, and therefore
+exclude the affected samples. We additionally remove sam-
+ples for which we identify erroneous camera rays or missing
+data. For reproducibility, the complete list of retained train-
+ing samples is provided with our released code.
+14.2.2. Automatic Geometric Annotations
+To obtain the geometric labels required for training (node
+activation, node depths, connectivity, and pixel instances),
+we extract patch-level geometric instances from each target
+point map using the following procedure:
+Step 1: We construct a 3D graph by connecting each point in
+the target point map to its immediate horizontal and vertical
+pixel neighbors. We then remove edges that are unlikely
+to correspond to surface continuity. An edge is classified
+as a discontinuity if its 3D length exceeds 0.3 m or if it is
+disproportionate, by a factor of at least 6.0, relative to at
+least one neighboring edge of the same orientation.
+Step 2: We separate inter-patch and intra-patch edges and
+compute connected components using only the intra-patch
+graph, requiring at least two nodes per component. In the
+rare case where at least one patch contains no valid compo-
+nent, we discard the sample.
+Step 3: For each patch, we retain at most K components
+and order them by the Euclidean depth of the 3D point asso-
+ciated with the 2D median of each component. These depths
+define the node-depth annotations. The number of geometric
+instances is annotated as the number of retained components
+in the patch. The pixel-instance assignment is defined by
+assigning each pixel the local index of its component in this
+ordered list. For each patch instance, vertical connectivity
+is annotated as positive if the instance contains a pixel on
+the bottom row of the patch that is connected, through an
+inter-patch edge, to the patch below. Horizontal connectivity
+is annotated analogously for pixels on the rightmost patch
+column connected to the neighboring patch on the right.
+We use K = 3, since patches containing more than three
+geometric instances are extremely rare in our training dataset.
+A larger value may be beneficial in more geometrically com-
+plex environments, such as forests, where many distinct
+surfaces can occur within the 2D neighborhood of leaves
+and branches. However, this would also require training
+data with sufficiently precise geometric annotations in such
+environments.
+14.3. Training Attempts
+Frozen vs. Learnable Backbone. We initially attempted
+to train only the MLP prediction heads while keeping the
+pretrained DINOv3 [27] backbone frozen. This yielded rea-
+sonable results for the depth-regression task, consistent with
+the DINOv3 authors’ explicit report that frozen DINOv3
+features support strong depth prediction performance with a
+lightweight probe [27]. However, performance was unsatis-
+factory for the classification tasks, namely node activation,
+connectivity, and pixel-instance assignment. We observed
+substantial improvements after unfreezing the ViT backbone.
+We therefore make all modules learnable and train the com-
+plete network jointly in a single stage.
+Shared vs. Separate Backbones. Since the raw prediction
+of each head does not directly depend on the outputs of the
+other heads, the heads could in principle be trained indepen-
+dently. However, in our architecture they share the same
+learnable ViT backbone and therefore rely on a common
+feature representation. We considered the possibility that
+joint training could cause the shared features to specialize
+excessively toward some tasks at the expense of others. To
+investigate this, we trained a separate DINOv3 ViT-S/16+
+backbone and prediction head for each task, such that every
+backbone–head–loss pathway was fully independent. We
+compared this configuration against a MonoManiac vari-
+ant using a single shared ViT-L backbone, choosing these
+configurations because they resulted in approximately com-
+parable computational requirements in terms of VRAM us-
+age and training speed. The shared-backbone configuration
+performed better than the separate-backbone configuration.
+Interestingly, this was also true when considering the indi-
+vidual prediction heads: each task performed better when
+35
+
+
+using features from the larger shared backbone than when
+using its own smaller dedicated backbone. This result ad-
+mits at least two possible explanations. First, the benefit of
+the larger backbone may outweigh any negative interaction
+caused by sharing features across tasks. Second, joint train-
+ing may provide beneficial transfer between tasks, with the
+different supervision signals encouraging the backbone to
+learn a stronger shared representation. Our experiment does
+not isolate these two effects, since the shared and separate
+configurations use backbones of different sizes. Establish-
+ing their respective contributions would require a controlled
+comparison at matched backbone capacity. In practice, using
+a separate ViT for every prediction head would also substan-
+tially increase the total model and training cost. Given both
+this computational disadvantage and the better empirical per-
+formance of the shared-backbone configuration, we retain a
+single shared ViT backbone for all prediction heads.
+Scaling from ViT-L to ViT-H+. We initially trained Mono-
+Maniac with a ViT-L backbone, which already yielded state-
+of-the-art performance, but observed substantial improve-
+ments on the classification tasks when scaling to ViT-H+.
+We therefore use ViT-H+ in our final model. Despite using
+a larger ViT-H+ backbone rather than the ViT-L backbones
+used by most other methods in our benchmark, MonoMa-
+niac remains comparable in total parameter count to PPD,
+MDA, and DepthPro, as shown in Tab. 6. Its inference time
+is also comparable to MDA and PPD, while requiring sub-
+stantially less VRAM for metric 3D prediction, as shown
+in Tab. 3. Maintaining comparable parameter count, infer-
+ence time, and VRAM usage despite the larger backbone
+is enabled in part by MonoManiac’s lightweight prediction
+heads described above. In contrast, DepthPro, DAV3, and
+the DA3-based MDA variant use DPT-style decoding with
+multi-scale feature reassembly and fusion. PPD additionally
+performs feature fusion across multiple loaded models and
+uses a smaller patch size, resulting in a substantially larger
+number of image tokens at comparable input resolutions.
+Attempt with a Pre-Trained Depth Model. A natural alter-
+native is to replace the generic pretrained DINOv3 backbone
+with a backbone already pretrained for depth estimation,
+such as DAV3. This would also provide an informative com-
+parison with MDA, which likewise fine-tunes a DAV3 model.
+To investigate this direction, we reprocessed our training data
+to generate geometric annotations compatible with DAV3’s
+patch size of 14, instead of the patch size of 16 used by DI-
+NOv3, and attempted to train MonoManiac using DAV3. In
+our initial experiments over a few epochs, however, training
+did not converge satisfactorily: the losses remained substan-
+tially higher than in our DINOv3-based training. We suspect
+that DAV3 requires a different optimization configuration
+or hyperparameter tuning, but our current experiments are
+insufficient to determine the cause. Further investigation of
+depth-pretrained backbones therefore represents a promising
+direction for future work.
+Dense Regression Baseline with the Same Backbone
+and Training Data. We also trained a conventional dense
+depth-regression baseline using a DINOv3 ViT-L backbone
+with a ConvNeXt decoder on the same training dataset.
+Despite yielding reasonable depth predictions overall, this
+model exhibited systematic flying-pixel artifacts at occlusion
+boundaries. Since the training depth maps themselves do not
+contain such flying-pixel artifacts, this experiment shows
+that systematic flying pixels can persist even when training
+on our high-quality, carefully curated, flying-pixel-free
+dataset with a strong pretrained backbone. This indicates
+that the artifacts arise from the prediction formulation itself
+rather than simply from deficiencies in the training data. It
+also corroborates the observation made in Sec. 1 of the main
+paper that flying-pixel artifacts appear to be inherent to pixel-
+wise regression and persist despite increased data or compute.
+References
+[1] Francis Bach. Learning Theory from First Principles. MIT
+Press, 2024. 3
+[2] Michael Baltaxe, Dan Levi, and Sagie Benaim.
+Rad:
+Retrieval-augmented monocular metric depth estimation for
+underrepresented classes. In 2026 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition- FINDINGS Track
+(CVPRF), pages 558–568, 2026. 2
+[3] Siyuan Bian, Congrong Xu, and Jun Gao. Modeling depth
+ambiguity: A mixture-density representation for flying-point-
+free depth estimation. arXiv preprint arXiv:2606.02552, 2026.
+2, 3, 5, 7, 8, 10, 11, 15, 16, 17, 18, 30, 31, 32
+[4] Christopher Bishop. Mixture density networks. Technical
+Report NCRG/94/004, 1994. 2, 5
+[5] Alexey Bochkovskiy, Ama¨el Delaunoy, Hugo Germain, Mar-
+cel Santos, Yichao Zhou, Stephan Richter, and Vladlen
+Koltun. Depth pro: Sharp monocular metric depth in less than
+a second. In International Conference on Learning Represen-
+tations, pages 75602–75637, 2025. 2, 4, 6, 7, 8, 14, 15, 16,
+18, 30, 31, 32
+[6] John Canny. A computational approach to edge detection.
+IEEE Transactions on Pattern Analysis and Machine Intelli-
+gence, PAMI-8(6):679–698, 1986. 8, 33
+[7] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In International Conference on Learning Representa-
+tions, 2021. 4, 5
+[8] David Eigen and Rob Fergus. Predicting depth, surface nor-
+mals and semantic labels with a common multi-scale convo-
+lutional architecture. In 2015 IEEE International Conference
+on Computer Vision (ICCV), pages 2650–2658, 2015. 4
+[9] David Eigen, Christian Puhrsch, and Rob Fergus. Depth
+map prediction from a single image using a multi-scale deep
+network.
+In Advances in Neural Information Processing
+Systems. Curran Associates, Inc., 2014. 4
+36
+
+
+[10] Xiao Fu, Wei Yin, Mu Hu, Kaixuan Wang, Yuexin Ma, Ping
+Tan, Shaojie Shen, Dahua Lin, and Xiaoxiao Long. Geowiz-
+ard: Unleashing the diffusion priors for 3d geometry estima-
+tion from a single image. In Computer Vision – ECCV 2024,
+pages 241–258, Cham, 2025. Springer Nature Switzerland. 4
+[11] Ming Gui, Johannes Schusterbauer, Ulrich Prestel, Pingchuan
+Ma, Dmytro Kotovenko, Olga Grebenkova, Stefan Andreas
+Baumann, Vincent Tao Hu, and Bj¨orn Ommer. Depthfm: Fast
+generative monocular depth estimation with flow matching.
+Proceedings of the AAAI Conference on Artificial Intelligence,
+39(3):3203–3211, 2025. 3, 4
+[12] Michael Kazhdan and Hugues Hoppe. Screened poisson
+surface reconstruction. ACM Trans. Graph., 32(3), 2013. 15,
+17
+[13] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Met-
+zger, Rodrigo Caye Daudt, and Konrad Schindler. Repurpos-
+ing diffusion-based image generators for monocular depth
+estimation. In 2024 IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 9492–9502,
+2024. 3, 4
+[14] Tobias Koch, Lukas Liebel, Marco K¨orner, and Friedrich
+Fraundorfer. Comparison of monocular depth estimation
+methods using geometrically relevant metrics on the ibims-1
+dataset. Computer Vision and Image Understanding, 191:
+102877, 2020. 7, 8, 12, 16, 17, 26, 27, 30, 31
+[15] Lingyu Kong, Ruicheng Li, Ruicheng Wang, Sicheng
+Xu, Chengtang Yao, Jianfeng Xiang, and Jiaolong Yang.
+Moge-3: Fine-detail monocular geometry estimation with
+self-guided sparse volumetric refinement.
+arXiv preprint
+arXiv:2607.17967, 2026. 2, 3, 4
+[16] Zhengqi Li and Noah Snavely.
+Megadepth:
+Learning
+single-view depth prediction from internet photos. In 2018
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 2041–2050, 2018. 4
+[17] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth any-
+thing 3: Recovering the visual space from any views. In
+International Conference on Learning Representations, pages
+141261–141285, 2026. 2, 4, 5, 7, 8, 30, 31, 32
+[18] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximil-
+ian Nickel, and Matthew Le. Flow matching for generative
+modeling. In International Conference on Learning Repre-
+sentations, 2023. 2
+[19] Ilya Loshchilov and Frank Hutter. Decoupled weight de-
+cay regularization. In International Conference on Learning
+Representations, 2019. 7
+[20] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy Vo,
+Marc Szafraniec, Vasil Khalidov, Pierre Fernandez, Daniel
+Haziza, Francisco Massa, Alaaeldin El-Nouby, et al. Dinov2:
+Learning robust visual features without supervision. arXiv
+preprint arXiv:2304.07193, 2023. 31
+[21] Ren´e Ranftl, Alexey Bochkovskiy, and Vladlen Koltun. Vi-
+sion transformers for dense prediction. In 2021 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+12159–12168, 2021. 4
+[22] Ren´e Ranftl, Katrin Lasinger, David Hafner, Konrad
+Schindler, and Vladlen Koltun. Towards robust monocular
+depth estimation: Mixing datasets for zero-shot cross-dataset
+transfer. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 44(3):1623–1637, 2022. 4, 11
+[23] Mike Roberts, Jason Ramapuram, Anurag Ranjan, Atulit Ku-
+mar, Miguel Angel Bautista, Nathan Paczan, Russ Webb,
+and Joshua M. Susskind. Hypersim: A photorealistic syn-
+thetic dataset for holistic indoor scene understanding. In
+2021 IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 10892–10902, 2021. 7, 30, 35
+[24] Robin Rombach, Andreas Blattmann, Dominik Lorenz,
+Patrick Esser, and Bj¨orn Ommer. High-resolution image syn-
+thesis with latent diffusion models. In 2022 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 10674–10685, 2022. 4
+[25] Ashutosh Saxena, Min Sun, and Andrew Y. Ng. Make3d:
+Learning 3d scene structure from a single still image. IEEE
+Transactions on Pattern Analysis and Machine Intelligence,
+31(5):824–840, 2009. 4
+[26] Nathan Silberman, Derek Hoiem, Pushmeet Kohli, and Rob
+Fergus. Indoor segmentation and support inference from rgbd
+images. In Computer Vision – ECCV 2012, pages 746–760,
+Berlin, Heidelberg, 2012. Springer Berlin Heidelberg. 7, 8,
+12, 13, 16, 17, 19, 24, 25, 30, 31
+[27] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov, Marc
+Szafraniec, Seung Eun Yi, Michael Ramamonjisoa, Francisco
+Massa, Daniel HAZIZA, Luca Wehrstedt, Jianyuan Wang,
+Timoth´ee Darcet, Th´eo Moutakanni, Leonel Sentana, Claire
+Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt, Camille
+Couprie, Julien Mairal, Herve Jegou, Patrick Labatut, and Pi-
+otr Bojanowski. DINOv3. Transactions on Machine Learning
+Research, 2026. Featured Certification. 5, 7, 31, 34, 35
+[28] Igor Vasiljevic, Nick Kolkin, Shanyi Zhang, Ruotian Luo,
+Haochen Wang, Falcon Z Dai, Andrea F Daniele, Moham-
+madreza Mostajabi, Steven Basart, Matthew R Walter, et al.
+Diode: A dense indoor and outdoor depth dataset. arXiv
+preprint arXiv:1908.00463, 2019. 2, 3, 7, 8, 12, 16, 17, 22,
+23, 30, 31
+[29] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. Vggt: Vi-
+sual geometry grounded transformer. In 2025 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 5294–5306, 2025. 5
+[30] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang, Yu
+Deng, Xin Tong, and Jiaolong Yang. Moge: Unlocking accu-
+rate monocular geometry estimation for open-domain images
+with optimal training supervision. In 2025 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 5261–5271, 2025. 4
+[31] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. Moge-2: Accurate monocular geometry with metric
+scale and sharp details. In Advances in Neural Information
+Processing Systems, pages 35928–35959. Curran Associates,
+Inc., 2025. 2, 4, 7, 8, 11, 14, 15, 16, 17, 30, 31, 32
+[32] Gangwei Xu, Haotong Lin, Hongcheng Luo, Xianqi Wang,
+Jingfeng Yao, Lianghui Zhu, Yuechuan Pu, Cheng Chi,
+37
+
+
+Haiyang Sun, Bing Wang, Guang Chen, Hangjun Ye, Sida
+Peng, and Xin Yang. Pixel-perfect depth with semantics-
+prompted diffusion transformers. In The Thirty-ninth Annual
+Conference on Neural Information Processing Systems, 2025.
+2, 3, 4, 7, 8, 10, 11, 15, 16, 17, 30, 31, 32
+[33] David Yan, Alexander Raistrick, and Jia Deng. What makes
+good synthetic training data for zero-shot stereo matching?
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 34171–34180,
+2026. 1, 7, 8, 12, 16, 17, 18, 28, 29, 30, 31
+[34] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth anything: Unleashing the
+power of large-scale unlabeled data. In 2024 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 10371–10381, 2024. 4
+[35] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth anything
+v2. In Advances in Neural Information Processing Systems,
+pages 21875–21911. Curran Associates, Inc., 2024. 2, 4, 7, 8,
+30, 31, 32
+38

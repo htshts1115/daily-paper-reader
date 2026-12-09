@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-08</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-09</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 4 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>2</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>1</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>2</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-08 10:12:50 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-09 10:12:43 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精读 2 篇、速读 2 篇，重点集中在单目深度估计。最值得看的是两篇 9 分工作：Geometry-Aware Token Reduction 用几何感知的 token 削减提升零样本深度估计，RePDepth 则重新设计轻量深度模型，说明不靠简单堆叠算力也能取得更好效果。普通读者可优先读这两篇，再参考速读中的特征上采样与分割生成思路，思考能否迁移到自己的任务。</p>
+<p>今日精读1篇、速读2篇，共扫描3篇论文，重点聚焦单目几何估计与视觉基础模型。最值得关注的是《MonoManiac》提出兼顾表面平滑、且不产生飞像素的单目度量几何估计方法，评分8.0；另外两篇分别涉及零样本场景流估计与视觉基础模型缺失的实例维度。普通读者可先看《MonoManiac》的思路与实验设置，再判断另两篇是否与自己的任务相关。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">2 篇</strong>
+    <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Geometry-Aware Token Reduction for Zero-Shot Monocular Depth Estimation">Geometry-Aware Token Reduction for Zero-Shot Monocular Depth Estimation</span></li><li><span class="dpr-home-dashboard-paper-title" title="RePDepth: Redesigning Lightweight Monocular Depth Estimation Beyond Straightforward Scaling">RePDepth: Redesigning Lightweight Monocular Depth Estimation Beyond Straightforward Scaling</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="MonoManiac: A Discriminative Method for Flying-Pixel-Free Monocular Metric Geometry Estimation Without Compromising Surface Smoothness">MonoManiac: A Discriminative Method for Flying-Pixel-Free Monocular Metric Geometry Estimation Without Compromising Surface Smoothness</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">2 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="AffineUp: Rethinking Feature Upsampling through Supervision and Representation">AffineUp: Rethinking Feature Upsampling through Supervision and Representation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Semantic Segmentation Through Aligned Generation">Semantic Segmentation Through Aligned Generation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="FoundationFlow: Simple, Direct, and Zero-Shot Scene Flow Estimation">FoundationFlow: Simple, Direct, and Zero-Shot Scene Flow Estimation</span></li><li><span class="dpr-home-dashboard-paper-title" title="MINDI: The Missing Instance Dimension in Visual Foundation Models">MINDI: The Missing Instance Dimension in Visual Foundation Models</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
 </section>
 </div>
 
