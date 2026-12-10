@@ -1,0 +1,1645 @@
+Defocus-Informed Monocular Metric Depth Estimation with a Large-Scale
+Light-Field Dataset
+Bhuvanesh Murali1
+Tianfu Wang1
+Haoming Cai1
+Adithya Pediredla2
+Christopher Metzler1
+1University of Maryland, College Park
+2Dartmouth College
+Abstract
+Estimating depth from a single image is a fundamental
+problem in computer vision. Most modern monocular met-
+ric depth estimation methods operate on all-in-focus (AIF)
+images and rely heavily on semantic cues to infer scene ge-
+ometry. However, these approaches often fail when seman-
+tic information is insufficient to determine the physical size
+of objects, leading to an inherent depth-scale ambiguity that
+makes monocular depth estimation from AIF images under-
+determined.
+It is well known that defocus blur encodes metric depth
+information—this is the key insight behind depth-from-
+defocus. Despite this, remarkably few monocular depth es-
+timation algorithms are able to effectively exploit defocus
+information from a single image. We argue that this limi-
+tation stems primarily from the difficulty of generating pho-
+torealistic defocused training data. Most existing depth es-
+timation models are trained using RGB-D datasets, which
+lack the information needed to accurately reproduce defo-
+cus effects around occlusions, reflections, and other com-
+plex optical phenomena.
+In this work, we develop and train a defocus-aware
+monocular depth estimation model that leverages defocus
+cues to recover accurate metric depth. Central to our ap-
+proach is a large-scale light-field training dataset synthe-
+sized from real-world videos, which enables realistic ren-
+dering of defocus and improved depth estimation perfor-
+mance.
+1. Introduction
+Monocular metric depth estimation (MMDE) is a funda-
+mental imaging and vision task to predict accurate met-
+ric depth information for a scene from a singular camera
+viewpoint.
+Accurate depth estimation empowers down-
+stream tasks, like autonomous driving [46], 3D reconstruc-
+tion [53], and robotics [7]. There has been tremendous suc-
+cess in the closely related problem of monocular (or ordi-
+nal) depth estimation through the use of contextual clues
+and occlusion-based information. Foundation models, like
+Marigold [19], demonstrate state-of-the-art performance on
+affine-invariant depth estimation by leveraging these se-
+mantic cues.
+In contrast, MMDE is an inherently difficult and under-
+specified problem due to depth-scale ambiguity: a small
+nearby object and a larger distant object can produce iden-
+tical projections on a monocular image sensor (see Fig-
+ure 1). Most modern MMDE solutions rely on an all-in-
+focus (AIF) image to describe the scene and predict the met-
+ric depth [19, 50]; however, this hinders accurate estima-
+tion of physical depth scale and accuracy due to the afore-
+mentioned ambiguity.
+Modern methods improve metric
+prediction performance by using relative-to-metric transfer,
+camera-aware formulations, and large-scale data [1, 2, 30],
+which rely on non-physical cues to solve the inherently un-
+derdetermined problem.
+Defocus blur offers a principled solution out of this am-
+biguity. Through the relationship between camera intrinsics
+and the resulting optical blur, defocus directly encodes met-
+ric depth of the scene. This is the core idea behind depth-
+from-defocus methods [14, 28, 47]. This motivates our cen-
+tral hypothesis: combining the strong scene priors of exist-
+ing monocular depth models, such as Marigold, with phys-
+ically grounded, blur-aware context should yield significant
+gains in metric depth accuracy.
+A key obstacle to exploiting this complementarity is
+data. Prior work that exploits defocus [9] simulates blur
+synthetically from RGB-D data (e.g., Intel RealSense cap-
+tures, NYU Depth V2 [29]). This forward-model simula-
+tion is not an accurate approximation of true optical blur:
+it cannot faithfully reproduce depth-discontinuity effects or
+occlusion-induced blur boundaries, both of which depend
+on full knowledge of the 3D scene (see Figure 2). Light
+fields provide an alternative for blur synthesis that is more
+realistic and sidesteps the pitfalls of depth-based blur syn-
+thesis. By capturing the full 5D plenoptic function, a sin-
+gle light field simultaneously supports physically accurate
+defocus synthesis via the standard refocusing integral and
+dense disparity supervision via stereo extraction. Recent
+advances in feed-forward light-field synthesis further enable
+1
+arXiv:2612.12140v1  [cs.CV]  7 Dec 2026
+
+
+Figure 1. Our defocus-informed depth estimation resolves the scale ambiguity of monocular depth. Left: In an all-in-focus image,
+a small nearby object and a larger distant object can project identically onto the sensor, leaving their depths fundamentally ambiguous;
+defocus blur from a lens camera breaks this ambiguity by physically encoding depth through optics. Right: We illustrate this on a row of
+real-world Russian nesting dolls, where the largest doll is placed farthest from the camera to defeat the semantic size prior that monocular
+methods rely on. The baseline metric depth method (Depth Pro [2]) either predicts the depth order incorrectly or fails to capture the
+structure of the dolls at all, while our method effectively leverages defocus cues from a single defocused image and correctly recovers the
+scene depth ordering and structure.
+large-scale data generation; we build on light-field synthe-
+sis techniques used for bokeh rendering [3], with real-world
+videos derived from DL3DV [25].
+In this work, we exploit this observation to build a blur-
+aware monocular depth estimator. Our method takes a sin-
+gle large-aperture, shallow depth-of-field image as input
+and passes it through a dual-branch latent diffusion architec-
+ture inspired from [39, 44] that jointly predicts a disparity
+map and the corresponding all-in-focus image. The depth
+branch is initialized from Marigold, inheriting its strong ge-
+ometric priors; the scene branch is initialized from Stable
+Diffusion [33], capturing the natural image structure. We
+train on defocused images and disparity maps synthesized
+from our generated light-field dataset, providing physically
+accurate, large-scale paired supervision that generalizes to
+real-world scenes.
+We summarize our contributions as follows: (1) we pro-
+pose and train a blur-aware neural network architecture
+which leverages physical defocus cues from a single defo-
+cus image to accurately predict metric depth, (2) we synthe-
+size high-fidelity defocus through a large-scale light-field
+dataset, ensuring our model generalizes across a broad spec-
+trum of environments, and (3) we demonstrate state-of-the-
+art defocus-informed metric monocular depth estimation.
+2. Related Work
+2.1. Monocular Depth Estimation
+Monocular depth prediction is a long-standing mid-level vi-
+sion task, but recovering accurate metric depth from a sin-
+gle image is fundamentally underdetermined due to depth-
+scale ambiguity.
+Early zero-shot methods such as Mi-
+DaS improved cross-dataset generalization through mixed-
+Figure 2. Synthesis of high-fidelity defocus. While RGB-D-
+based simulations often fail to accurately render occluded objects,
+light-field rendering correctly captures these regions—evidenced
+by the realistic ”halo” effect around occluding object boundaries.
+This approach more faithfully replicates physical optical phenom-
+ena, resulting in significantly higher visual fidelity.
+dataset training [31], while later models such as ZoeDepth,
+UniDepth, Depth Anything, Depth Anything V2, and
+Depth Pro further improved robustness using relative-to-
+metric transfer, camera-aware formulations, large-scale
+data, and stronger transformer backbones [1, 2, 30, 49, 50].
+Diffusion-based approaches repurpose or adapt generative
+priors for dense geometric prediction, demonstrating that
+image-generation backbones encode useful semantic and
+structural cues for monocular depth [8, 11, 12, 15, 19].
+These foundation models provide strong global geometry
+priors, yet their depth predictions still rely on data-driven
+semantic cues to resolve scale and degrade when those cues
+are ambiguous or unreliable. Our work addresses this by in-
+corporating physical defocus cues from a single defocused
+image, providing a principled signal for metric scale that
+complements learned semantic priors.
+2
+
+
+2.2. Defocus Cues in Metric Depth Estimation
+Defocus cues provide physically grounded depth informa-
+tion that can resolve the scale ambiguity inherent to monoc-
+ular depth estimation, motivating a line of work that lever-
+ages focal stacks or aperture-varied image pairs as input.
+A main line of work estimates dense metric depth from
+a full focal stack [10, 28, 35, 43, 47], although these
+methods are typically trained and evaluated in-domain on
+small benchmarks such as DDFF [13] or synthetic focal
+stacks from NYU [36], limiting generalization. Zuo et al.
+[57] address this with a transformer-based architecture that
+achieves strong zero-shot depth from a focal stack input.
+A related line of work modifies the capture optics them-
+selves, using coded apertures or learned phase masks to en-
+gineer point-spread functions that produce more informa-
+tive blur [5, 18, 21, 45]. These approaches improve depth
+recoverability but require specialized hardware. For few-
+shot/single-shot depth from defocus, Talegaonkar et al. [38]
+repurpose Marigold for zero-shot metric depth on a pair of
+all-in-focus and defocused data, but rely on per-scene opti-
+mization that precludes real-time use, while Lin et al. [24]
+recover absolute depth from a single defocused image by fit-
+ting a parametric blur model under hand-crafted scene pri-
+ors. In contrast, our method forgoes per-scene optimization
+and leverages the strong visual priors of a pretrained diffu-
+sion model, trained on defocused images synthesized from
+real light-field data to combine physically accurate bokeh
+simulation with strong prior generalization.
+2.3. Diffusion-Based Image Decomposition
+Diffusion models [17, 33] have recently become a strong
+prior for decomposing images into physically or semanti-
+cally meaningful intrinsic components. In intrinsic decom-
+position and inverse rendering, prior work has used dif-
+fusion to estimate albedo, materials, and lighting-related
+properties from single or multiple views, including ma-
+terial decomposition, RGB-to-intrinsic translation, albedo
+estimation, and arbitrary-view inverse rendering [4, 6,
+19, 20, 23, 37, 52, 56].
+For geometry-oriented de-
+composition, diffusion has also been applied to surface
+normal estimation, improving stability and accuracy un-
+der challenging appearance variations, including transpar-
+ent objects [16, 26, 51].
+Beyond intrinsic and geomet-
+ric factors, diffusion models have been used for reflec-
+tion removal and layered image decomposition, separating
+transmission/reflection components or decomposing alpha-
+composited images into editable foreground and back-
+ground layers [27, 41, 48, 54]. Flash-Split [39] addresses
+reflection separation from flash/no-flash image pairs us-
+ing a dual-branch latent diffusion architecture with cross-
+attention for transmitted/reflected component separation
+and a cross-latent decoder for restoring high-frequency de-
+tails. SLURPP [44] extends this dual-branch latent diffu-
+Figure 3. Dual-branch architecture. The dual-branch architec-
+ture consists of a scene and depth branch which simultaneously
+learn to predict an AIF image and a dense disparity map. The
+model learns a joint representation that leverages the complemen-
+tary relationship between defocus, sharp scene appearance, and
+geometry.
+sion formulation to underwater image restoration, decom-
+posing images into clear, transmission, and backscattering
+components in a unified one-step framework.
+3. Method
+In this work, we propose a blur-aware neural network that
+exploits defocus cues to accurately predict metric depth.
+Our method is grounded in two observations. First, im-
+ages with shallow depth-of-field defocus encode physically
+meaningful depth information. Second, pretrained diffu-
+sion models establish strong visual and geometric priors
+that can be adapted for structured prediction tasks with min-
+imal task-specific training.
+Given a single large-aperture, shallow depth-of-field im-
+age, our model jointly predicts a disparity map and an
+AIF image through a dual-branch latent diffusion architec-
+ture inspired from [39, 44]. The depth branch is initial-
+ized from a pretrained monocular depth diffusion model
+Marigold [19]. The scene branch is initialized with a pre-
+trained text-to-image diffusion model Stable Diffusion [33].
+Cross-attention between the two branches allows geometric
+and appearance cues to reinforce one another during predic-
+tion.
+We now describe the four main components of our ap-
+proach: (1) the model architecture, (2) the construction of
+realistic defocused image training data from light fields, (3)
+the generation of disparity supervision from stereo views
+derived from the same underlying light field, and (4) the
+conversion from disparity to metric depth using optical in-
+formation.
+3.1. Our Model
+3.1.1. Our Core Intuition
+Our central idea is to exploit the complementary relation-
+ship between defocus and scene geometry.
+A shallow
+depth-of-field image encodes depth-dependent blur cues
+that are not available in a single AIF image. In particular,
+3
+
+
+objects at different depths transition into and out of focus
+providing a physically informative representation for depth
+estimation. Simultaneously, the strong priors of the foun-
+dation model backbone and the geometric structure of the
+captured image provide sufficient semantic information to
+recover the underlying AIF appearance of the scene. The
+underlying AIF appearance further informs accurate metric
+depth estimation and sharpens the metric depth map. This
+motivates a joint prediction framework in which the model
+takes the defocused image as input and simultaneously es-
+timates both the disparity map and the corresponding AIF
+image.
+Our design is inspired from SLURPP [11, 39, 44]: pre-
+trained latent diffusion models contain strong priors that
+can be repurposed for structured vision tasks through direct
+task-specific fine-tuning. In our case, the two target outputs
+lie in closely related but distinct spaces. The AIF output
+lies on the manifold of natural images, while the disparity
+output lies on the manifold of dense geometric predictions.
+We therefore adopt a dual-branch architecture that injects
+different pretrained priors into each branch while allowing
+the two branches to exchange information throughout pre-
+diction. This is particularly appropriate here because scene
+appearance and disparity are strongly coupled: sharp scene
+structure helps localize depth discontinuities, while dispar-
+ity helps explain the depth-varying blur observed in the in-
+put image.
+3.1.2. Architecture Design
+We adopt a dual-branch architecture inspired from [39, 44]
+for this joint prediction, comprising a depth estimation
+branch to estimate pixel-level disparity and a scene branch
+to predict the overall in-focus scene. The depth estimation
+branch is initialized from a pretrained monocular depth esti-
+mation diffusion model [19] and the scene branch is initial-
+ized from a pretrained text-to-image diffusion model [33].
+Both of these provide strong priors on natural images in
+their respective task spaces.
+Given an input defocus image, we first encode the image
+into a latent representation using the frozen VAE encoder
+inherited from Stable Diffusion [33]. This latent represen-
+tation is then processed by a dual-branch UNet architecture
+with inter-branch cross-attention. Since both outputs are
+predicted from the same latent input and coupled through
+cross-attention, the model learns a joint representation that
+leverages the complementary relationship between defocus,
+sharp scene appearance, and geometry. This architecture
+preserves the efficiency and prior-injection advantages of
+SLURPP while adapting them to the task of monocular dis-
+parity estimation from a defocus image. In predicting pixel-
+wise disparity, we hypothesize that iterative denoising is not
+significant for better performance as the data distribution of
+the predicted image is narrow and peaks at the ground truth
+in comparison to the general text-to-image generation task
+with a much wider distribution. This allows us to choose a
+pipeline that removes this stochasticity from the process and
+predict directly with a single-step inference. We leverage
+inter-branch cross-attention to exchange mutual cues across
+the complementary relationship between metric depth and
+the AIF image.
+3.1.3. Training Procedure
+We train our model by fine-tuning the dual-branch la-
+tent diffusion network to jointly predict the all-in-focus
+(AIF) image and disparity map from the defocused image.
+The scene branch predicts the AIF latent, while the depth
+branch predicts the disparity latent, with inter-branch cross-
+attention allowing the two branches to exchange appearance
+and geometry cues. We supervise both the AIF prediction
+and disparity using image-quality losses based on PSNR,
+SSIM, and LPIPS, and an ℓ1 loss:
+L = λ1LImage Quality + λ2∥ˆd −d∥1.
+(1)
+At inference time, the model predicts both AIF and disparity
+in a single feed-forward pass.
+3.2. Our Dataset
+3.2.1. Light-Field Data
+Training a model to estimate the disparity from defocus
+cues requires large-scale paired data: realistic defocus im-
+agery as input and accurate disparity maps as supervision.
+RGB-D datasets offer an intuitive data source, but syn-
+thesizing defocus blur from depth maps is prone to edge
+bleeding and boundary artifacts when depth estimates are
+inaccurate. Real-world RGB-D captures are also limited
+in scale. Instead, light-field data offers a principled alter-
+native. A single light field simultaneously enables phys-
+ically grounded defocused image synthesis and geometric
+disparity extraction, completely free from depth estimation
+errors. Furthermore, recent advances in feed-forward 3D
+reconstruction show that synthetically generated light fields
+already capture rich, physically consistent scene informa-
+tion [3]. This framework facilitates high-volume data syn-
+thesis, providing the extensive, high-fidelity datasets nec-
+essary for robust task performance.
+We therefore build
+our dataset following the technique from Vid2Bokeh [3],
+a large-scale, physically consistent light-field dataset con-
+structed from real-world videos.
+In our dataset, each scene is represented as a dense
+25 × 25 grid of sub-aperture views, forming a light field
+L(u, v, s, t, c). Here (u, v) are angular coordinates on the
+aperture plane, (s, t) are spatial pixel coordinates, and c in-
+dexes color channels. The dataset spans over 3,000 real-
+world scenes (at 960 × 540 pixels) from DL3DV [25] with
+diverse environments and depth ranges, providing the scale
+and physical realism necessary for large-scale depth estima-
+tion training.
+4
+
+
+Figure 4. Focal length standardization process. Illustration of
+the focal length standardization process discussed in Section 3.2.2.
+Left (FOV Perspective): Shows three steps in the process that
+transform the captured image (step 1). In the second step, we re-
+duce the focal length and inherently increase the field of view of
+the image by scaling and downsampling appropriately. Then, in
+the final step, we crop the image to ensure training images have
+the same dimensions and pixel count. Right (Pixel-space View):
+Illustrates the same process in pixel-space for an alternative per-
+spective.
+3.2.2. Focal Length Standardization
+Each scene is provided with a camera calibration derived
+from COLMAP SfM [34] and associated camera poses. The
+preparation pipeline undistorts the images and standardizes
+their intrinsics, specifically the focal length. This standard-
+ization is necessary to generate a dataset with a consistent
+relationship between geometry, parallax, and image forma-
+tion; conversely, if focal lengths vary, the same scene ge-
+ometry and camera displacements can produce different,
+uncorrelated image disparities and defocus blur. We trans-
+formed all images to the shortest focal length (geometrically
+determined to be 400 pixels) followed by cropping to a stan-
+dard image size of 800 × 448 pixels. These transformations
+were implemented using fractional cropping and Lanczos
+resampling, with the intrinsics updated consistently. Fig-
+ure 4 showcases the process.
+3.2.3. Focal Stack Synthesis
+We used pretrained LaCT novel-view synthesis [55] to ren-
+der a regular camera array in normalized scale from 20 con-
+ditioning images. We construct a dense 25 × 25 array of
+parallel cameras, centered on frame 10, to compute a dense
+lightfield. We select a camera spacing of 0.01 in normal-
+ized scene units, which provided stronger parallax for stereo
+estimation and defocus synthesis. Note that by generating
+our dataset in normalized scene units, we force our model
+to learn defocus-specific cues rather than rely on semantic
+scene information.
+Given a light field L(u, v, s, t, c), we synthesize focal
+stacks using the standard light-field refocusing formula-
+tion [22] through a circular aperture. A refocused image
+at focal-plane parameter κ and aperture radius a is rendered
+as
+I(s, t, c; κ, a) =
+ZZ
+A(a)
+L(u, v, s + κu, t + κv, c) du dv,
+(2)
+where A(a) denotes the circular integration region of aper-
+ture radius a. For each scene, we fix the aperture radius a
+and uniformly sample 5 focal-plane positions {κi}5
+i=1 span-
+ning the scene depth range, producing a focal stack of 5
+spatially aligned images
+F =
+
+I(s, t, c; κi, a)
+	5
+i=1.
+(3)
+All images in F share the same virtual camera center. They
+are therefore guaranteed to be pixel-wise aligned, directly
+addressing the alignment challenge that limits the scale of
+real-world focal stack datasets.
+For our model training and prediction, we selected a ra-
+dius of 6 camera-grid steps and the second image from this
+focal stack F2 as input, with a shift of 0.5 pixels per camera
+step, as it generated noticeable defocus blur while retaining
+shallow depth of field over portions of the subject.
+3.3. Disparity Maps
+Given our access to large-scale light-field data, ground-truth
+depth annotations are not directly available; however, we
+can automatically generate accurate disparity maps using
+the stereo cues present between paired views of the light
+field. Further, unlike depth, disparity is bounded and does
+not suffer from extreme outlier values. Metric depth Z is
+related to disparity d by Z = fB/d, where f is the camera
+focal length and B is the baseline between camera positions,
+and d denotes the disparity at each pixel. Since disparity and
+inverse metric depth differ only by a scalar, affine transfor-
+mation, we train our model to recover scene disparity and
+convert to metric depth using a consistent affine transforma-
+tion.
+To generate our ground truth disparity, we consider the
+center row of our light field and extract the center and right-
+most views as a wide-baseline stereo pair.
+We find that
+learning-based methods produce denser and more accurate
+disparity maps than classical alternatives. We therefore es-
+timate d using Fast-FoundationStereo [42], a stereo founda-
+tion model that yields dense, high-accuracy estimates. Cru-
+cially, since both the focal stack F and the disparity map d
+are derived from the same underlying light field, they are in-
+herently geometrically consistent, providing reliable paired
+supervision for large-scale training.
+3.4. Disparity to Metric Depth Conversion
+Our model predicts disparity in normalized synthetic scene
+coordinates, which does not directly correspond to metric
+distances. To accurately interpret these predictions on real
+5
+
+
+captures, we use defocus as a connection between the train-
+ing defocus renderer and real camera. A predicted dispar-
+ity corresponds to a defocus radius in the synthetic images,
+which we equate to the radius produced by an ideal thin lens
+blur. This correspondence can be written as
+αR
+
+γ ˆd −ρ
+
+= β
+ 1
+Z −1
+s
+
+,
+β = Fcf
+2N ,
+(4)
+where ˆd is the predicted disparity, Z is the metric depth,
+and s is the real camera’s focus distance. The synthetic
+parameters R, γ, ρ denote the aperture radius factor, dis-
+parity decoding factor, and the refocusing shift, respec-
+tively.
+The real-camera parameters Fc, f, N denote the
+focal-length conversion to pixels, physical focal length, and
+f-number. Rearranging yields an affine transformation in
+inverse depth,
+Z =
+1
+c ˆd + b
+,
+c = αRγ
+β
+,
+b = 1
+s −αRρ
+β
+.
+(5)
+For a specified capture setting, the conversion coefficients
+follow from renderer and camera metadata allowing the pre-
+dicted disparity to be directly converted to metric depth.
+The supplementary material provides the full derivation.
+4. Experimental Results
+4.1. Experimental Setup
+For our pretrained backbones, we use Stable Diffusion V2
+(SDV2) [33] for the scene branch and Marigold [19] for our
+depth branch initialization. The VAE weights are initialized
+using the SDV2 pretrained weights. We trained the model
+on a single NVIDIA A6000 GPU starting at a learning rate
+of 10−5 with an exponential decay. We train at an image
+resolution of 384 × 384. The total training ran for 1.5 days.
+For training data, we synthesize data as described in Sec-
+tion 3.2 for 3,000 scenes from the DL3DV [25] dataset.
+For each scene, we select 20 frames to perform novel-view
+synthesis and generate our light field centered on the 10th
+frame. We separate the dataset into 282 validation scenes,
+139 test scenes, and the remainder as training scenes.
+For generation of the focal stack and defocus images,
+we used shift factors κ ranging from 0 to 2.5 in 0.5 incre-
+ments with an aperture radius a of 6. Ultimately, a factor of
+κ = 0.5 resulted in the most robust blur and resultant depth
+prediction.
+4.2. Evaluation Metrics
+Our model predicts disparity, which is inversely propor-
+tional to the metric depth of the scene. In order to properly
+evaluate against metric depth datasets, we use the conver-
+sion described in Section 3.4.
+We report conventional depth metrics:
+Abs-Rel, de-
+fined as
+1
+M
+PM
+i=1
+|ai−di|
+di
+, which captures the average rel-
+ative depth error, and δ1, the proportion of pixels for which
+max(ai/di, di/ai) < 1.25. More accurate recovery of
+metric depth and improved performance corresponds to
+lower Abs-Rel and higher δ1. We also report standard met-
+rics MAE and RMSE.
+We report experimental results and metrics of our
+method and baselines on the ZEDD [57] dataset as it is the
+only large, experimentally-captured, high-quality and real-
+world benchmark dataset for DfD with paired ground-truth
+depth data for evaluation.
+4.3. Converting to Metric Depth
+Metric depth Z is inversely related to disparity d by focal
+length f and baseline B expressed as Z = fB/d. We de-
+rive a relationship to convert our predicted disparity ˆd to
+metric depth Z in Section 3.4. For the real-world dataset
+ZEDD, we select the aperture and focus setting for evalu-
+ation using proportional relationship between out synthesis
+and ZEDD’s focus sweep, empirical validation depth accu-
+racy together with visual inspection of the real inputs for
+similarity to the training images’ defocus characteristics.
+This procedure selected f/2 and focus run 7 (s = 4.884
+m). We then computed the corresponding depth-conversion
+coefficients from the ZEDD camera metadata [57].
+4.4. Baseline Comparison
+We compare our model performance to state-of-the-art
+models for both monocular affine-invariant depth es-
+timation and metric depth estimation.
+The affine-
+invariant depth estimation models we compare to are
+DepthAnythingV2 [50], which predicts inverse depth,
+and Marigold [19], which directly predicts depth.
+The
+metric depth estimation baselines are DepthAnythingV2-
+Metric [50] and DepthPro [2]. We compare these baselines
+on both monocular defocus imagery (f/2) and all-in-focus
+imagery (f/16). We also include results from FOSSA [57],
+the leading model on the ZEDD benchmark, which requires
+a full five-image focal stack.
+4.5. Evaluation on Real World Dataset
+Recent work in zero-shot depth from defocus released a new
+real-world data benchmark ZEDD [57] containing a nine
+image focal stack of images with in-focus planes ranging
+from 0.8 meters to 8 meters. Additionally, images are cap-
+tured at aperture sizes f/1.4, f/2, f/2.8, f/4.0, f/5.6, and
+f/16. The benchmark releases a 50 image set with anno-
+tated ground truth images captured from LIDAR.
+For our evaluation, we compared the f/2 aperture and
+the image captured with a depth-of-field centered at 4.884
+meters. For the baseline performance on AIF images, we
+use the f/16 image from the dataset. For several methods
+6
+
+
+(DAv2 and Marigold), we also report results after perform-
+ing globally aligned least squares on a small subset of the
+test set and then evaluating the metrics on the remainder of
+the test set. These models predict affine-invariant inverse-
+depth and depth, implying they will not be scale-accurate,
+so performing least squares allows them to better calibrate
+to the benchmark for a fairer comparison. Results are shown
+in Table 1.
+Our method outperforms all monocular baselines,
+achieving a 30.8% reduction in absolute relative difference
+and a 30.1% improvement in the δ1 score compared to the
+next best monocular method (DepthPro). It is important to
+note that our model does not beat the FOSSA methodol-
+ogy [57]; however, it is important to note that FOSSA re-
+quires a full five-image focal stack, which is significantly
+more information than our monocular defocus-informed
+model. Still, it is worth noting that our monocular method
+closes the gap to within 5.9 percentage points on δ1 when
+compared to the FOSSA (ViT-S) multi-image method.
+Further, These results validate the zero-shot generaliza-
+tion capabilities of our approach across unseen, real-world
+scenes and underscore the efficacy of blur-aware neural net-
+works in recovering high-fidelity depth estimates. Notably,
+DepthPro [2] yields more accurate depth predictions on de-
+focus images than on AIF images. This suggests that the
+network is implicitly leveraging blur-aware defocus cues,
+further reinforcing the critical role of defocus information
+in achieving precise metric depth estimation.
+4.6. Qualitative Comparisons
+Qualitative performance of our model relative to baselines
+is presented in Figure 5. As the results demonstrate, our
+approach captures the fine-grained structure of the scene
+with high fidelity. Notably, our depth reconstructions ex-
+hibit sharp edges and resolve additional objects that base-
+lines and ground truth sometimes omit.
+Detailed cutout
+comparisons in Figure 6 further highlight the efficacy of our
+blur-aware model, which successfully recovers intricate de-
+tails such as chair legs and auditorium seating.
+4.7. Ablations
+4.7.1. Training on Experimental Light fields
+To demonstrate the gain from our dataset, we trained our
+model architecture on an experimentally captured light-field
+dataset with paired depth ground truth. The DDFF [14]
+dataset was one of the largest datasets that met this crite-
+ria. We trained a dual-branch model on the DDFF dataset
+and evaluated on Zedd. In Table 2, we see that a model
+trained our dataset out-performs the experimental light-field
+dataset. This demonstrates the effectiveness of our dense,
+synthetic light-field approach to generating accurate defo-
+cus blur.
+Methods
+Abs-Rel ↓
+δ1 ↑
+RMSE ↓
+MAE ↓
+Monocular Depth from Defocus
+DAv2
+1.0069
+0.0006
+5.2467
+3.4751
+DAv2 (LS)
+0.6034
+0.2505
+2.0142
+1.7223
+Marigold
+0.8618
+<0.0001
+3.2530
+3.0626
+Marigold (LS)
+0.5428
+0.3334
+2.0053
+1.7121
+DepthPro
+0.2118
+0.6343
+0.9280
+0.7410
+Ours
+0.1466
+0.8251
+0.8553
+0.6401
+Monocular All-in-Focus
+DAv2
+1.0014
+0.0002
+4.8800
+3.4545
+DAv2 (LS)
+0.6050
+0.2464
+2.0301
+1.7367
+Marigold
+0.8494
+<0.0001
+3.2314
+3.0389
+Marigold (LS)
+0.5724
+0.2960
+2.0739
+1.7892
+DepthPro
+0.2473
+0.4552
+0.9906
+0.8713
+DAv2-Metric
+0.3323
+0.1864
+1.3731
+1.2597
+Focal Stack Defocus
+FOSSA (ViT-S)
+0.0977
+0.8843
+0.5340
+0.6610
+FOSSA (ViT-B)
+0.0892
+0.9179
+0.5430
+0.9880
+Table 1. Comparison of methods on ZEDD benchmark. Eval-
+uation of dual-branch architecture performance and baselines on
+ZEDD benchmark evaluated at f/2 and in-focus distance 4.884
+meters.
+Additionally, shows performance of baselines on AIF
+images. Note: models with (LS) beside them had a global least
+squares alignment performed using a subset of 20 images and then
+ran metrics on the remainder of the test set. This was due to them
+being unable to directly predict metric depth on raw uncalibrated
+outputs. FOSSA metrics are taken from their manuscript [57].
+Methods
+Abs-Rel ↓
+δ1 ↑
+RMSE ↓
+MAE ↓
+DDFF
+0.4292
+0.3406
+1.7224
+1.4094
+Our Dataset
+0.1466
+0.8251
+0.8553
+0.6401
+Table 2. Comparison of method on experimental light fields
+versus synthetic. Performance of our dual-branch architecture
+when trained only on experimentally captured light fields in the
+DDFF dataset compared to when trained on our synthetically gen-
+erated defocus dataset. These metrics are computed on the ZEDD
+benchmark.
+4.7.2. Performance on Defocus Blur and AIF Image
+Methods
+Abs-Rel ↓
+δ1 ↑
+RMSE ↓
+MAE ↓
+AIF
+0.4002
+0.3499
+2.4582
+1.4963
+Defocus
+0.1466
+0.8251
+0.8553
+0.6401
+Table 3. Comparison of AIF and blur-aware model perfor-
+mance Evaluation of a blur-aware and AIF version of our dual-
+branch model architecture. This demonstrates that our blur-aware
+model leverages the physical cues in the image to more accurately
+predict depth.
+7
+
+
+Figure 5. Qualitative performance versus baselines on ZEDD benchmark. Our model accurately predicts the metric scale depth of the
+scene and exceeds the performance of the other baselines. Additionally, our model is capable of recovering significantly more detail than
+the other baseline models from defocus input images. These results are showcased on the ZEDD [57] benchmark.
+Figure 6. Model performance on details. Our model demon-
+strates capability to recover detail in scenes. Above cutouts dis-
+play fine qualitative detail in scenes recovered by our model from
+a defocused input.
+We evaluated the impact of depth cues by comparing
+model performance using a model trained on defocused in-
+puts against one trained on AIF images. Our results, sum-
+marized in Table 3, reveal that models utilizing defocus blur
+significantly outperform those using AIF images. This sub-
+stantial margin suggests that the defocus cue provides criti-
+cal geometric information that the model successfully lever-
+ages for improved accuracy. To ensure a fair comparison,
+all metrics were computed on the real-world ZEDD dataset.
+Further, this showcases that our blur-aware model is lever-
+aging the physical cues to learn improved depth accuracy
+and not merely sharpening edges.
+5. Limitations
+The use of defocus cues in our blur-aware model enabled
+accurate metric depth recovery in scenes. This suggests that
+denser depth predictions can be recovered by the use of ad-
+ditional defocus cues through a focal stack. Initial experi-
+mentation demonstrates promising results on depth recov-
+ery from a full focal stack; however, further investigation is
+needed.
+Additionally, our method leverages shallow depth-of-
+field to predict accurate depth estimates. This requires cap-
+ture with large aperture lenses, which are often used in
+low-light settings. As a consequence, our method could be
+adopted and applied for accurate depth estimation in set-
+tings like low-light photography where large-aperture pho-
+tography is the standard. We did not explore this in our
+work above, but see it as a viable extension for the future.
+6. Conclusion
+We presented a defocus-informed approach to monocu-
+lar metric depth estimation that resolves the depth-scale
+ambiguity of all-in-focus inputs by exploiting physically
+grounded blur cues.
+Our dual-branch single-step diffu-
+sion model jointly predicts disparity and an all-in-focus im-
+age from a single shallow-depth-of-field capture, trained
+on physically accurate defocus images synthesized from
+generated light fields. Across the real-world ZEDD [57]
+8
+
+
+benchmark, our method outperforms state-of-the-art base-
+line models. Ablations confirm the performance gains stem
+from leveraging the blur cue rather than appearance alone.
+Promising extensions include full focal-stack inputs and ap-
+plications to low-light photography, where wide apertures
+are already the norm.
+LLM Usage Statement
+In preparation of this work, Gemini and GPT-6.1 were
+used to polish wording and improve clarity across the
+manuscript. They were also used to gather feedback on lay-
+out and formatting refinements to figures and tables. GPT-
+6.1 was used through Codex to assist with scripts for man-
+aging and launching experiments and optimizing compute
+resource utilization. GPT-6.1 was also used to iterate on
+and verify mathematical derivations. All outputs were re-
+viewed and independently verified by the authors, who take
+full responsibility for the contents of this paper.
+References
+[1] Shariq Farooq Bhat, Reiner Birkl, Diana Wofk, Peter
+Wonka, and Matthias M¨uller.
+Zoedepth: Zero-shot trans-
+fer by combining relative and metric depth. arXiv preprint
+arXiv:2302.12288, 2023. 1, 2
+[2] Aleksei Bochkovskii, Ama¨el Delaunoy, Hugo Germain,
+Marcel Santos, Yichao Zhou, Stephan R. Richter, and
+Vladlen Koltun. Depth pro: Sharp monocular metric depth in
+less than a second. arXiv preprint arXiv:2410.02073, 2024.
+1, 2, 6, 7
+[3] Haoming Cai, Zhoutong Zhang, Christopher Metzler, and
+Shumian Xin. Large-scale light field synthesis from videos
+enables geometrically consistent bokeh editing. In European
+Conference on Computer Vision (ECCV), 2026. 2, 4
+[4] Chris Careaga and Ya˘gız Aksoy. Colorful diffuse intrinsic
+image decomposition in the wild.
+ACM Transactions on
+Graphics, 2024. 3
+[5] Julie Chang and Gordon Wetzstein. Deep optics for monocu-
+lar depth estimation and 3d object detection. In Proceedings
+of the IEEE/CVF international conference on computer vi-
+sion, pages 10193–10202, 2019. 3
+[6] Hala Djeghim, Nathan Piasco, Luis Rold ao, Moussab Ben-
+nehar, Dzmitry Tsishkou, C´eline Loscos, and D´esir´e Sidib´e.
+Sail: Self-supervised learning of lighting-invariant represen-
+tations from real images with a latent diffusion model. In
+WACV, 2026. 3
+[7] Xingshuai Dong, Matthew A. Garratt, Sreenatha G. Ana-
+vatti, and Hussein A. Abbass. Towards real-time monocular
+depth estimation for robotics: A survey. IEEE Transactions
+on Intelligent Transportation Systems, 23(10):16940–16961,
+2022. 1
+[8] Xiao Fu, Wei Yin, Mu Hu, Kaixuan Wang, Yuexin Ma, Ping
+Tan, Shaojie Shen, Dahua Lin, and Xiaoxiao Long. Geowiz-
+ard: Unleashing the diffusion priors for 3d geometry esti-
+mation from a single image.
+In European Conference on
+Computer Vision (ECCV), pages 241–258. Springer, 2024. 2
+[9] Ashkan Ganj, Hang Su, and Tian Guo. Hybriddepth: Ro-
+bust metric depth fusion by leveraging depth from focus and
+single-image priors. In Proceedings of the Winter Confer-
+ence on Applications of Computer Vision (WACV), pages
+973–982, 2025. 1
+[10] Ashkan Ganj, Hang Su, and Tian Guo. HybridDepth: Ro-
+bust metric depth fusion by leveraging depth from focus and
+single-image priors. In Proceedings of the IEEE/CVF Win-
+ter Conference on Applications of Computer Vision (WACV),
+pages 973–982, 2025. 3
+[11] Gonzalo Martin Garcia,
+Karim Abou Zeid,
+Christian
+Schmidt, Daan De Geus, Alexander Hermans, and Bastian
+Leibe.
+Fine-tuning image-conditional diffusion models is
+easier than you think. In Proceedings of the Winter Con-
+ference on Applications of Computer Vision, pages 753–762,
+2025. 2, 4
+[12] Ming
+Gui,
+Johannes
+Schusterbauer,
+Ulrich
+Prestel,
+Pingchuan Ma, Dmytro Kotovenko, Olga Grebenkova,
+Stefan Andreas Baumann, Vincent Tao Hu, and Bj¨orn Om-
+mer. Depthfm: Fast generative monocular depth estimation
+with flow matching. In Proceedings of the AAAI Conference
+on Artificial Intelligence, pages 3203–3211, 2025. 2
+[13] Caner Hazirbas, Sebastian G. Soyer, Marc C. Staab, Laura
+Leal-Taixe, and Daniel Cremers. Deep depth from focus. In
+Asian Conference on Computer Vision (ACCV), pages 525–
+541, 2018. 3
+[14] C. Hazirbas, S. G. Soyer, M. C. Staab, L. Leal-Taix´e, and D.
+Cremers. Deep depth from focus. In Asian Conference on
+Computer Vision (ACCV), 2018. 1, 7
+[15] Jing He, Haodong Li, Wei Yin, Yixun Liang, Leheng Li,
+Kaiqiang Zhou, Hongbo Zhang, Bingbing Liu, and Ying-
+Cong Chen.
+Lotus:
+Diffusion-based visual foundation
+model for high-quality dense prediction.
+arXiv preprint
+arXiv:2409.18124, 2024. 2
+[16] Zexin He, Tengfei Wang, Xin Huang, Xingang Pan, and Zi-
+wei Liu. Neural lightrig: Unlocking accurate object normal
+and material estimation with multi-light diffusion. In CVPR,
+2025. 3
+[17] Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising dif-
+fusion probabilistic models. Advances in neural information
+processing systems, 33:6840–6851, 2020. 3
+[18] Hayato Ikoma, Cindy M Nguyen, Christopher A Metzler, Yi-
+fan Peng, and Gordon Wetzstein. Depth from defocus with
+learned optics for imaging and occlusion-aware depth esti-
+mation. In 2021 IEEE International Conference on Compu-
+tational Photography (ICCP), pages 1–12. IEEE, 2021. 3
+[19] Bingxin Ke, Kevin Qu, Tianfu Wang, Nando Metzger,
+Shengyu Huang, Bo Li, Anton Obukhov, and Konrad
+Schindler.
+Marigold: Affordable adaptation of diffusion-
+based image generators for image analysis, 2025. 1, 2, 3,
+4, 6
+[20] Peter Kocsis, Vincent Sitzmann, and Matthias Niessner. In-
+trinsic image diffusion for indoor single-view material esti-
+mation. In CVPR, 2024. 3
+[21] Anat Levin, Rob Fergus, Fredo Durang, and Bill Freeman.
+Image and depth from a conventional camera with a coded
+aperture, 2007. 3
+9
+
+
+[22] Marc Levoy and Pat Hanrahan. Light field rendering. In
+Seminal Graphics Papers: Pushing the Boundaries, Volume
+2, pages 441–452. 2023. 5
+[23] Zhibing Li, Tong Wu, Jing Tan, Mengchen Zhang, Jiaqi
+Wang, and Dahua Lin. Idarb: Intrinsic decomposition for
+arbitrary number of input views and illuminations. In ICLR,
+2025. 3
+[24] Jingyu Lin, Xiangyang Ji, Wenli Xu, and Qionghai Dai.
+Absolute depth estimation from a single defocused image.
+IEEE Transactions on Image Processing, 22(11):4545–4550,
+2013. 3
+[25] Lu Ling, Yichen Sheng, Zhi Tu, Wentian Zhao, Cheng Xin,
+Kun Wan, Lantao Yu, Qianyu Guo, Zixun Yu, Yawen Lu,
+et al.
+Dl3dv-10k: A large-scale scene dataset for deep
+learning-based 3d vision. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 22160–22169, 2024. 2, 4, 6
+[26] Longxiang Liu, Yijie Xu, Yuxiang Zhang, et al. Transnor-
+mal: Dense visual semantics for diffusion-based transparent
+object normal estimation. arXiv, abs/2602.00839, 2026. 3
+[27] Zhengyang Lu, Weifan Wang, Tianhao Guo, and Feng Wang.
+Single-image reflection removal via self-supervised diffu-
+sion models. The Journal of Supercomputing, 2025. 3
+[28] Maxim Maximov, Kevin Galim, and Laura Leal-Taixe. Fo-
+cus on defocus: Bridging the synthetic to real domain gap for
+depth estimation. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 1071–1080, 2020. 1, 3
+[29] Pushmeet Kohli Nathan Silberman, Derek Hoiem and Rob
+Fergus.
+Indoor segmentation and support inference from
+rgbd images. In ECCV, 2012. 1
+[30] Luigi Piccinelli, Yung-Hsu Yang, Christos Sakaridis, Mattia
+Segu, Siyuan Li, Luc Van Gool, and Fisher Yu. Unidepth:
+Universal monocular metric depth estimation. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 10106–10116, 2024. 1,
+2
+[31] Ren´e Ranftl,
+Katrin Lasinger,
+David Hafner,
+Konrad
+Schindler, and Vladlen Koltun. Towards robust monocular
+depth estimation: Mixing datasets for zero-shot cross-dataset
+transfer. IEEE Transactions on Pattern Analysis and Ma-
+chine Intelligence, 44(3):1623–1637, 2022. 2
+[32] Mike Roberts, Jason Ramapuram, Anurag Ranjan, Atulit
+Kumar, Miguel Angel Bautista, Nathan Paczan, Russ Webb,
+and Joshua M. Susskind. Hypersim: A photorealistic syn-
+thetic dataset for holistic indoor scene understanding.
+In
+International Conference on Computer Vision (ICCV) 2021,
+2021. 2
+[33] Robin Rombach, Andreas Blattmann, Dominik Lorenz,
+Patrick Esser, and Bj¨orn Ommer. High-resolution image syn-
+thesis with latent diffusion models. CoRR, abs/2112.10752,
+2021. 2, 3, 4, 6
+[34] Johannes
+Lutz
+Sch¨onberger
+and
+Jan-Michael
+Frahm.
+Structure-from-motion revisited.
+In Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2016. 5
+[35] Haozhe Si, Bin Zhao, Dong Wang, Yupeng Gao, Mulin
+Chen, Zhigang Wang, and Xuelong Li. Fully self-supervised
+depth estimation from defocus clue.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 9140–9149, 2023. 3
+[36] Nathan Silberman, Derek Hoiem, Pushmeet Kohli, and Rob
+Fergus.
+Indoor segmentation and support inference from
+RGBD images. In European Conference on Computer Vi-
+sion (ECCV), pages 746–760, 2012. 3
+[37] Shanlin Sun, Yifan Wang, Hanwen Zhang, Yifeng Xiong,
+Qin
+Ren,
+Ruogu
+Fang,
+Xiaohui
+Xie,
+and
+Chenyu
+You.
+Ouroboros: Single-step diffusion models for cycle-
+consistent forward and inverse rendering. In ICCV, 2025.
+3
+[38] Chinmay Talegaonkar, Nikhil Gandudi Suresh, Zachary No-
+vack, Yash Belhe, Priyanka Nagasamudra, and Nicholas An-
+tipa. Repurposing marigold for zero-shot metric depth esti-
+mation via defocus blur cues, 2025. 3
+[39] Tianfu Wang, Mingyang Xie, Haoming Cai, Sachin Shah,
+and Christopher A. Metzler. Flash-split: 2d reflection re-
+moval with flash cues and latent diffusion separation, 2024.
+2, 3, 4
+[40] Wenshan Wang, Delong Zhu, Xiangwei Wang, Yaoyu Hu,
+Yuheng Qiu, Chen Wang, Yafei Hu, Ashish Kapoor, and Se-
+bastian Scherer. Tartanair: A dataset to push the limits of
+visual slam. 2020. 2
+[41] Zitong Wang, Hang Zhao, Qianyu Zhou, Xuequan Lu, Xi-
+angtai Li, and Yiren Song. Diffdecompose: Layer-wise de-
+composition of alpha-composited images via diffusion trans-
+formers. arXiv, abs/2505.21541, 2025. 3
+[42] Bowen Wen, Shaurya Dewan, and Stan Birchfield.
+Fast-
+FoundationStereo:
+Real-time zero-shot stereo matching.
+CVPR, 2026. 5
+[43] Sungmin Woo and Sangyoun Lee. DualFocus: Depth from
+focus with spatio-focal dual variational constraints. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+2025. 3
+[44] Jiayi Wu, Tianfu Wang, Md Abu Bakr Siddique, Md Jahidul
+Islam, Cornelia Fermuller, Yiannis Aloimonos, and Christo-
+pher A Metzler. Single-step latent diffusion for underwater
+image restoration. arXiv preprint arXiv:2507.07878, 2025.
+2, 3, 4
+[45] Yicheng Wu, Vivek Boominathan, Huaijin Chen, Aswin
+Sankaranarayanan, and Ashok Veeraraghavan.
+Phase-
+cam3d—learning phase masks for passive single view depth
+estimation. In 2019 IEEE International Conference on Com-
+putational Photography (ICCP), pages 1–12. IEEE, 2019. 3
+[46] Feng Xue, Guirong Zhuo, Ziyuan Huang, Wufei Fu,
+Zhuoyue Wu, and Marcelo H. Ang.
+Toward hierarchical
+self-supervised monocular absolute depth estimation for au-
+tonomous driving applications. In 2020 IEEE/RSJ Interna-
+tional Conference on Intelligent Robots and Systems (IROS),
+pages 2330–2337, 2020. 1
+[47] Fengting Yang, Xiaolei Huang, and Zihan Zhou. Deep depth
+from focus with differential focus volume. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 12642–12651, 2022. 1, 3
+[48] Jinrui Yang, Qing Liu, Yijun Li, Soo Ye Kim, Daniil Pakho-
+mov, Mengwei Ren, Jianming Zhang, Zhe Lin, Cihang Xie,
+10
+
+
+and Yuyin Zhou. Generative image layer decomposition with
+visual effects. In CVPR, 2025. 3
+[49] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth anything: Unleashing
+the power of large-scale unlabeled data. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 10371–10381, 2024. 2
+[50] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth any-
+thing v2. arXiv:2406.09414, 2024. 1, 2, 6
+[51] Chongjie Ye,
+Lingteng Qiu,
+Xiaodong Gu,
+Qi Zuo,
+Yushuang Wu, Zilong Dong, Liefeng Bo, Yuliang Xiu, and
+Xiaoguang Han. Stablenormal: Reducing diffusion variance
+for stable and sharp normal. ACM Transactions on Graphics,
+2024. 3
+[52] Zheng Zeng, Valentin Deschaintre, Iliyan Georgiev, Yannick
+Hold-Geoffroy, Yiwei Hu, Fujun Luan, Ling-Qi Yan, and
+Miloˇs Haˇsan. Rgb↔x: Image decomposition and synthesis
+using material- and lighting-aware diffusion models. ACM
+Transactions on Graphics, 2024. 3
+[53] Huangying Zhan, Ravi Garg, Chamara Saroj Weerasekera,
+Kejie Li, Harsh Agarwal, and Ian Reid. Unsupervised learn-
+ing of monocular depth estimation and visual odometry with
+deep feature reconstruction.
+In Proceedings of the IEEE
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2018. 1
+[54] Lvmin Zhang and Maneesh Agrawala. Transparent image
+layer diffusion using latent transparency. ACM Transactions
+on Graphics, 2024. 3
+[55] Tianyuan Zhang, Sai Bi, Yicong Hong, Kai Zhang, Fujun
+Luan, Songlin Yang, Kalyan Sunkavalli, William T Freeman,
+and Hao Tan. Test-time training done right. arXiv preprint
+arXiv:2505.23884, 2025. 5
+[56] Rongjia Zheng, Qing Zhang, Chengjiang Long, and Wei-Shi
+Zheng. Dnf-intrinsic: Deterministic noise-free diffusion for
+indoor inverse rendering. In ICCV, 2025. 3
+[57] Yiming Zuo, Hongyu Wen, Venkat Subramanian, Patrick
+Chen, Karhan Kayan, Mario Bijelic, Felix Heide, and Jia
+Deng.
+Zero-shot depth from defocus.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2026. 3, 6, 7, 8, 1, 2, 4
+11
+
+
+Defocus-Informed Monocular Metric Depth Estimation with a Large-Scale
+Light-Field Dataset
+Supplementary Material
+7. Derivation of Disparity to Metric Depth
+Conversion
+In Section 3.4, we establish a relationship to convert directly
+from a disparity prediction to metric depth values. Here, we
+go through the full derivation of this relationship for com-
+pleteness.
+Synthetic refocusing blur.
+Let z denote axial depth in
+normalized synthetic scene units, fs the native synthetic
+focal length, and βs the adjacent virtual-camera spacing.
+Across a stereo baseline spanning M camera spacings, ideal
+stereo disparity ds and normalized disparity ˆd (with normal-
+ization constant C) satisfy
+ds = fsMβs
+z
+,
+ˆd = ds
+C
+=⇒z = fsMβs
+C ˆd
+.
+(6)
+Defining the disparity decoding factor γ ≜C/M, the dis-
+parity between adjacent virtual views is
+q = ds
+M = γ ˆd.
+(7)
+In our light-field refocusing renderer, a virtual view at angu-
+lar coordinate u displaces a scene feature by −qu, while the
+refocusing operator applies a counter-shift of +ρu, leaving
+a residual shift of (ρ −q)u. Integrating over a circular aper-
+ture of radius R yields a blur-support radius of R|q −ρ|, or
+in signed form:
+rs = R(q −ρ) = R
+
+γ ˆd −ρ
+
+.
+(8)
+During training, resizing input images horizontally by
+α (while disparity labels retain native units and center-
+cropping introduces no further scaling) scales the horizontal
+synthetic blur radius to
+rs,x = αR
+
+γ ˆd −ρ
+
+.
+(9)
+Real thin-lens canonical blur.
+Consider a real thin lens
+with physical focal length f, f-number N, entrance-pupil
+diameter D = f/N, and sensor pixel pitch h. For an object
+at metric depth Z and focus distance s, the thin-lens image
+distances are
+vZ =
+fZ
+Z −f ,
+vs =
+fs
+s −f .
+(10)
+By similar triangles, an out-of-focus point at depth Z forms
+a blur circle of diameter D|1 −vs/vZ| on the sensor plane
+at vs. Dividing by 2h converts diameter to radius in pixels,
+and taking signed defocus as positive gives rsensor = D
+2h(1−
+vs/vZ). Substituting D = f/N and the thin-lens identity
+1
+vs −
+1
+vZ = 1
+Z −1
+s yields
+rsensor = vs
+h
+f
+2N
+ 1
+Z −1
+s
+
+.
+(11)
+Zedd captures are warped into a canonical focus
+space [57]. Locally approximating this warp as an isotropic
+scale ws = Fc/(vs/h), where Fc is the canonical focal
+length in output pixels, cancels the focused projection factor
+vs/h and yields
+rc = wsrsensor = β
+ 1
+Z −1
+s
+
+,
+β ≜Fcf
+2N .
+(12)
+Disparity-to-depth conversion and final form.
+Assum-
+ing the network’s predicted ˆd preserves the signed blur re-
+lationship of Eq. (9) on real images, we equate rs,x = rc:
+αR
+
+γ ˆd −ρ
+
+= β
+ 1
+Z −1
+s
+
+.
+(13)
+Solving Eq. (13) for 1/Z gives
+1
+Z = αRγ
+β
+ˆd +
+1
+s −αRρ
+β
+
+,
+(14)
+which rearranges into the affine inverse-depth conversion
+Z =
+1
+c ˆd + b
+,
+c = αRγ
+β
+,
+b = 1
+s −αRρ
+β
+,
+(15)
+where c, b have units of m−1 and Z( ˆdf) = s by construc-
+tion.
+Substituting the parameters from Table 4 gives rs,x =
+68.5 ˆd −2.56875 (with ˆdf = 0.0375) and
+c =
+68.5
+18.5593 ≈3.6909 m−1,
+(16)
+b =
+1
+4.8841 −2.56875
+18.5593 ≈0.06634 m−1,
+(17)
+yielding the final conversion formula:
+Z [m] =
+1
+3.6909 ˆd + 0.06634
+.
+(18)
+1
+
+
+Table 4. Renderer and camera parameters. Zedd evaluation setting
+(f/2, focus distance s).
+Symbol
+Parameter
+Value
+Synthetic Renderer (800×448 →685×384 resize)
+fs, βs
+Native focal length, view spacing
+400 px, 0.01
+M, C
+Stereo baseline span, disparity norm
+12, 160
+γ
+Disparity decoding factor (C/M)
+40/3
+R, ρ
+Aperture radius factor, refocus shift
+6, 0.5 px/step
+α
+Horizontal resize factor (685/800)
+0.85625
+Zedd Camera (1024 px output width, f/2)
+f, N
+Physical focal length, f-number
+0.05 m, 2.0
+Fc
+Canonical focal length (2644.70 × 1024
+1824 )
+1484.74 px
+β
+Canonical optical scale (Fcf/2N)
+18.5593 px · m
+s
+Real focus distance
+4.8841 m
+8. Light-Field & RGBD Rendering
+In this section, we explore the theory behind using light-
+field synthesis and how it captures details that RGBD syn-
+thesis fails to capture, when it comes to simulating defocus
+images as shown in Figure 7.
+Figure 7. Synthesis of high-fidelity defocus. While RGBD-based
+approaches fail to render occluded regions, light-field rendering
+accounts for light rays striking the wider aperture of the lens. By
+tracing these rays, it faithfully reproduces the realistic “halo” ef-
+fect around occluding object boundaries.
+A single RGBD image records the color and depth of
+the first visible surface along each viewing ray. When the
+foreground occluder hides the background light, that light
+is absent from the input. Defocus synthesis therefore lacks
+its contribution unless the hidden content is inferred or sup-
+plied separately.
+Foreground
+occluder
+Background
+light point
+Central ray
+blocked
+Reference
+viewpoint
+Recorded pixel:
+occluder color + depth
+A light field records rays from multiple viewpoints, al-
+lowing offset views to observe background light around
+the occluder. Integrating these rays during defocus synthe-
+sis preserves this background contribution, reproducing the
+blur and glow near the occluder’s silhouette.
+Foreground
+occluder
+Background
+light point
+Central ray
+blocked
+Aperture
+samples
+We demonstrate this concept in Blender and show de-
+focus rendering using our light-field methodology versus
+RGBD synthesis.
+(a) Central RGB AIF
+capture
+(b) Light-field refocus-
+ing
+(c) Single-view RGBD
+refocusing
+Figure 8. Refocusing under occlusion. The light field captures
+background content hidden from the central view, enabling defo-
+cus synthesis that single-view RGBD cannot fully reproduce. This
+is all modeled in Blender.
+Figure 8 compares light-field and single-view RGBD re-
+focusing at 45 cm. In the sharp AIF image (Figure 8a), the
+orange object is partially visible, while the blue object is
+completely hidden behind the right foreground bar. Light-
+field refocusing (Figure 8b) reveals both objects behind the
+defocused bars by combining observations from different
+aperture positions. The RGBD reconstruction (Figure 8c)
+retains observed orange content but misses the blue contri-
+bution, which is absent from its central input. All panels use
+the same crop, exposure, and tone mapping.
+9.
+Comparison
+with
+Training
+on
+RGBD
+Dataset
+In order to evaluate the effectiveness of our large-scale syn-
+thesized light-field dataset, we wanted to compare our dual-
+branch model architecture trained on the light-field dataset
+versus the same architecture trained on defocus cues from
+an RGBD dataset.
+We followed the technique used by
+ZEDD [57] to generate the RGBD dataset in a standardized
+methodology.
+We construct 3,000 paired defocus–all-in-focus (AIF)
+training examples from 1,500 Hypersim [32] indoor views
+and 1,500 TartanAir [40] outdoor views. All 3,000 exam-
+ples are used for training; ZEDD images are excluded from
+2
+
+
+synthesis and training.
+We retain the original RGB im-
+age as the AIF target and express aligned depth as camera-
+axis distance Z in meters. Hypersim’s ray-distance maps
+are converted using the supplied camera intrinsics; Tar-
+tanAir’s depth arrays are used directly. We generate one
+defocused observation per RGBD view using the FOSSA
+CUDA power-exponential PSF renderer [57]. Rendering
+uses a fixed focus distance of s = 1.2 m, aperture N = 1.4,
+exponent p = 2, and a 31 × 31-pixel kernel.
+We adopt the thin-lens CoC and generalized PSF model
+accompanying ZEDD in FOSSA [57]. For depth Z, focus
+distance s, physical focal length f, and f-number N, the
+CoC diameter in meters is
+cphys(Z) = |Z −s|
+Z
+f 2
+N(s −f).
+(19)
+The adopted ZEDD renderer converts this physical di-
+ameter to a radius in pixels:
+r(Z) = cphys(Z)
+2h
+=
+|Z −s|f 2
+2NhZ(s −f).
+(20)
+The implementation adds 10−8 to Z in the denominator for
+numerical stability. For a source pixel y with radius ry, the
+unnormalized power-exponential PSF at offset ξ is
+wy(ξ) = 1
+r2y
+exp
+"
+−2
+∥ξ∥2
+2
+r2y
+p/2#
+.
+(21)
+With p = 2, this is Gaussian-shaped with standard deviation
+ry/2. The same family approaches a disk-shaped profile as
+p →∞, but our training synthesis keeps p = 2 fixed. For
+output pixels, the pinned CUDA implementation accumu-
+lates neighboring source-pixel contributions and normalizes
+them:
+Idef(x) =
+P
+y∈Ax wy(x −y)IAIF(y)
+P
+y∈Ax wy(x −y)
+.
+(22)
+Following synthesis, we apply the same preprocessing as
+in our original training pipeline. To avoid numerical insta-
+bility from large far-field depth values, we train on normal-
+ized inverse depth,
+˜q = Z−1
+Cinv
+,
+Z = (Cinv˜q)−1,
+(23)
+where Z denotes metric depth and Cinv is the upper inverse-
+depth normalization bound. Pixels with invalid source depth
+or Z−1 > Cinv are masked out during training rather than
+clipped into the valid target range [0, 1].
+We evaluate metric-depth predictions across the ZEDD
+dataset, with each model using its fixed metric conversion.
+The RGBD model was trained at f/1.4 and a 1.2 m fo-
+cus distance. Table 5 compares RGBD across its nominal
+training-matched setting (f/1.4, run 2 at 1.199 m), the best
+operating point from an aperture-and-focus sweep (f/2.8,
+run 3 at 1.670 m), and the reference capture (f/2.0, run 7 at
+4.884 m).
+Method
+Selection
+Abs-Rel ↓
+RMSE ↓
+δ1 ↑
+RGBD
+Match
+0.556
+1.950
+0.298
+RGBD
+Sweep
+0.252
+1.214
+0.597
+RGBD
+Ref.
+0.824
+2.635
+0.055
+Ours
+Ref.
+0.147
+0.856
+0.825
+Table 5. Metric-depth results across optical configurations. We
+evaluate the RGBD-trained model (following the ZEDD [57] pro-
+tocol) at its nominal training setting (Match), its best operating
+point from an aperture-and-focus sweep (Sweep), and the refer-
+ence capture used to evaluate our model (Ref.).
+As shown in Table 5, even after selecting its strongest
+optical configuration across an aperture-and-focus sweep,
+RGBD (Sweep) trails Ours (Ref.) by wide margins across
+every metric—exhibiting 71.4% higher Abs-Rel, 41.8%
+higher RMSE, and 22.8 percentage points lower δ1 accu-
+racy. This indicates that light-field synthesis produces more
+faithful defocus blur cues, yielding substantially more ac-
+curate metric-depth predictions.
+10. Comparison of Single versus Dual Branch
+Architectures
+To isolate the impact of joint representation learning, we
+ablate the dual-branch design against a single-branch vari-
+ant. For the single-branch variant, we remove the central
+cross-attention block and train only the depth branch to pre-
+dict disparity, converting the output to metric depth via our
+established derivation under the same training schedule. Ta-
+ble 6 summarizes the quantitative comparison.
+Methods
+Abs-Rel ↓
+δ1 ↑
+RMSE ↓
+Single Branch
+0.1413
+0.7762
+0.9545
+Dual Branch
+0.1467
+0.8250
+0.8562
+Table 6. Comparison of single and dual branch architecture
+performance.
+Evaluation of a single-branch and dual-branch
+version of our model trained on the same synthesized light-field
+dataset.
+As shown in Table 6, the dual-branch architecture im-
+proves δ1 by 4.9 percentage points and reduces RMSE by
+10.3%, while maintaining a comparable Abs-Rel.
+Since
+RMSE is particularly sensitive to large outliers, this reduc-
+tion indicates that cross-attention with the all-in-focus scene
+branch suppresses major structural depth errors. Overall,
+these results confirm that jointly predicting an all-in-focus
+3
+
+
+image and disparity exploits complementary cross-task cues
+that transfer to downstream metric depth estimation.
+11. Comparison of Loss Functions on Model
+Performance
+We further compare L1 supervision against a multi-term
+structural objective described in the main manuscript for
+the dual-branch architecture which jointly predicts an all-
+in-focus (AIF) image and disparity.
+Methods
+Abs-Rel ↓
+δ1 ↑
+RMSE ↓
+L1
+0.1337
+0.8349
+0.8831
+Combined
+0.1467
+0.8250
+0.8562
+Table 7. Comparison of disparity supervision objectives. Eval-
+uation on the ZEDD dataset [57] for the two different loss func-
+tions to evaluate their effect on disparity prediction.
+L1 supervision achieves lower Abs-Rel and higher δ1,
+whereas the combined objective reduces RMSE by 3.0%.
+This pattern suggests that structural and latent terms im-
+prove relative disparity geometry even when raw uncali-
+brated scale favors pure L1.
+12. Additional Qualitative Results
+We present additional qualitative comparisons against
+SOTA methods on the ZEDD dataset in Figure 9. Notably,
+while baseline methods take an all-in-focus image as input,
+our method operates directly on a single defocused image.
+Despite the lack of all-in-focus sharpness, our approach
+predicts metric depth maps that closely align with the
+ground truth (GT) across diverse indoor and outdoor scenes.
+Specifically, our method preserves fine geometric structures
+and sharp object boundaries—such as the thin slats of the
+outdoor park bench (row 8), the delicate foliage of the pot-
+ted plant (row 2), and the slender legs of the barstools (row
+9).
+Furthermore, our model demonstrates strong robust-
+ness to complex, thin structural elements like the overhead
+pipes and mechanical arms (row 4) and tools on the peg-
+board (row 5), avoiding the over-smoothing artifacts visi-
+ble in competing methods. In scenes with large uniform
+surfaces or challenging lighting, such as the tufted leather
+armchair (row 3) and the hanging winter coat (row 10), our
+method maintains accurate relative depth ordering and lo-
+cal surface detail, outperforming Depth Anything V2 which
+exhibits noticeable scale/shift discrepancies (e.g., rows 1, 3,
+and 9). Finally, in regions where the sensor ground truth
+contains missing or noisy measurements (e.g., rows 6, 7, 8,
+and 9), our method produces clean, spatially coherent depth
+completions.
+We include a self-contained, offline HTML viewer
+(index.html in the supplemental website folder)
+in the supplementary archive for interactive inspection of
+our qualitative results.
+4
+
+
+Figure 9. Additional qualitative results. Showcasing our method and SOTA method performance on the ZEDD dataset. Our method
+performs inference on a defocused image as input, whereas the other methods use an all-in-focus image as input.
+5

@@ -1,0 +1,1906 @@
+1
+2D Gaussian Splatting for Semantic Segmentation
+via Discrete-to-Continuous Representation toward
+Boundary-Preserving Feature Upsampling
+Gaocheng Zhang, Qi Li, Longxi Zheng, Junjie Huang, Jiaxin Cai, Xingsi Xue, Wenxi Liu, Chunhua Shen
+Abstract—High-quality semantic segmentation requires not
+only rich semantic understanding but also precise delineation
+of object boundaries. While prevailing methods rely on discrete
+feature representations that often lead to boundary misalignment,
+jagged contours, and blurry edges along complex contours, we
+present GSSeg, a novel semantic segmentation paradigm based
+on Gaussian Splatting that has been successfully applied to
+3D scene reconstruction. Specifically, GSSeg reformulates the
+discrete feature space as continuous Gaussian fields, thereby
+rendering spatial continuity modeling to produce high-quality
+segmentation results. However, directly adapting 2DGS to ex-
+isting pipelines suffers from the structural granularity loss in
+low-resolution features and the inherent low-pass limitations
+of Gaussian rendering. To address the insufficient structural
+granularity available for discrete-to-continuous transformation,
+we propose the cross-layer neighborhood interaction scheme
+utilizing alternating global scanning, which establishes cross-scale
+contextual cues to enhance adaptive Gaussian kernel genera-
+tion. Additionally, addressing the inherent low-pass limitations
+of Gaussian rendering, we introduce spatial uncertainty-aware
+resampling driven by resolution bias estimation, which selectively
+compensates for high-frequency details attenuated during Gaus-
+sian rendering. Furthermore, we introduce an effective Gaussian
+kernel initialization strategy that approximates Gaussian radial
+basis function interpolation, ensuring model training stability.
+Comprehensive experiments on standard benchmarks, especially
+high-resolution matting-level dataset MaSS13K, demonstrate that
+GSSeg achieves state-of-the-art performance. The source code
+will be released at https://github.com/chichengfengxue/GSSeg.
+Index Terms—Semantic Segmentation, 2D Gaussian Splatting
+I. INTRODUCTION
+S
+EMANTIC segmentation is one of the most fundamental
+and challenging tasks in computer vision, which aims at
+classifying each pixel in the image into a semantic category.
+High-quality semantic segmentation fundamentally relies on
+two critical capabilities: modeling rich semantic contexts and
+capturing precise spatial boundaries. Recent approaches [2]–
+[4] typically employ multi-scale feature fusion architectures
+with progressive downsampling. These methods commonly
+combine high-level semantic features from deeper layers with
+high-resolution features from shallower layers via interpolation
+techniques (e.g., nearest-neighbor or bilinear). Unfortunately,
+as shown in Fig. 2, standard interpolation relies on fixed,
+content-agnostic operators that lack the adaptability to adjust
+based on feature content, often resulting in boundary misalign-
+ment. To address this issue, existing methods [5]–[7] dynam-
+ically reassemble features within predefined neighborhoods
+using adaptive upsampling kernels. However, these approaches
+Fig. 1.
+Visualization of the segmentation results on some challenging
+cases from the high-resolution matting-level semantic segmentation dataset
+MaSS13K [1]. The proposed approach, GSSeg, can precisely extract complex
+object boundaries with correct semantic understanding via 2DGS-based fea-
+ture representation. Please zoom-in for a better view.
+essentially manipulate discrete feature representations through
+operations like offsetting or reassembling, which inherently
+introduces boundary shifts, jagged contours, and blurry seman-
+tic transitions [8], [9]. Moreover, fixed geometric constraints,
+such as predetermined kernel sizes, limit the model’s ability to
+accurately represent objects with intricate contours [5], [10].
+Consequently, current paradigms still face persistent difficulty
+in achieving precise boundary delineation.
+Recent advances in Gaussian Splatting have established
+it as a powerful technique for detailed scene rendering and
+3D reconstruction (e.g., [11], [12]). This paradigm models
+spatial structures with a sparse set of anisotropic Gaussians,
+generating complex details through the blending of these
+distributions and enabling efficient, high-fidelity reconstruc-
+tion. This approach has been effectively extended to the 2D
+image domain [13]–[15], where several studies have rep-
+resented images or segmentation masks via continuous 2D
+Gaussian fields, demonstrating efficacy in precise boundary
+reconstruction. In this paper, we adapt 2D Gaussian Splatting
+arXiv:2612.13794v1  [cs.CV]  8 Dec 2026
+
+
+2
+Fig. 2.
+Visual comparison of interpolated and our 2DGS features. Top:
+Bilinear interpolation causes boundary shifts and jagged artifacts. Bottom:
+2DGS feature adaptively represents boundaries to yield precise segmentation
+results.
+(2DGS) to semantic segmentation, proposing a novel paradigm
+named GSSeg. Our framework leverages continuous Gaussian
+field as an intermediate representation to improve boundary
+delineation and fine-structure preservation during feature up-
+sampling. Specifically, GSSeg employs a learnable bank of
+Gaussian kernels, which are adaptively selected and combined
+based on discrete features from a backbone encoder. This
+process constructs a continuous Gaussian feature field, which
+is subsequently rendered onto the finite target grid required
+by the downstream decoder to generate the final segmentation
+map, thereby improving segmentation accuracy, particularly
+for object boundaries.
+However, directly adapting 2DGS to existing segmentation
+pipelines faces two major issues. First, standard downsampling
+operations inevitably induce irreversible loss of high-frequency
+spatial details [16]. The resulting compressed backbone fea-
+tures therefore lack the fine-grained structural fidelity required
+for a continuous semantic field. Critically, while integrating
+2DGS facilitates a discrete-to-continuous conversion, it cannot
+recover information already lost during this compression. On
+the other hand, reconstructing these missing details typically
+benefits from broader contextual cues. Yet, since Gaussian
+primitives have theoretically unbounded spatial influence and
+semantic boundaries form continuous structures, operations
+confined to local neighborhoods risk producing inconsistent
+field representations. Consequently, an effective framework
+must not only restore lost granular details but also harmonize
+them within a globally coherent context. To address this, we
+propose a Cross-Layer Alternating Global Scanning (CLAGS)
+module that employs State Space Models (SSMs) [17]–[19]
+to perform multi-scale feature integration prior to Gaussian
+field generation. This module formulates cross-scale feature
+interaction within corresponding spatial neighborhoods as a
+causal sequence modeling task. CLAGS thereby establishes
+the global dependencies necessary to recover lost granular
+details and coordinates the unbounded influence of individual
+Gaussian kernels, ensuring the continuity of semantic bound-
+aries. This mechanism enables subsequent adaptive Gaussian
+generation to synthesize fine-grained local details within a
+globally coherent structural context.
+Second, while 2DGS offers geometric flexibility through
+Fig. 3.
+Top: Visualization of an exemplar input feature alongside its
+corresponding 2DGS feature and subsequent resampled feature. The 2DGS
+feature (b) notably accentuates small and distant objects, though with residual
+blurring. The resampling operator (c) effectively addresses this, enhancing fea-
+ture sharpness and delineation. Bottom: Fourier spectral analysis showing the
+mean change in log amplitude across frequencies for the input feature, 2DGS
+feature, and resampled feature, respectively. The spectral plot quantitatively
+confirms the inherent high-frequency attenuation of 2DGS and the amplitude
+gain from resampling, which is coherent to the figures on the top visually.
+adaptive kernel scaling and rotation, the inherent low-
+pass characteristic of the Gaussian function attenuates high-
+frequency signals, limiting its capacity to represent sharp
+boundaries and fine details. To mitigate this limitation, we
+introduce a spatial uncertainty-aware resampling mechanism,
+driven by a Resolution Bias Estimation (RBE) module. This
+module quantifies the local sensitivity of the feature field
+to resolution reduction, explicitly identifying spatial regions
+where high-frequency information is most vulnerable to loss.
+The estimated bias map then guides an offset estimator to
+concentrate its refinement on these high-uncertainty areas,
+enabling the targeted recovery of attenuated high-frequency
+components. As illustrated in Fig. 3, this process effectively
+sharpens boundaries and enhances fine details, improving the
+overall representational fidelity of the Gaussian field.
+Furthermore, the joint optimization of multiple Gaussian
+fields presents significant practical challenges, characterized
+by high computational complexity and acute sensitivity to
+initialization. This often leads to unstable training or con-
+vergence failure. The primary source of instability is the
+vast, high-dimensional solution space coupled with the broad
+spatial influence of each Gaussian kernel, which readily traps
+optimization in poor local minima [13]. To mitigate this, we
+introduce a simple yet effective Gaussian kernel initialization
+strategy inspired by Gaussian radial basis function (RBF)
+
+
+3
+interpolation [20]. Emulating the stability of standard RBF
+interpolation, which utilizes uniformly distributed isotropic ba-
+sis functions, we initialize all kernels with identical, isotropic
+parameters. This yields a well-conditioned, spatially uniform
+starting configuration, providing a stable foundation from
+which the model can then adapt to capture complex local
+geometries during training.
+In comprehensive experiments, we demonstrate that GSSeg
+achieves the state-of-the-art performance across multiple main-
+stream datasets including Cityscapes [21], ADE20K [22],
+COCO-Stuff [23] as well as the high-resolution matting-level
+dataset MaSS13K [1], as it enables more precise representation
+of boundary details, effectively alleviating artifacts such as
+jagged edges and boundary misalignment (see Fig. 1).
+Particularly, GSSeg can be integrated into diverse encoder-
+decoder segmentation architectures, and consistently improves
+their performance across multiple benchmarks (as shown in
+Fig. 8).
+Our main contributions are summarized as follows:
+• We propose GSSeg, a novel 2DGS-based semantic seg-
+mentation framework that transforms discrete features
+into continuous Gaussian fields, enabling complex struc-
+ture and boundary modeling towards high-quality seg-
+mentation.
+• To strengthen the incomplete granularity information
+within GSSeg, we propose a cross-layer neighborhood
+interaction scheme utilizing alternating global scanning
+via SSMs for adaptive Gaussian kernel generation.
+• To overcome the inherent low-pass limitations of Gaus-
+sian rendering, we introduce spatial uncertainty-aware
+resampling driven by resolution bias estimation, explicitly
+localizing high-frequency regions to effectively recover
+high-frequency components.
+• We propose an effective Gaussian kernel initialization
+strategy by approximating Gaussian radial basis function
+interpolation, establishing a well-conditioned prior to
+ensure training stability.
+• We demonstrate that GSSeg achieves high-quality se-
+mantic segmentation across multiple benchmarks, with
+particular advantages in boundary delineation and fine-
+structure preservation, especially on the high-resolution
+matting-level dataset MaSS13K. Furthermore, when in-
+tegrated with existing segmentation architectures, GSSeg
+consistently improves their performance.
+In the following sections, we first review the related work
+concerning 2D Gaussian Splatting and feature representation
+learning in Section II. Section III elaborates on the proposed
+GSSeg framework, detailing the theoretical formulation of
+the discrete-to-continuous transformation, the Gaussian ker-
+nel initialization strategy, the cross-layer alternating global
+scanning scheme, and the spatial uncertainty-aware resampling
+mechanism. Section IV presents comprehensive experimental
+results, including comparisons with state-of-the-art methods,
+experiments on high-resolution matting-level benchmarks, ab-
+lation studies, and effectiveness analyses. Finally, Section V
+concludes the paper.
+II. RELATED WORK
+In this section, we survey the recent progress on 2DGS for
+vision tasks. Additionally, we investigate the related works on
+kernel-based and sampling-based feature representation.
+A. 2D Gaussian Splatting for Vision Tasks
+Gaussian splatting has opened new avenues across multiple
+disciplines. Beyond classical applications such as SLAM,
+dynamic-scene modeling, AIGC, and autonomous driving,
+2DGS is now increasingly exploited for 2D image tasks. [14]
+first leveraged GS for 2D image representation, exploiting
+its massively-parallel pipeline and real-time rasterization to
+outperform INR-based methods in both training efficiency
+and decoding throughput. [24] extended GS to arbitrary-
+scale super-resolution, achieving superior quality with reduced
+parameter count. [25] proposed an anisotropic, color-aware 2D
+Gaussian representation that is flexible, compact, and content-
+adaptive. [13] introduced adaptive positional drift into 2DGS,
+enabling dynamic location learning in Gaussian space. While
+2DGS has been applied to image representation [14], super-
+resolution [13], [24], [25], and medical imaging [15], our work
+extends its utility by exploring its potential for general seman-
+tic segmentation. For image segmentation, GauSAM [15] inte-
+grates 2DGS with the Segment Anything Model (SAM) [26]
+for medical images, treating masks as continuous Gaussian
+probability fields to ensure spatial continuity and boundary
+precision. However, it employs a single Gaussian field to
+represent masks of all semantic classes, where the Gaussian
+primitives tend to be dominated by large and simple categories,
+which limits its ability to accurately capture fine boundaries
+of small objects [15]. In contrast, our method leverages the
+strengths of 2DGS to model intermediate image features,
+thereby achieving superior multi-class semantic segmenta-
+tion performance while precisely and continuously modeling
+boundary structures.
+B. Kernel-based Feature Representation
+Traditional kernel-based feature representations, exemplified
+by nearest neighbor and bilinear interpolation, rely on fixed
+or manually crafted kernels determined solely by pixel-wise
+distance. Although subsequent approaches like deconvolu-
+tion [27], Pixel Shuffle [28], and DUpsampling [29] introduce
+learnable parameters to refine the representation, they remain
+constrained by static kernels and fixed receptive fields. In
+recent years, there has been growing interest in dynamic
+properties. As a manually defined operator, unpooling [2]
+exhibits dynamic behavior by determining upsampling po-
+sitions based on max-pooling indices. CARAFE [5] intro-
+duces a lightweight, content-aware upsampling operator that
+dynamically reconstructs local decoder features in a context-
+aware manner. Similarly, A2U [30] and IndexNet [31] leverage
+encoder features for dynamic upsampling. SAPA [7] and
+FADE [6] extend this approach by incorporating both en-
+coder and decoder features to generate upsampling kernels.
+FreqFusion [16] further performs frequency-aware feature
+fusion by predicting adaptive low-pass and high-pass filters
+
+
+4
+and reassembling discrete multi-resolution features. A more
+detailed comparison between GSSeg and FreqFusion in terms
+of their overall pipelines and core mechanisms is provided in
+the supplementary material. The key characteristic of these
+methods lies in the use of data-dependent upsampling kernels,
+whose parameters are predicted by subnetworks. Despite their
+effectiveness, these dynamic kernel-based methods require
+fixed kernel sizes and shapes (e.g., a 5 × 5 square), which
+significantly restricts their capacity to model diverse upsam-
+pling patterns. However, leveraging the geometric flexibility
+of Gaussian primitives, our approach circumvents the inherent
+limitations of fixed kernel sizes and shapes by avoiding the
+need to directly learn such kernels.
+C. Sampling-based Feature Representation
+In recent years, with the aim of enhancing feature fusion,
+numerous approaches have been put forward to align low-
+resolution and high-resolution features by means of adjust-
+ing sampling coordinates. SFNet [32], AlignSeg [33], and
+FaPN [34] leverage deformable convolutions [35] or predicted
+offsets to align features hierarchically. IFA [36] aligns multi-
+resolution features with implicit offsets by employing im-
+plicit neural representations. Dysample [37] learns upsampling
+through learning to dynamically sample coarse high-level
+features. Furthermore, certain studies [38]–[40] utilize channel
+attention or gating mechanisms to combine low-level and high-
+level features, adopting adaptive weights conditioned on high-
+level features. In contrast to the aforementioned methods that
+prioritize spatial alignment, our approach rethinks the sam-
+pling mechanism from the perspective of high-frequency struc-
+ture recovery within an overall Gaussian feature representation
+framework. Instead of using adaptive sampling to reconstruct
+higher-resolution feature maps, as in Dysample [37], the pro-
+posed resampling module refines the rendered Gaussian fea-
+ture by compensating for high-frequency details that may be
+attenuated during Gaussian rendering. Accordingly, we intro-
+duce resolution bias estimation to enable spatial uncertainty-
+aware resampling, explicitly retrieving high-frequency infor-
+mation. Meanwhile, unlike IFA [36], which models cross-
+resolution alignment through implicit coordinate-based feature
+querying, GSSeg explicitly constructs Gaussian primitives for
+continuous feature representation. Both ultimately produce
+finite-grid features for standard segmentation decoders. Further
+conceptual and implementation comparisons with Dysample
+and IFA are provided in the supplementary material.
+III. OUR PROPOSED METHOD
+A. Preliminaries
+Following the formulation of [14], an image can be rendered
+from a collection of primitives, each modeled as a 2D Gaussian
+kernel G. Each kernel G is parameterized by its center µ (µ ∈
+R2), the 2 × 2 covariance matrix Σ, the opacity ξ (ξ ∈R),
+and a set of color coefficients c. Formally, a primitive can
+be represented as G = (µ, ξ, Σ, c), and the corresponding
+Gaussian field can be defined as:
+f(p|µ, ξ, Σ) ∼ξ · e−1
+2 (p−µ)TΣ−1(p−µ),
+(1)
+where p refers to an arbitrary image coordinate in the R2
+space. The color at the position p is obtained by aggregating
+the contributions from all the Gaussian kernels:
+C(p) =
+N
+∑︂
+i=1
+ci · f(p|µi, ξi, Σi),
+(2)
+where N denotes the total number of Gaussian kernels.
+Specifically, the covariance matrix Σ is decomposed into a
+rotation matrix R ∈R2×2 and a scaling matrix S ∈R2×2:
+Σ = (RS)(RS)T,
+(3)
+where
+R =
+[︃cos ρ
+−sin ρ
+sin ρ
+cos ρ
+]︃
+, S =
+[︃σx
+0
+0
+σy
+]︃
+,
+(4)
+where ρ denotes the rotation angle, while σx and σy represent
+the scaling factors along the two principal axes. Hence, each
+Gaussian kernel can be compactly reparameterized as G =
+(µ, ξ, ρ, σx, σy, c).
+B. 2DGS-based Semantic Segmentation
+Motivated by the efficacy of 2D Gaussian Splatting (2DGS)
+in precise boundary reconstruction, we aim to leverage contin-
+uous Gaussian fields to mitigate the boundary-related limita-
+tions of directly manipulating discrete feature representations
+in existing methods. To this end, we explore a semantic
+segmentation framework grounded in the 2DGS formulation.
+Framework Overview. Following the prevailing encoder-
+decoder paradigm for semantic segmentation, given an input
+image I, a multi-scale backbone network (e.g., ResNet [42])
+functions as the encoder to extract hierarchical feature repre-
+sentations. Typically, these discrete feature maps are directly
+aggregated by the decoder to predict the final segmenta-
+tion mask. To mitigate boundary misalignment and jagged
+transitions arising from the direct manipulation of discrete
+feature representations, we introduce a 2DGS-based interme-
+diate representation module between the encoder and decoder.
+The module transforms the discrete encoder features into an
+explicit continuous Gaussian field and subsequently renders it
+onto the finite target grid expected by the downstream decoder.
+This preserves compatibility with existing encoder-decoder
+architectures without modifying their grid-based decoders.
+Leveraging the anisotropic flexibility of 2D Gaussian prim-
+itives, the resulting Gaussian field models spatial continuity
+and boundary structures, enabling the decoder to yield high-
+quality semantic segmentation masks.
+2DGS Module. The primary objective of this module is to
+map the discrete feature map Xlr into a continuous Gaussian
+field. Accordingly, the core task lies in dynamically generating
+a customized Gaussian kernel for each spatial location µ. To
+facilitate this process and enhance optimization efficiency in
+continuous fields, drawing inspiration from [24], we maintain a
+kernel bank containing M learnable Gaussian kernels, where
+each kernel is parameterized by (σx, σy, ρ, ξ), and initialize
+them using our proposed Gaussian radial basis approximation
+strategy to provide a well-conditioned starting point for stable
+Gaussian-field optimization. Mechanistically, as illustrated in
+
+
+5
+Fig. 4.
+Illustration of our proposed 2DGS Feature Representation method. Deep (Xlr) and shallow (Xhr) features from the backbone are organized via
+cross-layer alternating global scanning, followed by S6 blocks [41] to facilitate cross-scale neighborhood interaction and yield globally and inter-scale enhanced
+representations ˜
+Xlr. This enhanced representation then guides the selection and combination of kernels from a learnable Gaussian kernel bank to construct a
+continuous Gaussian field, from which ˆ
+X2DGS is obtained via sampling. Subsequently, the resolution bias estimation (RBE) map drives spatial uncertainty-
+aware resampling, applying learnable coordinate offsets to explicitly recover high-frequency information for the final output ˆ
+X. Red and cyan blocks denote
+deep and shallow feature streams, respectively.
+Fig. 4, at each position µ on the low-resolution grid, the
+feature Xlr is processed by a lightweight convolution layer
+and a Gumbel-Softmax function. This operation produces M
+weights (Adaptive Kernel Weights) for each spatial location,
+each quantifying the relevance of a corresponding prototype
+in the bank. These weights are subsequently employed to
+linearly aggregate the constituent parameters of the prototypes,
+enabling each feature point to adaptively generate a Gaussian
+kernel tailored to its local context. With the set of adaptive
+Gaussian kernels obtained, the module derives the continuous
+feature field by aggregating these primitives via a splatting
+mechanism. Formally, the continuous Gaussian feature field at
+any spatial coordinate p is derived by aggregating contributions
+from all relevant Gaussian kernels. This process constructs a
+continuous Gaussian field, denoted as ˆX2DGS, and is formu-
+lated as:
+ˆX2DGS(p) =
+N
+∑︂
+i=1
+vi · f(p | µi, ξi, Σi),
+where N denotes the number of kernels, while vi is the
+feature vector representing the i-th Gaussian kernel Gi. f(·)
+essentially quantifies the influence of Gi at p.
+Limitation. While integrating 2DGS into encoder-decoder
+segmentation frameworks as described above is conceptually
+straightforward, it exposes two fundamental challenges. (1)
+The lack of fine-grained information in low-resolution fea-
+ture maps compromises the fidelity of the continuous field
+representation. Standard downsampling operations within the
+encoder inevitably induce loss of high-frequency spatial de-
+tails [16]. Consequently, the resulting low-resolution feature
+maps lack the structural granularity required to support a
+high-precision continuous representation. Critically, while the
+basic 2DGS module bridges the discrete-continuous gap, it
+operates on these compressed features and cannot inherently
+recover the fine-grained information already discarded during
+encoding. This deficiency directly limits the model’s capacity
+to represent intricate structures within the continuous field. (2)
+Although 2DGS offers geometric flexibility through adaptive
+scaling and rotation, the Gaussian function itself exhibits an
+inherent low-pass characteristic. This property tends to atten-
+uate high-frequency signal components. Consequently, even
+when the kernels are optimally aligned with object boundaries,
+the intrinsic smoothness of the Gaussian distribution tends to
+over-smooth rapid intensity transitions, thereby constraining
+the model’s capacity to represent sharp boundaries and fine-
+grained details. These two limitations motivate the subse-
+quent components of GSSeg: Cross-Layer Alternating Global
+Scanning enriches the features used for Gaussian primitive
+generation, whereas Spatial Uncertainty-Aware Resampling
+refines high-frequency structures in the rendered Gaussian
+features.
+C. Cross-Layer Alternating Global Scanning
+While integrating 2DGS into an encoder-decoder based
+semantic segmentation framework is conceptually direct, a
+primary challenge arises from the loss of fine-grained spatial
+information in encoded low-resolution feature maps, which
+compromises the representational fidelity of the downstream
+continuous field. To mitigate this, we introduce a Cross-Layer
+Alternating Global Scanning (CLAGS) module before the
+continuous field is constructed. CLAGS leverages State Space
+Models (SSMs) to perform causal sequence modeling over
+
+
+6
+Fig. 5. Visualization of globally and cross-layer enhanced features. The first
+column shows the input module features, the second column presents the
+features enhanced by the CLAGS module, and the third column shows the
+corresponding ground truth. The CLAGS module effectively enhances fine-
+grained information.
+multi-scale feature neighborhoods via alternating scanning
+patterns. As shown in Fig. 5, this process recovers attenu-
+ated high-frequency details and establishes global contextual
+awareness, resulting in an enriched feature representation that
+robustly guides the adaptive generation of Gaussian kernels.
+To achieve this, we primarily exploit the inherent spatial
+correspondence between hierarchical representations: each po-
+sition in Xlr maps to a local neighborhood of s2 points
+in Xhr. As illustrated in Fig. 4 (top-left), this spatial link
+forms the structural foundation for our cross-layer interaction
+scheme.
+Based on this foundation, we implement a cross-layer
+alternating scanning to unify these features into a coherent
+sequence. Specifically, given the high-resolution shallow fea-
+tures Xhr ∈RChr×sH×sW and low-resolution deep features
+Xlr ∈RClr×H×W (where s is the scale factor), both represen-
+tations first undergo channel alignment via linear projection
+(Linear) and depth-wise convolution (DWConv). We then
+perform grouped scanning on Xhr using non-overlapping s×s
+windows to form a set of 1D local subsequences. Subsequently,
+in a pivotal step, each feature vector from Xlr is appended
+to the tail of its corresponding Xhr subsequence, and these
+augmented subsequences are concatenated in scan order. This
+process constructs a single long sequence characterized by
+an interleaved structure, where high-resolution neighborhood
+context periodically alternates with the target low-resolution
+feature. This sequence is then fed into an S6 block [41] to
+model global and cross-level dependencies. After processing,
+we extract the representations belonging to Xlr from the
+output sequence based on the scanning order, and restore them
+to their original spatial order, producing the updated feature
+map.
+To further enhance this process, following the common
+practice in Vision Mamba [43]–[45] while maintaining a
+lightweight implementation, we adopt two scanning orders-
+horizontal raster scan and vertical raster scan. The resulting
+feature maps are merged via element-wise addition, yielding
+the globally and cross-layer enhanced representation ˜Xlr ∈
+RClr×H×W . As observed in Fig. 5, compared with the input
+features, the CLAGS module demonstrates a clear advantage in
+Fig. 6. Visualization of Gaussian kernels. From left to right: the input image,
+the region of interest (ROI) mask that highlights the foreground area for clearer
+visualization of the kernel distribution, the Gaussian kernels visualized as a
+heatmap, and the corresponding segmentation result. Since Gaussian kernels
+inevitably overlap in the continuous Gaussian field, only a subset of kernels
+is shown at fixed intervals for clarity. Please zoom in for a better view.
+enhancing fine-grained detail. For instance, when representing
+vehicles with intricate structures, the original features lack
+clarity, whereas incorporating the CLAGS module effectively
+enriches fine-grained details, which is crucial for the subse-
+quent construction of Gaussian fields.
+Next, the fine-grained enhanced representation
+˜Xlr pro-
+duced by the CLAGS module is fed into the 2DGS module to
+guide the generation of adaptive Gaussian kernels tailored to
+its context. In this generation phase, as illustrated in Fig. 4,
+˜Xlr is processed by a lightweight convolution layer followed
+by a Gumbel-Softmax activation to predict adaptive mixing
+weights, which drive the aggregation of Gaussian prototypes
+from the bank to render the continuous representation ˆX2DGS.
+Benefiting from the enriched fine-grained structural cues en-
+coded in ˜Xlr, the generated Gaussian kernels better adapt
+to object boundaries. In Fig. 6, each feature point adaptively
+generates a Gaussian kernel consistent with the local geometric
+structure. For instance, the Gaussian kernels on the first row
+are aligned along the orientation of the street lamp, while those
+in the second and third rows conform to the object contours.
+D. Spatial Uncertainty-Aware Resampling
+While 2DGS provides geometric flexibility through adaptive
+kernel scaling and rotation, the inherent low-pass characteristic
+of the Gaussian function attenuates high-frequency signals,
+limiting its capacity to represent sharp boundaries and fine
+details. To address this limitation, we introduce a spatial
+uncertainty-aware resampling mechanism. This module em-
+ploys a lightweight Resolution Bias Estimation (RBE) block
+to quantify the local susceptibility of the feature field to detail
+loss. The resulting bias map guides an Offset Estimator to con-
+centrate refinement on high-uncertainty regions, enabling the
+targeted recovery of high-frequency components, as visually
+demonstrated in Fig. 7.
+
+
+7
+Fig. 7. Visualization of Spatial Uncertainty-Aware Resampling results. The
+first column shows the input module features (2DGS Feature), the second
+column presents the features refined by the Resampling operation, and the
+third column corresponds to the ground truth. The resampling operation en-
+hances high-frequency components by filling in missing details and producing
+sharper boundaries.
+1) Resolution Bias Estimation: To direct the offset estima-
+tor toward regions most susceptible to detail loss, inspired by
+[46], we incorporate a resolution bias estimation technique.
+This mechanism quantifies spatial uncertainty by measuring
+the local sensitivity to high-resolution structures. As shown
+in Fig. 4, we first upsample the low-resolution feature map
+Xlr via bilinear interpolation to match the spatial dimensions
+of Xhr. A lightweight convolution layer aligns the channel
+dimensions. The absolute difference between the aligned up-
+sampled features and the original high-resolution features Xhr
+serves as the initial resolution bias map:
+Bbase =⃓⃓Xhr −Conv
+(︁
+Bilinear(Xlr)
+)︁⃓⃓
+.
+(5)
+Given the high dimensionality of Bbase ∈RChr×sH×sW , di-
+rect usage by the offset estimator would incur substantial com-
+putational cost. To compress this representation, we apply both
+average pooling and max pooling along the channel dimension,
+extracting two complementary descriptors. Since Bbase encodes
+high-frequency residuals, average pooling provides a stable
+summary of boundary structures, while max pooling captures
+finer, more localized details-albeit with higher sensitivity to
+noise. These two descriptors are then fused via a convolutional
+layer to produce the final resolution bias map:
+B = Conv(Concat(AvgPool(Bbase), MaxPool(Bbase))),
+(6)
+2) Offset Estimator: To estimate precise sampling offsets
+by leveraging multi-scale cues and uncertainty guidance, we
+design a lightweight offset estimator drawing inspiration from
+[16], [37]. This module is constructed with two 3 × 3 convo-
+lution layers, and the operation is formally expressed as:
+Olr = Conv(Xlr),
+Ohr = Conv(Xhr||B),
+O = Ohr + PixelShuffle(Olr),
+(7)
+where Ohr ∈R2G×sH×sW denotes the offset map predicted
+from the high-resolution feature Xhr, Olr ∈R2s2G×H×W
+represents the offset prediction from the low-resolution feature
+Xlr, O denotes the final predicted offset, and G is the number
+of offset groups.
+Subsequently, employing the predicted offsets O to derive
+the sampling coordinates, we execute the spatial resampling
+to adjust the 2DGS representation ˆX2DGS, yielding the final
+refined result ˆX. Specifically, this is achieved by mapping
+each target location to a shifted coordinate in the source
+feature space based on the estimated offsets, thereby sampling
+the corresponding feature values. As visualized in Fig. 7,
+compared with the input features, the spatial uncertainty-
+aware resampling effectively enhances high-frequency details,
+specifically by filling in missing structures and sharpening
+boundaries. This alleviates the inherent limitation of 2DGS
+in representing high-frequency information, thereby fully un-
+leashing its representation potential.
+E. Gaussian Radial Basis Approximation Initialization
+While representing features via 2DGS offers conceptual
+elegance, direct optimization in this space is known to be
+highly complex and sensitive, often leading to unstable training
+or convergence failure [13]. To address this, we introduce a
+simple yet effective initialization strategy for the Gaussian ker-
+nels, inspired by Gaussian radial basis function interpolation.
+Our strategy imposes an inductive bias of spatial smooth-
+ness and linearly decaying influence, analogous to linear
+interpolation. We initialize all kernels with identical isotropic
+parameters. The core principle is that the influence of a kernel
+at the midpoint between two adjacent sampling points should
+decay to a predefined weight ω ∈(0, 1). This leads to the
+following initialization constraints:
+⎧
+⎪
+⎨
+⎪
+⎩
+ρ = 0,
+σx = σy,
+f (p | G) = ω,
+for ∥p −µ∥= s/2,
+(8)
+where s is the feature stride (scale ratio). Using the Gaussian
+formulation in Eq. 1, the scaling factor is derived as:
+σx = σy =
+√︃
+s2
+−8 ln ω .
+(9)
+For instance, with a stride s = 2 and a midpoint weight ω =
+1/2, the initialized scale is σx = σy ≈0.849.
+IV. EXPERIMENTS
+To demonstrate the universality and effectiveness of our
+method, we conduct a comprehensive evaluation on main-
+stream semantic segmentation benchmarks, as outlined in
+Fig. 8. Furthermore, we extend the evaluation scope to encom-
+pass high-resolution and fine-grained semantic segmentation,
+instance segmentation, and panoptic segmentation, verifying
+its robust adaptability while highlighting its effectiveness in
+precise boundary representation.
+A. Experimental Settings
+1) Datasets: We evaluate our method on several widely-
+used and challenging benchmarks, including Cityscapes [21],
+ADE20K [22], COCO-Stuff [23], and MaSS13K [1], which
+
+
+8
+Fig. 8.
+Compared to off-the-shelf feature representation methods including
+Dysample [37] and FreqFusion [16], our proposed approach achieves con-
+sistently competitive segmentation performance when being integrated with
+various segmentation architectures (i.e., SegNeXt [4], Mask2Former [47],
+SegFormer
+[3])
+and
+evaluated
+across
+multiple
+benchmarks
+including
+ADE20K [22], Cityscapes [21], and COCO-Stuff [23]. For better view, the
+results of different models and datasets are normalized in comparison.
+vary substantially in dataset scale, semantic category diversity,
+and scene complexity.
+• Cityscapes is an urban scene understanding dataset com-
+prising 19 semantic categories. It provides 5,000 high-
+resolution images (2048 × 1024) with fine annotations,
+split into 2,975 for training, 500 for validation, and 1,525
+for testing.
+• ADE20K is a challenging scene parsing dataset with 150
+semantic classes. It consists of 20,210 training images,
+2,000 validation images, and 3,352 test images.
+• COCO-Stuff extends the COCO dataset with pixel-level
+“stuff” annotations across 172 semantic categories. It in-
+cludes approximately 164k images in total, with standard
+splits of 118k for training, 5k for validation, and 20k each
+for test-dev and test-challenge.
+• MaSS13K is a high-resolution (4K) dataset designed for
+high-fidelity semantic segmentation. It contains 7 cate-
+gories (human, vegetation, ground, sky, water, building,
+and others) and 13,348 images annotated with matting-
+level precision. Its annotations exhibit substantially higher
+mask complexity than conventional datasets. The official
+split consists of 11,348 training, 500 validation, and 1,500
+test images.
+2) Evaluation Metrics: We evaluate our model across mul-
+tiple tasks using standard metrics. For semantic segmentation,
+we report mIoU [48] for region-level accuracy, BIoU [49]
+for overlap within a narrow band around object boundaries,
+and BF-score [50], [51] for boundary matching under a
+predefined spatial tolerance. For instance segmentation, the
+model performance is evaluated using the standard AP met-
+ric [52]. For panoptic segmentation, following the setting of
+Mask2Former [47], we adopt PQ [53], and further report
+TABLE I
+COMPARISON WITH RECENT STATE-OF-THE ART METHODS ON THE
+VALIDATION SET OF ADE20K [22] IN TERMS OF MIOU.
+Method
+SegNeXt-T
+M2F-SwinB
+SegFormer-B1
+Bilinear
+41.1
+53.9
+41.7
++ CARAFE [5]
+-
+53.9
+42.8
++ IndexNet [55]
+-
+54.7
+41.5
++ A2U [30]
+-
+54.4
+41.5
++ SAPA-B [7]
+42.2
+55.0
+43.2
++ Dysample+ [37]
+42.2
+-
+43.3
++ FreqFusion [16]
+43.5
+55.3
+44.5
++ Ours
+43.9 (+2.8)
+55.8 (+1.9)
+44.5 (+2.8)
+APTh
+pan which is the AP metric evaluated on the “thing”
+categories using instance segmentation annotations, as well
+as mIoUpan which is the mIoU for semantic segmentation by
+merging instance masks from the same category, of the same
+model trained only with panoptic segmentation annotations.
+Additionally, we report the number of GFLOPs, Parameters,
+and Inference Speed to provide a comprehensive comparison
+of the model’s computational complexity and deployment
+efficiency.
+3) Implementation Details: GSSeg is implemented in Py-
+Torch 1.13.1 with CUDA 11.6. All experiments are con-
+ducted on two NVIDIA GeForce RTX 3090 GPUs. Dur-
+ing evaluation, our proposed components are integrated into
+existing segmentation framework, including SegFormer [3],
+Mask2Former [47], SegNeXt [4], and MaSSFormer [1], while
+retaining their original training protocols. For SegFormer [3]
+and SegNeXt [4], we employ standard data augmentations:
+random horizontal flipping, random resizing with a ratio
+range of [0.5, 2.0], and random cropping to 1024 × 1024 for
+Cityscapes and 512×512 for ADE20K and COCO-Stuff. The
+batch size is set to 8 for Cityscapes and 16 for all other
+datasets. Optimization is performed with AdamW [54], using
+an initial learning rate of 6 × 10−5 and a polynomial learning
+rate decay schedule. The model is trained for 160K iterations
+on ADE20K and Cityscapes, and for 80K iterations on COCO-
+Stuff. The offset estimator employs four offset groups (G = 4),
+a scaling factor of 0.25 applied to predicted offsets, and no
+tanh activation to avoid constraining the offset range.
+B. Semantic Segmentation
+ADE20K. We benchmark our method against a compre-
+hensive set of state-of-the-art feature representation meth-
+ods, covering diverse mechanisms. These include dynamic
+kernel-based methods (e.g., CARAFE [5], A2U [30], SAPA-
+B [7], IndexNet [55]), sampling-based methods (e.g., Dysam-
+ple+ [37]), and recent feature fusion techniques (e.g., Fre-
+qFusion [16]). As shown in Table I, our method consis-
+tently yields performance improvements when integrated with
+various popular segmentation architectures on the ADE20K
+dataset. These improvements are consistently observed across
+widely adopted segmentation models, including SegNeXt-
+T [4], Mask2Former-Swin-Base [47] (short as M2F-SwinB
+in the table), and SegFormer-B1 [3], despite their architec-
+tural differences. Specifically, SegNeXt-T [4] is built on a
+
+
+9
+Fig. 9. Visualization on the Cityscapes [21] validation set. Compared with the vanilla model Mask2Former (row one), the method we proposed has consistently
+improved the accuracy of the segmentation.
+TABLE II
+SEMANTIC SEGMENTATION COMPARISON RESULTS ON THE VALIDATION
+SET OF CITYSCAPES [21].
+Method
+Backbone
+mIoU
+AlignSeg [33]
+ResNet-50
+78.5
+IFA [36]
+ResNet-50
+78.0
+SFN [32]
+ResNet-50
+79.2
+FaPN [34]
+ResNet-50
+80.0
+Mask2Former [47]
+ResNet-50
+79.4
+FaPN [34]
+ResNet-101
+80.1
+Mask2Former [47]
+ResNet-101
+80.1
+Mask2Former + DCNv2 [56]
+ResNet-50
+80.4
+Mask2Former + Dysample+ [37]
+ResNet-50
+80.3
+Mask2Former + FreqFusion [16]
+ResNet-50
+80.5
+Mask2Former + FADC [57]
+ResNet-50
+80.6
+Mask2Former + FDConv [58]
+ResNet-50
+80.4
+Mask2Former + Ours
+ResNet-50
+81.2 (+1.8)
+lightweight convolutional backbone with a simple semantic
+decoder; M2F-SwinB employs a powerful Swin-Base [59] and
+a query-based mask decoder; while SegFormer-B1 adopts a
+Transformer-CNN hybrid backbone with a minimalist MLP
+head. Notably, incorporating our model into the baselines
+SegNeXt and SegFormer achieves a 2.8 mIoU gain, while it
+achieves a 1.9 mIoU gain on Mask2Former. On SegFormer-
+B1, GSSeg matches FreqFusion at 44.5 mIoU. Regardless
+of the backbone strength or decoder complexity, our method
+consistently yields notable gains across all configurations,
+validating its strong generalization ability and architectural
+compatibility with various segmentation paradigms.
+Cityscapes. We investigate the performance of our method
+when integrated into the state-of-the-art Mask2Former frame-
+work on the Cityscapes dataset [21]. To provide a clear
+TABLE III
+EFFICIENCY AND PERFORMANCE COMPARISON WITH RECENT
+STATE-OF-THE-ART METHODS ON COCO-STUFF [23].
+Method
+Params FLOPs Inf. Spd. mIoU BIoU
+BF-score
+(M)
+(G)
+(s)
+SegNeXt-T [4]
+4.26
+6.59
+0.019
+38.7
+25.1
+39.2
++ FADE [6]
+4.35
+6.74
+0.021
+39.9
+26.1
+41.1
++ SAPA-B [7]
+4.30
+6.66
+0.021
+40.0
+26.1
+41.0
++ Dysample+ [37]
+4.30
+6.62
+0.021
+39.6
+25.8
+40.2
++ FreqFusion [16]
+4.44
+7.03
+0.025
+40.5
+26.3
+40.9
++ Ours
+5.32
+7.61
+0.029
+40.9
+27.5
+42.0
+positioning, we compare our integration against a diverse set
+of baselines, ranging from established offset-based approaches
+(e.g., AlignSeg [33], SFNet [32], FaPN [34], IFA [36]) to
+the original Mask2Former and its variants equipped with
+recent advanced operators (e.g., Dysample [37], DCNv2 [56],
+FreqFusion [16], FADC [57], and FDConv [58]). As reported
+in Table II, our approach maintains superior performance
+even with a lightweight ResNet-50 [42] backbone, surpassing
+methods built upon the significantly heavier ResNet-101 [42]
+by 1.1 mIoU.
+COCO-Stuff. In Table III, we choose the recently popular
+and efficient segmentation SegNeXt-T [4] as the backbone
+and show that our method brings performance improvements
+comparing to the competing methods with moderate additional
+computational cost. As demonstrated, we report GFLOPs,
+parameter count (Params.), and inference speed (Inf. Spd.) to
+facilitate a clearer comparison of model efficiency. All models
+are tested on a single RTX 3090 with a resolution of 512×512.
+A more comprehensive system-level efficiency analysis, cover-
+ing peak GPU memory consumption and memory-bandwidth
+
+
+10
+Fig. 10. Visualization on the ADE20K [22] validation set. Compared with the vanilla model Mask2Former (row one) and the current state-of-the-art method
+FreqFusion [16] (row two), the method we proposed has consistently improved the accuracy of the segmentation.
+utilization, is provided in the supplementary material.
+Qualitative Results. As shown in Figs. 9 and 10, we present
+the qualitative segmentation results on the Cityscapes [21]
+and ADE20K [22] datasets. Visual results highlight that our
+method achieves more precise segmentation, particularly for
+fine-grained structures. Taking the first column of Fig. 9 as
+an example, our method accurately delineates the pedestrians
+while successfully identifying the distant, thin poles that are
+largely overlooked by the baseline. Furthermore, as shown in
+the second column of Fig. 10, our method not only accurately
+segments the slender chair legs, but also correctly identifies
+their semantic category, which is particularly challenging for
+ADE20K due to its diverse scenes and large number of seman-
+tic classes. These examples further demonstrate that, compared
+to baseline, our approach produces clearer boundaries and
+preserves subtle details more accurately, while maintaining
+semantic consistency, resulting in outputs that are more con-
+sistent with the ground truth.
+C. High-Resolution Matting-Level Semantic Segmentation
+To further demonstrate the superior capability of our method
+in representing fine-grained structures, we conduct segmen-
+tation experiments on the newly introduced and challenging
+matting-level dataset MaSS13K [1]. We evaluate our approach
+by incorporating it into the state-of-the-art MaSSFormer [1]
+framework, comparing performance directly against the origi-
+nal MaSSFormer-Lite and MaSSFormer baselines, which dif-
+fer only in their backbones (ResNet-18 versus ResNet-50).
+TABLE IV
+QUANTITATIVE EVALUATION ON MASS13K VALIDATION AND TEST SETS.
+Method
+Backbone
+MaSS-val
+MaSS-test
+mIoU
+BIoU
+mIoU
+BIoU
+MaSSFormer-Lite
+ResNet-18
+87.11
+45.35
+86.13
+43.28
++ Ours
+ResNet-18
+87.14
+46.19
+86.68
+45.85
+MaSSFormer
+ResNet-50
+88.97
+48.97
+88.21
+48.39
++ Ours
+ResNet-50
+88.54
+49.55
+88.09
+48.95
+As reported in Table IV, our method consistently improves
+boundary segmentation quality while maintaining competitive
+mIoU. Specifically, when applied to baseline MaSSFormer-
+Lite [1], we achieve a notable +2.57 BIoU improvement on the
+test set, demonstrating the strong capability of our approach
+in refining fine-grained object contours. Similarly, when com-
+bined with MaSSFormer, our method delivers +0.58 and +0.56
+BIoU gains on the validation and test sets, respectively. These
+results highlight that our framework is particularly effective in
+preserving boundary details and handling complex structures
+in high-resolution segmentation tasks. However, these bound-
+ary gains are accompanied by mIoU decreases from 88.97 to
+88.54 on the validation set and from 88.21 to 88.09 on the test
+set. This boundary-region accuracy trade-off is a limitation of
+the current framework: improved boundary delineation does
+not necessarily translate into higher overall mIoU. Regarding
+the slight decrease in mIoU under the MaSSFormer-ResNet50
+
+
+11
+Fig. 11.
+Visualization results on the high-resolution, matting-level dataset MaSS13K. Compared with the baseline MASSFormer (first row), our proposed
+method improves segmentation accuracy, particularly for fine-grained and detail-rich objects.
+TABLE V
+QUANTITATIVE EVALUATION ON SELECTED CATEGORIES OF MASS-VAL.
+NOTE THAT THE CATEGORY ‘OTHERS’ INCLUDES A SET OF ACCURATELY
+SEGMENTED OBJECTS WITHOUT EXPLICITLY DEFINED CLASS NAMES.
+Method
+Human
+Vegetation
+Others
+mIoU
+BIoU
+mIoU
+BIoU
+mIoU
+BIoU
+MaSSFormer-Lite
+96.98
+61.01
+88.90
+49.31
+67.62
+26.02
++ Ours
+96.79
+62.00
+89.59
+50.31
+67.85
+27.51
+MaSSFormer
+97.44
+64.62
+89.76
+50.36
+71.27
+30.84
++ Ours
+98.11
+66.06
+90.49
+52.09
+70.24
+31.19
+setting, we attribute it to occasional internal fragmentation
+in texture-rich regions, where intra-class patterns may be
+over-emphasized as boundary-like structures. To substantiate
+this explanation, the supplementary material provides further
+analyses based on boundary-sensitive and interior-consistency
+metrics, small-fragment statistics, and an Oracle-FR diagnos-
+tic. In addition to these quantitative analyses, representative
+failure-case visualizations further illustrate such fragmentation
+in texture-rich regions.
+Meanwhile, Table V reports detailed quantitative results
+on several representative and challenging categories from
+the MaSS-val dataset, including ‘human’, ‘vegetation’, and
+‘others’, which are characterized by complex shapes and dense
+boundary structures, making them particularly sensitive to
+segmentation precision. Our method consistently improves
+BIoU [49] across all representative categories. Specifically,
+compared with the MaSSFormer-Lite baseline, our approach
+achieves BIoU gains of 1.49, 0.99, and 1.00 on ‘others’,
+‘human’, and ‘vegetation’, respectively. Similarly, when inte-
+grated with the full MaSSFormer, our method yields increases
+of 0.35, 1.44, and 1.73 on these categories. These consis-
+tent gains indicate that our framework effectively enhances
+boundary fidelity and fine-grained structure representation,
+demonstrating its capability in handling high-resolution, detail-
+rich categories.
+Qualitative Results. Fig. 11 shows some results on the
+high-resolution, matting-level MaSS13K dataset, where our
+method achieves more complete segmentation, especially for
+fine-grained and detail-rich regions. As observed on the first
+column, our method successfully captures the intricate and
+scattered hair strands, whereas the baseline produces notice-
+able blurring and fails to distinguish the fine structures from
+background. Similarly, in the last column, our approach more
+accurately delineates the extremely thin foliage and branches.
+By effectively modeling these thin structures, our method
+maintains structurally coherent and well-defined boundaries
+that closely match the ground truth, while the baseline tends
+to generate fragmented or overly smoothed results.
+D. Instance Segmentation and Panoptic Segmentation
+To further validate the universality of our method, we extend
+the evaluation to instance segmentation and panoptic segmen-
+tation tasks. We conduct experiments on the Cityscapes [21]
+dataset using Mask2Former with a ResNet-50 backbone as
+the segmentation framework. As detailed in Table VI, com-
+pared with state-of-the-art approaches such as SAPA-B [7],
+Dysample+ [37], and FreqFusion [16], our method achieves
+competitive results across both tasks. Specifically, in instance
+segmentation, our approach achieves 38.5 instance AP, tying
+with DySample+ and FreqFusion, while obtaining the highest
+AP50 of 64.9 among the compared methods. Similarly, for
+panoptic segmentation, we achieve superior performance with
+a PQ of 63.3, APTh
+pan of 38.7, and mIoUpan of 79.7. These results
+further validate the universality of our framework, confirming
+
+
+12
+TABLE VI
+INSTANCE SEGMENTATION AND PANOPTIC SEGMENTATION COMPARISON
+RESULTS ON CITYSCAPES [21].
+Method
+Instance
+Panoptic
+AP
+AP50
+PQ
+APTh
+pan
+mIoUpan
+Bilinear
+37.4
+61.9
+62.1
+37.3
+77.5
++ SAPA-B [7]
+37.9
+64.3
+62.2
+37.5
+79.0
++ Dysample+ [37]
+38.5
+63.7
+62.5
+38.3
+78.7
++ FreqFusion [16]
+38.5
+62.9
+62.9
+38.4
+79.0
++ Ours
+38.5
+64.9
+63.3
+38.7
+79.7
+TABLE VII
+ABLATION STUDY ON DIFFERENT COMPONENTS.
+2DGS
+CLAGS
+Resampling
+RBE
+mIoU
+BIoU
+BF-score
+✕
+✕
+✕
+✕
+41.1
+30.3
+44.5
+✓
+✕
+✕
+✕
+41.6
+30.8
+44.7
+✓
+✓
+✕
+✕
+42.5
+31.7
+45.7
+✓
+✕
+✓
+✕
+41.9
+31.6
+45.6
+✓
+✕
+✓
+✓
+42.2
+31.7
+45.9
+✕
+✓
+✓
+✓
+43.1
+32.3
+46.8
+✓
+✓
+✓
+✓
+43.9
+33.8
+48.0
+its ability to consistently boost performance across a broad
+spectrum of segmentation tasks.
+E. Ablation Study
+In this section, we conduct an ablation study to evaluate
+the effectiveness of our proposed method. We adopt the
+architecture SegNeXt-T [4] as the baseline due to its strong
+performance and computational efficiency. All results are
+reported on the challenging benchmark ADE20K [22].
+1) Effectiveness of the proposed modules:
+Table VII
+presents a comprehensive ablation study, systematically eval-
+uating the individual contributions of key components within
+our framework: the basic 2DGS module equipped with our
+proposed initialization strategy (denoted as 2DGS), the SSM-
+based Cross-Layer Alternating Global Scanning module (de-
+noted as CLAGS), the offset-based resampling operator (de-
+noted as Resampling), and its extension with resolution bias
+estimation module (denoted as RBE).
+When 2DGS is introduced independently, it yields modest
+gains of 0.5 mIoU, 0.5 BIoU, and 0.2 BF-score (see the second
+row in Table VII), which nonetheless validates the potential
+of utilizing Gaussian Splatting for feature representation. This
+result is consistent with the limitations discussed in Sec. III-B,
+indicating that fully realizing the potential of 2DGS requires
+complementary designs around the basic 2DGS module to sup-
+port reliable Gaussian primitive generation and post-rendering
+feature refinement.
+As observed in the third row, combining CLAGS with
+2DGS results in a notable performance boost (i.e., 1.4 mIoU),
+demonstrating a clear synergy between the two. This confirms
+that CLAGS effectively empowers the model to reconstruct
+continuous Gaussian fields from discrete features. In parallel,
+integrating the resampling operator with 2DGS leads to a no-
+table improvement of 0.8 mIoU (see the fourth row), highlight-
+ing its effectiveness in enhancing feature representation within
+TABLE VIII
+MODULE-LEVEL COMPUTATIONAL OVERHEAD OF GSSEG.
+Module
+Params (M)
+FLOPs (G)
+Latency (ms)
+2DGS
+0.16
+0.10
+3.03
+CLAGS
+0.67
+0.82
+2.57
+Resampling
+0.11
+0.09
+3.04
+RBE
+0.06
+0.04
+0.36
+Overall
+1.06
+1.02
+9.76
+TABLE IX
+COMPARISON OF CLAGS AND GENERIC MAMBA-BASED VISUAL
+MODELING STRATEGIES ON ADE20K [22].
+Method
+Params (M)
+FLOPs (G)
+mIoU
+BIoU
+BF-score
+Baseline
+4.58
+6.82
+42.2
+31.7
+45.9
+Cross-Attention
+5.27
+9.22
+43.7
+33.4
+47.2
+VMamba [43]
+5.32
+7.61
+43.2
+32.8
+46.9
+PlainMamba [45]
+5.32
+7.61
+42.9
+32.6
+46.7
+CLAGS (Ours)
+5.32
+7.61
+43.9
+33.8
+48.0
+the frequency domain. When further augmented with the RBE
+mechanism, which explicitly directs offset estimation toward
+resolution-sensitive regions, the performance gain expands to
+1.1 mIoU (see the fifth row). This result validates the high-
+frequency enhancement capability of the Resampling operator,
+particularly when optimized by the spatial selectivity of RBE.
+To further assess the contribution of the 2DGS-based rep-
+resentation within GSSeg, we replace it with a simple bilin-
+ear interpolation scheme. Compared with the variant without
+2DGS in the second-to-last row, which retains CLAGS and
+RBE-guided resampling, the full model further improves mIoU
+from 43.1 to 43.9, BIoU from 32.3 to 33.8, and BF-score from
+46.8 to 48.0. The gains of 1.5 points in BIoU and 1.2 points in
+BF-score are particularly notable, highlighting the additional
+benefits of the 2DGS representation for boundary delineation
+and fine-structure preservation. Moreover, these gains are
+larger than those achieved by standalone 2DGS in Rows 1-
+2, supporting the complementary roles of CLAGS, 2DGS, and
+RBE-guided resampling within the integrated framework. This
+joint design integrates CLAGS to support adaptive Gaussian
+kernel generation, 2DGS-based intermediate feature represen-
+tation, and RBE-guided resampling to compensate for high-
+frequency attenuation. Consequently, the full model achieves
+the best overall performance, with a total improvement of
+2.8 mIoU over the original SegNeXt-T baseline. A controlled
+comparison with learned alternatives, with CLAGS and RBE-
+guided resampling retained, is provided in the supplementary
+material and further supports the complementary boundary
+benefits of 2DGS.
+Having established the effectiveness of the full design, we
+further examine the computational cost of each component
+in Table VIII. The results show that CLAGS contributes the
+largest share of the additional parameters and FLOPs, while
+2DGS rendering and spatial resampling dominate the runtime
+overhead. By contrast, RBE adds only 0.06M parameters,
+0.04G FLOPs, and 0.36 ms latency.
+2) Analysis on CLAGS: As shown in Table IX, to further
+assess the contribution of CLAGS, we compare it with four
+
+
+13
+TABLE X
+ABLATION STUDY ON RBE.
+Method
+Average Pooling
+Descriptor
+Max Pooling
+Descriptor
+mIoU
+w/o RBE
+✕
+✕
+43.2
+w/ RBE
+✓
+✕
+43.5
+✕
+✓
+43.2
+✓
+✓
+43.9
+TABLE XI
+ABLATION STUDY ON THE GAUSSIAN KERNEL INITIALIZATION.
+Method
+Range Init
+Constant Init
+mIoU
+[0.4,2.0]
+0.4
+2.0
+Ours
+w/o 2DGS
+✕
+✕
+✕
+✕
+41.1
+w/ 2DGS
+✓
+41.0 (-0.1)
+✓
+41.4 (+0.3)
+✓
+41.4 (+0.3)
+✓
+41.6 (+0.5)
+alternative variants under the same 2DGS framework: (1) a
+baseline without cross-layer interaction; (2) a standard Cross-
+Attention mechanism (using Xl+1 as the query and Xl as
+the key and value); (3) a VMamba-based [43] variant with
+raster scanning; and (4) a PlainMamba-based [45] variant with
+snake scanning. For a fair comparison, the VMamba- and
+PlainMamba-based variants replace only the scanning strategy
+of CLAGS.
+Cross-Attention effectively captures global dependencies
+and improves mIoU from 42.2 to 43.7. However, its dense
+interactions may dilute fine-grained cues from spatially corre-
+sponding local neighborhoods while introducing higher com-
+putational cost. In contrast, our CLAGS leverages causal
+sequence modeling to enforce explicit spatial correspondence
+constraints, thereby concentrating attention primarily on the
+corresponding neighborhood for more precise localization of
+fine-grained information. Consequently, our method not only
+achieves superior segmentation performance (+0.2 mIoU) but
+also requires 17% fewer GFLOPs, highlighting its efficiency
+and effectiveness. CLAGS also consistently outperforms the
+generic Mamba-style variants. Compared with VMamba and
+PlainMamba, it improves mIoU by 0.7 and 1.0 points, BIoU by
+1.0 and 1.2 points, and BF-score by 1.1 and 1.3 points, respec-
+tively, under identical computational complexity. These results
+demonstrate that the advantage of CLAGS arises from its
+cross-layer alternating token organization, rather than merely
+from introducing an SSM operator.
+3) Analysis on RBE: As shown in Table X, integrating
+RBE consistently improves segmentation performance. Using
+the average pooling descriptor alone yields a moderate gain,
+serving as a robust reference for high-frequency structures.
+Conversely, employing only the max pooling descriptor re-
+sults in marginal improvement; while it captures richer high-
+frequency details, it is susceptible to noise interference. The
+optimal performance of 43.9 mIoU is achieved when com-
+bining both, validating their complementary roles: average
+pooling establishes a robust high-frequency reference, while
+Fig. 12.
+Training stability comparison between the traditional range-based
+initialization (Range Init) and our proposed Gaussian initialization strategy.
+(a) Training loss curves. (b) L2 norm of gradients during training.
+TABLE XII
+ABLATION STUDY ON THE GAUSSIAN KERNEL BANK ACROSS MULTIPLE
+DATASETS.
+Number
+50
+100
+200
+400
+ADE20K
+43.7
+43.9
+43.3
+43.3
+COCO-Stuff
+40.7
+40.9
+40.6
+40.7
+Cityscapes
+81.1
+81.2
+80.5
+80.4
+max pooling supplements it with finer and richer detailed
+information.
+4) Analysis on Gaussian kernel initialization strategy:
+As shown in Table XI, the choice of Gaussian kernel ini-
+tialization has a clear influence on the performance of the
+2DGS-based model. The traditional range-based initialization
+(Range Init) [24] fails to provide stable optimization and even
+slightly degrades performance compared with the baseline
+on the first row. Its reported metric is the mean of five
+runs, as different kernels are randomly selected at the start
+of training. The result on the second row indicates that the
+uniformly spaced initialization introduces instability during
+the training process, resulting in a decline in performance. In
+contrast, constant initialization (Constant Init) yields notable
+improvements. Initializing all kernels to either a small constant
+(0.4) or a large constant (2.0) consistently leads to perfor-
+mance gains. Most importantly, our proposed initialization
+strategy achieves the best performance, demonstrating that
+starting from a homogeneous Gaussian field offers a more
+stable optimization environment and better aligns with the
+objective of constructing continuous feature representations.
+Moreover, as illustrated in Fig. 12, we further visualize the
+training behavior of the two initialization strategies. Com-
+pared with the conventional range-based initialization [24],
+our proposed approach effectively improves training stability.
+Specifically, in Fig. 12(a), our method achieves smoother and
+faster loss convergence, whereas the range-based initialization
+exhibits noticeable oscillations and slower decline. Addition-
+ally, Fig. 12(b) shows that the gradient norms under range-
+based initialization frequently spike to extremely high values,
+reflecting gradient explosion and instability in Gaussian field
+optimization. In contrast, our method maintains relatively
+small gradient values throughout training, confirming that uni-
+form initialization provides a more stable and well-conditioned
+optimization environment.
+5) Impact of Gaussian Kernel Bank Size: Furthermore,
+we investigate the impact of the number of learnable Gaus-
+sian kernels in the kernel bank. As shown in Table XII,
+
+
+14
+Fig. 13. Utilization analysis under different Gaussian kernel bank sizes. The
+blue curve denotes the number of effective kernels, while the orange curve
+shows their percentage relative to the total bank size.
+M = 100 consistently achieves the best performance on
+ADE20K, COCO-Stuff, and Cityscapes, demonstrating its
+effectiveness across datasets with diverse scene distributions.
+Increasing the bank size to 200 or 400 brings no further
+improvement and generally degrades performance. A moderate
+bank is sufficient because GSSeg adaptively combines Gaus-
+sian kernels at each location, whereas larger banks mainly
+introduce redundancy and optimization difficulty. The kernel-
+usage analysis in Fig. 13 further supports this observation.
+As the bank size increases from 50 to 100, 200, and 400,
+the number of effective kernels changes from 46 to 71, 94,
+and 87, while the corresponding utilization ratio decreases
+from 92% to 71%, 47%, and 22%, respectively. The limited
+growth in the number of effective kernels, together with the
+substantial decline in utilization, indicates that larger banks
+mainly introduce redundant or rarely activated candidates and
+stronger assignment competition rather than proportionally
+richer geometric coverage.
+The additional capacity remains
+underutilized and does not translate into consistent perfor-
+mance gains, highlighting a scalability limitation of the current
+design. We therefore adopt M = 100 as an empirical choice
+that balances geometric diversity and optimization stability
+across the evaluated settings.
+F. Feature Similarity Analysis
+According to findings in [60], the efficacy of query-based
+transformers (e.g., Mask2Former [47]) fundamentally relies on
+the quality of the feature space: feature embeddings within
+the same category should exhibit high similarity (intra-class
+compactness), while those from different categories must be
+distinct (inter-class separability). This distinction is partic-
+ularly critical at object boundaries, where feature mixing
+directly leads to ambiguous classification. Consequently, the
+precision of boundary representation is directly reflected by the
+separability of the underlying features. Motivated by this, we
+seek to quantitatively verify that our continuous Gaussian rep-
+resentations facilitate highly accurate boundary representation
+by analyzing feature separability. Following [16], we quantify
+semantic separability using the Similarity Margin. This metric
+is defined as the difference between intra- and inter-category
+Fig. 14. Feature Similarity Analysis. We show the changes of intra-category
+similarity (IntraSim), inter-category similarity (InterSim), and the similarity
+margin (SimMargin) across different stages of our model. The input feature
+maps are resized via bilinear interpolation to ensure a consistent spatial
+resolution with the other features.
+cosine similarities, calculated relative to the class-wise mean
+feature vectors (category centers). A larger margin indicates
+stronger feature discriminability. As illustrated in Fig. 14, we
+conduct feature similarity analysis across the Input, 2DGS, and
+Resampled stages. The Similarity Margin exhibits a consistent
+upward trend, growing progressively from 0.500 to 0.564,
+and finally reaching 0.580. This steady increase quantita-
+tively indicates that our method effectively enhances feature
+discriminability, facilitating robust semantic separability in
+feature representations at boundaries, thereby contributing to
+improved segmentation accuracy.
+V. CONCLUSION
+We tackle the challenge of accurate semantic segmen-
+tation in regions with complex contours, where the direct
+manipulation of discrete feature representations often results
+in boundary misalignment and jagged contours. To address
+this, we propose GSSeg, a novel framework that transforms
+discrete features into continuous intermediate Gaussian fields
+to enable complex structure modeling. To mitigate incomplete
+granularity information in low-resolution features, we intro-
+duce a cross-layer neighborhood interaction scheme utilizing
+alternating global scanning via SSMs for adaptive Gaussian
+kernel generation. Furthermore, to overcome the inherent low-
+pass limitations of Gaussian rendering, we introduce spatial
+uncertainty-aware resampling driven by resolution bias esti-
+mation, which explicitly localizes high-frequency regions to
+effectively recover high-frequency components. Additionally,
+we design an effective Gaussian kernel initialization strategy
+that approximates Gaussian radial basis function interpola-
+tion, establishing a well-conditioned prior to ensure training
+stability. Experiments on multiple benchmarks and across
+diverse segmentation architectures demonstrate the consistent
+effectiveness of GSSeg, particularly in precise boundary rep-
+resentation. However, the current fixed-size Gaussian kernel
+bank exhibits limited scalability, as additional capacity does
+not consistently translate into performance gains. Future work
+
+
+15
+will explore dynamically adjusting the kernel bank size to
+improve capacity utilization and scalability. We will also
+explore extending GSSeg to other dense prediction tasks, such
+as monocular depth estimation and optical flow estimation,
+where its boundary-preserving representation may offer similar
+benefits.
+REFERENCES
+[1] C. Xie, M. Li, H. Zeng, J. Luo, and L. Zhang, “Mass13k: A matting-level
+semantic segmentation benchmark,” in Proceedings of the Computer
+Vision and Pattern Recognition Conference, 2025, pp. 14 046–14 056.
+[2] V. Badrinarayanan, A. Kendall, and R. Cipolla, “Segnet: A deep con-
+volutional encoder-decoder architecture for image segmentation,” IEEE
+transactions on pattern analysis and machine intelligence, vol. 39,
+no. 12, pp. 2481–2495, 2017.
+[3] E. Xie, W. Wang, Z. Yu, A. Anandkumar, J. M. Alvarez, and P. Luo,
+“Segformer: Simple and efficient design for semantic segmentation
+with transformers,” Advances in neural information processing systems,
+vol. 34, pp. 12 077–12 090, 2021.
+[4] M.-H. Guo, C.-Z. Lu, Q. Hou, Z. Liu, M.-M. Cheng, and S.-M. Hu,
+“Segnext: Rethinking convolutional attention design for semantic seg-
+mentation,” Advances in neural information processing systems, vol. 35,
+pp. 1140–1156, 2022.
+[5] J. Wang, K. Chen, R. Xu, Z. Liu, C. C. Loy, and D. Lin, “Carafe++:
+Unified content-aware reassembly of features,” IEEE transactions on
+pattern analysis and machine intelligence, vol. 44, no. 9, pp. 4674–
+4687, 2021.
+[6] H. Lu, W. Liu, H. Fu, and Z. Cao, “Fade: Fusing the assets of decoder
+and encoder for task-agnostic upsampling,” in European conference on
+computer vision.
+Springer, 2022, pp. 231–247.
+[7] H. Lu, W. Liu, Z. Ye, H. Fu, Y. Liu, and Z. Cao, “Sapa: Similarity-aware
+point affiliation for feature upsampling,” Advances in Neural Information
+Processing Systems, vol. 35, pp. 20 889–20 901, 2022.
+[8] Z. Song, X. Kang, X. Wei, J. Liu, Z. Lin, and S. Li, “Continuous feature
+representation for camouflaged object detection,” IEEE Transactions on
+Image Processing, 2025.
+[9] X. Wei, J. Cao, Y. Jin, M. Lu, G. Wang, and S. Zhang, “I-medsam: Im-
+plicit medical image segmentation with segment anything,” in European
+Conference on Computer Vision.
+Springer, 2024, pp. 90–107.
+[10] X. Wang, Z. Zheng, J. Shao, Y. Duan, and L.-J. Deng, “Adaptive rect-
+angular convolution for remote sensing pansharpening,” in Proceedings
+of the Computer Vision and Pattern Recognition Conference, 2025, pp.
+17 872–17 881.
+[11] B. Huang, Z. Yu, A. Chen, A. Geiger, and S. Gao, “2d gaussian splatting
+for geometrically accurate radiance fields,” in ACM SIGGRAPH 2024
+conference papers, 2024, pp. 1–11.
+[12] B. Kerbl, G. Kopanas, T. Leimk¨uhler, and G. Drettakis, “3d gaussian
+splatting for real-time radiance field rendering.” ACM Trans. Graph.,
+vol. 42, no. 4, pp. 139–1, 2023.
+[13] L. Peng, A. Wu, W. Li, P. Xia, X. Dai, X. Zhang, X. Di, H. Sun, R. Pei,
+Y. Wang et al., “Pixel to gaussian: Ultra-fast continuous super-resolution
+with 2d gaussian modeling,” arXiv preprint arXiv:2503.06617, 2025.
+[14] X. Zhang, X. Ge, T. Xu, D. He, Y. Wang, H. Qin, G. Lu, J. Geng,
+and J. Zhang, “Gaussianimage: 1000 fps image representation and
+compression by 2d gaussian splatting,” in European Conference on
+Computer Vision.
+Springer, 2024, pp. 327–345.
+[15] J. Wu, J. Wang, and D. Zhang, “Gausam: Contour-guided 2d gaussian
+fields for multi-scale medical image segmentation with segment any-
+thing,” in The Thirty-ninth Annual Conference on Neural Information
+Processing Systems.
+[16] L. Chen, Y. Fu, L. Gu, C. Yan, T. Harada, and G. Huang, “Frequency-
+aware feature fusion for dense image prediction,” IEEE transactions on
+pattern analysis and machine intelligence, 2024.
+[17] A. Gu, K. Goel, and C. R´e, “Efficiently modeling long sequences with
+structured state spaces,” arXiv preprint arXiv:2111.00396, 2021.
+[18] A. Gu, I. Johnson, K. Goel, K. Saab, T. Dao, A. Rudra, and C. R´e,
+“Combining recurrent, convolutional, and continuous-time models with
+linear state space layers,” Advances in neural information processing
+systems, vol. 34, pp. 572–585, 2021.
+[19] J. T. Smith, A. Warrington, and S. W. Linderman, “Simplified state space
+layers for sequence modeling,” arXiv preprint arXiv:2208.04933, 2022.
+[20] J. Rashidinia, G. E. Fasshauer, and M. Khasi, “A stable method for the
+evaluation of gaussian radial basis function solutions of interpolation
+and collocation problems,” Computers & Mathematics with Applications,
+vol. 72, no. 1, pp. 178–193, 2016.
+[21] M. Cordts, M. Omran, S. Ramos, T. Rehfeld, M. Enzweiler, R. Be-
+nenson, U. Franke, S. Roth, and B. Schiele, “The cityscapes dataset
+for semantic urban scene understanding,” in Proceedings of the IEEE
+conference on computer vision and pattern recognition, 2016, pp. 3213–
+3223.
+[22] B. Zhou, H. Zhao, X. Puig, S. Fidler, A. Barriuso, and A. Torralba,
+“Scene parsing through ade20k dataset,” in Proceedings of the IEEE
+conference on computer vision and pattern recognition, 2017, pp. 633–
+641.
+[23] H. Caesar, J. Uijlings, and V. Ferrari, “Coco-stuff: Thing and stuff classes
+in context,” in Proceedings of the IEEE conference on computer vision
+and pattern recognition, 2018, pp. 1209–1218.
+[24] J. Hu, B. Xia, B. Chen, W. Yang, and L. Zhang, “Gaussiansr: High
+fidelity 2d gaussian splatting for arbitrary-scale image super-resolution,”
+in Proceedings of the AAAI Conference on Artificial Intelligence, vol. 39,
+no. 4, 2025, pp. 3554–3562.
+[25] Y. Zhang, B. Li, A. Kuznetsov, A. Jindal, S. Diolatzis, K. Chen,
+A.
+Sochenov,
+A.
+Kaplanyan,
+and
+Q.
+Sun,
+“Image-gs:
+Content-
+adaptive
+image
+representation
+via
+2d
+gaussians,”
+arXiv
+preprint
+arXiv:2407.01866, 2024.
+[26] A. Kirillov, E. Mintun, N. Ravi, H. Mao, C. Rolland, L. Gustafson,
+T. Xiao, S. Whitehead, A. C. Berg, W.-Y. Lo et al., “Segment anything,”
+in Proceedings of the IEEE/CVF international conference on computer
+vision, 2023, pp. 4015–4026.
+[27] M. D. Zeiler and R. Fergus, “Visualizing and understanding convolu-
+tional networks,” in European conference on computer vision. Springer,
+2014, pp. 818–833.
+[28] W. Shi, J. Caballero, F. Husz´ar, J. Totz, A. P. Aitken, R. Bishop,
+D. Rueckert, and Z. Wang, “Real-time single image and video super-
+resolution using an efficient sub-pixel convolutional neural network,” in
+Proceedings of the IEEE conference on computer vision and pattern
+recognition, 2016, pp. 1874–1883.
+[29] Z. Tian, T. He, C. Shen, and Y. Yan, “Decoders matter for semantic
+segmentation: Data-dependent decoding enables flexible feature aggre-
+gation,” in Proceedings of the IEEE/CVF conference on computer vision
+and pattern recognition, 2019, pp. 3126–3135.
+[30] Y. Dai, H. Lu, and C. Shen, “Learning affinity-aware upsampling for
+deep image matting,” in Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2021, pp. 6841–6850.
+[31] H. Lu, Y. Dai, C. Shen, and S. Xu, “Index networks,” IEEE Transactions
+on Pattern Analysis and Machine Intelligence, vol. 44, no. 1, pp. 242–
+255, 2020.
+[32] X. Li, J. Zhang, Y. Yang, G. Cheng, K. Yang, Y. Tong, and D. Tao,
+“Sfnet: Faster and accurate semantic segmentation via semantic flow,”
+International Journal of Computer Vision, vol. 132, no. 2, pp. 466–489,
+2024.
+[33] Z. Huang, Y. Wei, X. Wang, W. Liu, T. S. Huang, and H. Shi, “Alignseg:
+Feature-aligned segmentation networks,” IEEE Transactions on Pattern
+Analysis and Machine Intelligence, vol. 44, no. 1, pp. 550–557, 2021.
+[34] S. Huang, Z. Lu, R. Cheng, and C. He, “Fapn: Feature-aligned pyramid
+network for dense image prediction,” in Proceedings of the IEEE/CVF
+international conference on computer vision, 2021, pp. 864–873.
+[35] J. Dai, H. Qi, Y. Xiong, Y. Li, G. Zhang, H. Hu, and Y. Wei, “Deformable
+convolutional networks,” in Proceedings of the IEEE international
+conference on computer vision, 2017, pp. 764–773.
+[36] H. Hu, Y. Chen, J. Xu, S. Borse, H. Cai, F. Porikli, and X. Wang,
+“Learning implicit feature alignment function for semantic segmenta-
+tion,” in European Conference on Computer Vision.
+Springer, 2022,
+pp. 487–505.
+[37] W. Liu, H. Lu, H. Fu, and Z. Cao, “Learning to upsample by learning
+to sample,” in Proceedings of the IEEE/CVF international conference
+on computer vision, 2023, pp. 6027–6037.
+[38] Z. Zhang, X. Zhang, C. Peng, X. Xue, and J. Sun, “Exfuse: Enhanc-
+ing feature fusion for semantic segmentation,” in Proceedings of the
+European conference on computer vision (ECCV), 2018, pp. 269–284.
+[39] C. Yu, J. Wang, C. Peng, C. Gao, G. Yu, and N. Sang, “Learning a
+discriminative feature network for semantic segmentation,” in Proceed-
+ings of the IEEE conference on computer vision and pattern recognition,
+2018, pp. 1857–1866.
+[40] T. Takikawa, D. Acuna, V. Jampani, and S. Fidler, “Gated-scnn: Gated
+shape cnns for semantic segmentation,” in Proceedings of the IEEE/CVF
+international conference on computer vision, 2019, pp. 5229–5238.
+
+
+16
+[41] A. Gu and T. Dao, “Mamba: Linear-time sequence modeling with
+selective state spaces,” in First Conference on Language Modeling, 2024.
+[42] K. He, X. Zhang, S. Ren, and J. Sun, “Deep residual learning for image
+recognition,” in Proceedings of the IEEE conference on computer vision
+and pattern recognition, 2016, pp. 770–778.
+[43] Y. Liu, Y. Tian, Y. Zhao, H. Yu, L. Xie, Y. Wang, Q. Ye, J. Jiao,
+and Y. Liu, “Vmamba: Visual state space model,” Advances in neural
+information processing systems, vol. 37, pp. 103 031–103 063, 2024.
+[44] S. Zhao, H. Chen, X. Zhang, P. Xiao, L. Bai, and W. Ouyang,
+“Rs-mamba for large remote sensing image dense prediction,” IEEE
+Transactions on Geoscience and Remote Sensing, 2024.
+[45] C. Yang, Z. Chen, M. Espinosa, L. Ericsson, Z. Wang, J. Liu, and E. J.
+Crowley, “Plainmamba: Improving non-hierarchical mamba in visual
+recognition,” arXiv preprint arXiv:2403.17695, 2024.
+[46] R. Qin, X. Liu, J. Shi, L. Lin, and J. Yang, “Boosting the dual-stream
+architecture in ultra-high resolution segmentation with resolution-biased
+uncertainty estimation,” in Proceedings of the Computer Vision and
+Pattern Recognition Conference, 2025, pp. 25 960–25 970.
+[47] B. Cheng, I. Misra, A. G. Schwing, A. Kirillov, and R. Girdhar,
+“Masked-attention mask transformer for universal image segmentation,”
+in Proceedings of the IEEE/CVF conference on computer vision and
+pattern recognition, 2022, pp. 1290–1299.
+[48] M. Everingham, S. A. Eslami, L. Van Gool, C. K. Williams, J. Winn,
+and A. Zisserman, “The pascal visual object classes challenge: A
+retrospective,” International journal of computer vision, vol. 111, no. 1,
+pp. 98–136, 2015.
+[49] B. Cheng, R. Girshick, P. Doll´ar, A. C. Berg, and A. Kirillov, “Boundary
+iou: Improving object-centric image segmentation evaluation,” in Pro-
+ceedings of the IEEE/CVF conference on computer vision and pattern
+recognition, 2021, pp. 15 334–15 342.
+[50] D. R. Martin, C. C. Fowlkes, and J. Malik, “Learning to detect natural
+image boundaries using local brightness, color, and texture cues,” IEEE
+transactions on pattern analysis and machine intelligence, vol. 26, no. 5,
+pp. 530–549, 2004.
+[51] G. Zhang, X. Lu, J. Tan, J. Li, Z. Zhang, Q. Li, and X. Hu, “Refinemask:
+Towards high-quality instance segmentation with fine-grained features,”
+in Proceedings of the IEEE/CVF conference on computer vision and
+pattern recognition, 2021, pp. 6861–6869.
+[52] T.-Y. Lin, M. Maire, S. Belongie, J. Hays, P. Perona, D. Ramanan,
+P. Doll´ar, and C. L. Zitnick, “Microsoft coco: Common objects in
+context,” in European conference on computer vision.
+Springer, 2014,
+pp. 740–755.
+[53] A. Kirillov, K. He, R. Girshick, C. Rother, and P. Doll´ar, “Panoptic
+segmentation,” in Proceedings of the IEEE/CVF conference on computer
+vision and pattern recognition, 2019, pp. 9404–9413.
+[54] I. Loshchilov and F. Hutter, “Decoupled weight decay regularization,”
+arXiv preprint arXiv:1711.05101, 2017.
+[55] H. Lu, Y. Dai, C. Shen, and S. Xu, “Indices matter: Learning to index
+for deep image matting,” in Proceedings of the IEEE/CVF International
+Conference on Computer Vision, 2019, pp. 3266–3275.
+[56] X. Zhu, H. Hu, S. Lin, and J. Dai, “Deformable convnets v2: More
+deformable, better results,” in Proceedings of the IEEE/CVF conference
+on computer vision and pattern recognition, 2019, pp. 9308–9316.
+[57] L. Chen, L. Gu, D. Zheng, and Y. Fu, “Frequency-adaptive dilated con-
+volution for semantic segmentation,” in Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition, 2024, pp.
+3414–3425.
+[58] L. Chen, L. Gu, L. Li, C. Yan, and Y. Fu, “Frequency dynamic
+convolution for dense image prediction,” in Proceedings of the Computer
+Vision and Pattern Recognition Conference, 2025, pp. 30 178–30 188.
+[59] Z. Liu, Y. Lin, Y. Cao, H. Hu, Y. Wei, Z. Zhang, S. Lin, and
+B. Guo, “Swin transformer: Hierarchical vision transformer using shifted
+windows,” in Proceedings of the IEEE/CVF international conference on
+computer vision, 2021, pp. 10 012–10 022.
+[60] Y. Zhu, C. Shi, D. Wang, J. Tang, Z. Wei, Y. Wu, G. Li, and S. Yang,
+“Rethinking query-based transformer for continual image segmentation,”
+in Proceedings of the Computer Vision and Pattern Recognition Confer-
+ence, 2025, pp. 4595–4606.
+Gaocheng Zhang is currently working toward the
+master’s degree with the College of Computer and
+Data Science, Fuzhou University, China. His re-
+search interest lies primarily in computer vision.
+Qi Li is currently a doctoral student from the
+College of Computer and Data Science, Fuzhou
+University, China. He received the B.E. degree from
+Fuzhou University. His research interest lies primar-
+ily in computer vision.
+Longxi Zheng is currently pursuing the bachelor’s
+degree at the College of Computer and Data Science,
+Fuzhou University, China. His research interests
+focus on computer vision.
+Junjie Huang is currently working toward the mas-
+ter’s degree with the College of Computer and Data
+Science, Fuzhou University, China. His research
+interest lies primarily in computer vision.
+Jiaxin Cai received the BE degree from Fuzhou
+University. He is currently working toward the doc-
+toral degree with the College of Computer and Data
+Science, Fuzhou University, China. His research
+interest lies primarily in computer vision.
+
+
+17
+Xingsi Xue received the PH.D. degree from Xidian
+University, China, in 2014. He was a post-doc fellow
+at School of Engineering and Computer Science,
+Victoria University of Wellington, New Zealand, in
+2022 and 2023. Currently, he is a Professor at the
+College of Artificial Intelligence, Yango University,
+and a Researcher at the School of Computer Science
+and Mathematics, Fujian University of Technology.
+His current research interests include Knowledge
+and Data Engineering, Intelligent Computation and
+Machine Learning. He has published over 200 re-
+search papers in refereed journals and conferences. He is a Senior Member
+of IEEE and a Distinguished Member of China Computer Federation (CCF).
+Wenxi Liu is a Professor in the College of Computer
+and Data Science, Fuzhou University, China. He ob-
+tained his Ph.D degree from City University of Hong
+Kong in 2014. His research interests include crowd
+analysis, image segmentation, and image processing.
+Chunhua Shen has held the position of chair
+professor with Zhejiang University, China, since
+2022. He has also held a few positions at Australia,
+including Amazon Australia, University of Adelaide,
+Monash University, National ICT Australia, and the
+Australian National University. His research interests
+include computer vision, foundation models, and
+embodied AI.

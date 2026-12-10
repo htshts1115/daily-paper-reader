@@ -1,0 +1,2570 @@
+A Multifaceted Evaluation Protocol for Training-Free Open-
+Vocabulary Segmentation
+Tianyi Chen∗
+tchen523@wisc.edu
+University of Wisconsin–Madison
+Leqian Cheng∗
+lcheng89@wisc.edu
+University of Wisconsin–Madison
+Jingwen Qian
+jqian67@wisc.edu
+University of Wisconsin–Madison
+Hang Zhou†
+hzh@unc.edu
+The University of North Carolina at Chapel Hill
+Xiao Luo†
+xiao.luo@wisc.edu
+University of Wisconsin–Madison
+Abstract
+Training-free open-vocabulary segmentation aims to localize image regions according to
+category names at inference time without fine-tuning pre-trained neural networks. Existing
+benchmarks typically summarize performance using mean intersection-over-union (mIoU)
+over compact vocabularies, leaving performance under vocabulary ambiguity and cross-target
+variation insufficiently characterized. They also offer little qualitative analysis of potential
+failure cases. To address these limitations, we propose a benchmark for training-free open-
+vocabulary segmentation that jointly evaluates the effectiveness, robustness, cross-dataset
+performance under documented native configurations, and efficiency. CorrCLIP achieves the
+highest mean mIoU among the evaluated training-free methods on the four compact targets.
+FreeDA scores above the other three methods that refine dense maps with vision foundation
+models. Training-free approaches are generally sensitive to vocabulary ambiguity, and their
+averaged accuracy can hide large drops on individual evaluation targets. We also analyze
+efficiency and characterize distinct failure modes with qualitative examples. The benchmark
+and source code are available at https://github.com/Ricardo-ChenTY/TF-OVS.
+1
+Introduction
+Open-vocabulary segmentation (OVS) extends semantic segmentation beyond a label space fixed during
+training (Wang et al., 2026; Li et al., 2026). In practical deployments, the categories of interest often depend
+on the application and may be rare or fine-grained. A useful segmenter should therefore take category
+names at test time and assign them to image regions or pixels without retraining for every new vocabulary.
+Foundation models make this goal realistic by providing two complementary priors. Vision-language models
+(VLMs) such as CLIP and SigLIP provide transferable image–text alignment (Radford et al., 2021; Zhai
+et al., 2023), while self-supervised and promptable vision models such as DINOv2, SAM, and SAM2 provide
+dense visual features and class-agnostic spatial priors (Oquab et al., 2023; Kirillov et al., 2023; Ravi et al.,
+2025). These priors have enabled OVS pipelines that range from dense image–text matching to VFM-assisted
+refinement and proposal-level naming.
+∗These authors contributed equally.
+†Corresponding authors.
+1
+arXiv:2612.14218v1  [cs.CV]  9 Dec 2026
+
+
+Training-free approaches have attracted increasing research interest. Typically, a training-free OVS recipe
+composes frozen, publicly available foundation models at inference time, avoiding the cost of target-specific
+fine-tuning or annotation collection for every new deployment. Frozen model components support new
+candidate vocabularies without additional training. Measuring this benefit fairly requires a strict evaluation
+protocol. Small inference choices such as prompt templates, background handling and score normalization
+can strongly affect the final prediction. Tuning these choices using target annotations would introduce target
+supervision.
+Despite recent progress, existing OVS benchmarks and evaluation studies (Huang et al., 2025; Wei et al., 2023;
+Zhao et al., 2026) remain insufficient for realistic training-free evaluation in two respects. First, they mainly
+report results on compact and familiar label spaces, such as VOC-20, PASCAL Context-59, and ADE-150.
+These settings measure basic segmentation effectiveness. They leave open whether training-free predictions
+remain reliable as candidate vocabularies grow or as the target dataset changes. Second, most evaluations rely
+on aggregate metrics such as mIoU, which cannot explain whether errors come from missing the target region,
+assigning the wrong category name to a plausible mask or leaving valid classes uncovered. This motivates our
+benchmark to evaluate harder vocabulary and target settings while exposing the underlying failure modes.
+We formulate training-free open-vocabulary segmentation as an evaluation problem and introduce a unified
+protocol that characterizes method behavior across diverse vocabulary, dataset, and computational settings.
+Our protocol restricts methods to frozen public models, disclosed native inference settings for each target, and
+the specified candidate names. Target-specific tuning, target masks, closed APIs, and generative test-time
+label selection are excluded, as detailed in Section 3.1. To make heterogeneous methods comparable, the
+benchmark adopts a unified semantic mask-category output contract, converting dense-score predictions and
+proposal-based predictions into the same prediction format before evaluation.
+The benchmark covers four deployment-relevant scenarios as follows. ❶E1 Compact-vocabulary ef-
+fectiveness evaluates whether training-free methods produce useful semantic masks on standard compact
+label spaces. ❷E2 Large-vocabulary robustness tests whether compact-vocabulary success survives
+expanded and more ambiguous candidate label spaces, such as Context-59 to Context-459 and ADE-150 to
+ADE-847. ❸E3 Cross-dataset performance reports variation across semantic targets under each method’s
+disclosed native configurations. ❹E4 Practical efficiency records deployment cost, including runtime,
+memory, model calls and offline or stage-level overhead. Across E1–E3, mIoU is the primary metric whenever
+comparable semantic ground truth is available, while E4 reports cost separately. Diagnostic readouts explain
+failures and are not used for ranking. Across these events, we find that compact-vocabulary accuracy does
+not fully characterize large-vocabulary performance, cross-target variation or efficiency behavior. Quality-cost
+comparisons also depend on the evaluated inference configuration.
+Our contributions are summarized as follows.
+➀Benchmark Construction. We construct a fixed-protocol benchmark for training-free open-vocabulary
+segmentation comprising four evaluation scenarios that cover effectiveness, robustness, cross-dataset
+performance and efficiency. A unified output adapter makes dense-score and proposal-based predictions
+directly comparable.
+➁Diagnostic Analysis. Our experiments show that strong compact-vocabulary mIoU can greatly
+overestimate open-vocabulary reliability. Under vocabulary expansion, even the strongest training-free
+methods leave many classes at zero IoU. Our diagnostics also show that below-threshold spatial matching
+and incorrect category assignments each account for a large share of common ground-truth (GT) units.
+➂Reporting Guidance. Our experiments show that quality and cost must be interpreted jointly for
+each inference configuration. We therefore advocate reporting accuracy, robustness, failure diagnostics,
+and efficiency together for training-free segmentation, since a single compact-vocabulary score hides most
+of this evidence.
+2
+
+
+2
+Related Work
+2.1
+Open-Vocabulary Segmentation
+Open-vocabulary segmentation (OVS) labels image regions with category names drawn from an open candidate
+set, without committing to a fixed closed-set taxonomy (Li et al., 2023). A large body of work addresses
+this problem by training dedicated segmentation models or text-conditioned modules. LSeg (Li et al., 2022),
+DenseCLIP (Rao et al., 2022), and CLIPSeg (Lüddecke & Ecker, 2022) align dense visual features with
+language embeddings. GroupViT (Xu et al., 2022) learns text-supervised groupings. ZegFormer (Ding et al.,
+2022) decouples mask generation from open-vocabulary classification, whereas ZegCLIP (Zhou et al., 2023)
+adapts CLIP to one-stage dense text–patch matching. OpenSeg (Ghiasi et al., 2022) enlarges the label space
+using image-level supervision. Evaluation has largely relied on compact semantic benchmarks, reporting
+mIoU on VOC-20, PASCAL Context-59, or ADE-150. These compact scores capture only part of the setting,
+since a method can rank highly on a short common candidate list yet degrade once the vocabulary grows to
+hundreds of fine-grained or ambiguous classes. Recent evaluation-oriented studies examine this gap from
+complementary angles. Huang et al. (2025) ask whether standard protocols reflect open-set behavior. Wei
+et al. (2023) show through part-level segmentation that finer granularity entangles localization and naming.
+Zhao et al. (2026) separate category transfer from domain transfer. Our work shares this evaluation focus and
+targets the training-free setting. Zhou et al. (2025) introduce similarity-aware Open mIoU, Open AP, and
+Open PQ. Mask-wise matching (Huang et al., 2025) and panoptic quality (Kirillov et al., 2019) also examine
+segment correspondence. Our protocol combines official-class mIoU with controlled candidate expansion,
+common-GT error counts, and configuration-specific cost reporting.
+2.2
+Training-Free Dense Inference
+A growing body of work produces dense predictions without training a segmentation head, matching frozen
+image features against the text embeddings of candidate categories at each spatial location (Zhou et al., 2022;
+Wang et al., 2024; Lan et al., 2024). The benchmark distinguishes four families. Dense CLIP-editing methods
+reshape frozen attention or intermediate features to sharpen spatial alignment without any training (Zhou
+et al., 2022; Wysoczańska et al., 2024; Wang et al., 2024; Hajimiri et al., 2025; Shao et al., 2024; Bai
+et al., 2025; Yang et al., 2025). VFM-assisted methods inject spatial priors from frozen foundation models
+such as SAM, SAM2, DINOv2, and GroundingDINO (Kirillov et al., 2023; Ravi et al., 2025; Oquab et al.,
+2023; Liu et al., 2024) through proxy attention, patch correlation or object-context cues (Lan et al., 2024;
+Zhang et al., 2025; Shi et al., 2025; Kim et al., 2025). Proposal-based methods assign category names to
+class-agnostic regions with a frozen VLM such as CLIP or SigLIP (Radford et al., 2021; Zhai et al., 2023).
+Diffusion-prototype methods such as FreeDA (Barsellotti et al., 2024) build category representations from
+generated images. These approaches share the training-free setting, in which the backbone remains frozen
+and the candidate names are supplied at inference time. They differ mainly in how their raw outputs are
+post-processed before scoring, and this step alone has a large effect on the reported numbers. Stronger spatial
+priors raise the localization ceiling. Semantic assignment, however, remains a separate bottleneck once the
+vocabulary contains near-synonyms and fine-grained labels. Two limitations of existing evaluation practices
+motivate our benchmark. First, vocabulary robustness is rarely evaluated. Most methods report results
+mainly on compact vocabularies (Wang et al., 2024; Hajimiri et al., 2025; Bai et al., 2025), and heterogeneous
+post-processing makes the reported numbers hard to compare. It therefore remains unclear whether the
+gains persist once the vocabulary becomes larger and more ambiguous. Second, the underlying failure modes
+remain unclear. Aggregate mIoU mixes localization and naming errors and does not show which classes
+receive zero correct overlap.
+3
+Evaluation
+Appendix B.2 summarizes the terminology used throughout the paper. A target is an evaluation dataset
+together with its annotations and class-name list. A single compact-vocabulary mIoU cannot tell apart
+the failure modes described in Section 1. We therefore define a fixed-protocol evaluation in which every
+protocol choice, from the output adapter to the diagnostic readouts, is fixed before target evaluation. The
+3
+
+
+Fixed
+Inference
+Recipe
+Dense 
+score
+tensor
+Unified Output Adapter
+semantic
+map &
+region
+artifacts
+4
+Reported
+results
+Proposal 
+tuples
+Fixed Evaluation Record
+Record fixed before evaluation
+Compact vocab
+VOC-20,
+Context-59,
+ADE-150,
+COCO-Stuff
+Large vocab
+Context-
+459,ADE-
+847
+Candidate 
+vocabulary
+Input images
+Frozen Public Components
+VLM
+Weights
+VFM
+Weights
+Class
+silence / ZIoU
+Mask-category
+mismatch
+Proposal
+recall
+Naming vs.
+localization
+High
+ZIoU
+Small-component
+failures
+explain failures; 
+not used for ranking
+Non-ranking diagnostics
+Evaluation
+Evaluation events
+E2
+Large-Vocab Robustness
+E3
+Cross-Target Stability
+E4
+Efficiency
+E1
+Compact Effectiveness
+Strict Training-Free Method Execution
+frozen VLM
+VFM-assisted dense maps
+refined dense
+score map
+Dense VLM maps
+dense
+class-score heatmap
+frozen VLM
+frozen VFM / VLM
+Proposal + VLM naming
+mask-category-
+score tuples
+Fixed
+Inference
+Recipe
+Fixed prompts, resize, thresholds
+Figure 1: Training-free evaluation workflow, illustrating representative method execution paths and the
+unified semantic output interface.
+benchmark separates four evaluation questions. E1 measures compact-vocabulary effectiveness, E2 measures
+large-vocabulary robustness, E3 describes cross-dataset performance, and E4 reports practical cost. E1–E3
+use mIoU as the primary semantic metric whenever semantic ground truth is available, complemented by
+diagnostic metrics that characterize failure sources.
+Figure 1 summarizes the evaluation workflow. We establish a fixed evaluation record before running each
+method. It stores the input images, the candidate vocabularies in both compact and large versions, the fixed
+prompts and resizing rules, the thresholds and the frozen public VLM and VFM weights. Each method is
+then checked against the training-free eligibility rule and run under its disclosed native configuration for each
+target, using only its required frozen components. The figure illustrates dense VLM maps, VFM-assisted
+dense maps, and proposal-based VLM naming. The benchmark also includes diffusion-derived prototypes,
+represented by FreeDA. Their dense score tensors and mask-category-score tuples are converted by a unified
+output adapter into a common semantic map and region artifacts. These unified outputs are scored across
+the four evaluation events to produce the reported results. A set of non-ranking diagnostics records zero-IoU
+classes (ZIoU), common-GT match categories, same-image semantic groups, and small-component failures.
+3.1
+Task and Protocol
+Given an image I and a candidate vocabulary C = {c1, . . . , cC}, an open-vocabulary segmentation method
+predicts a semantic label for each evaluated pixel, or an ignored label or a background label when the
+dataset protocol requires one. We treat each image-vocabulary pair as a fixed evaluation record, which makes
+comparisons across training-free pipelines reproducible. The benchmark uses semantic segmentation targets
+as its main comparable interface, since they provide dense annotations, official class identities, paired compact
+and large vocabularies and a standard mIoU metric. This choice does not restrict the benchmark to methods
+originally proposed under a single task name.
+The benchmark supports two native output formats. Dense-map methods return per-pixel or per-patch class
+scores S ∈RH×W ×C, which are converted to a semantic prediction by
+ˆyp = arg max
+c∈C Sp,c,
+(1)
+after fixed resizing, interpolation and ignore label handling. Proposal-based methods return a set of mask-
+category-score tuples
+P = {( ˆ
+Mk, ˆyk, ˆsk)}K
+k=1,
+(2)
+4
+
+
+where ˆ
+Mk is a predicted binary region, ˆyk ∈C is the assigned category, and ˆsk is the confidence, similarity
+or ranking score. These tuples are converted into a dense semantic map with one fixed overlap-resolution
+rule before computing semantic metrics. All methods within the same family use a common, pre-specified
+output adapter, with no post-hoc dataset-specific corrections. For each evaluated method, we also document
+its prompt template, resize and crop settings, thresholds and post-processing. This record identifies each
+evaluated configuration. SCLIP, NACLIP, ResCLIP, Trident, CASS, and FreeDA use dataset-specific released
+settings on the four compact targets. Appendix Table 3 lists the varying parameters. E3 summarizes these
+native configurations. In the fixed-GT expansion, each target’s recipe stays unchanged as candidate names
+are added.
+Training-free eligibility is a defining requirement of our benchmark. Methods are limited to frozen public
+models, disclosed native inference settings, and the candidate category names specified by the protocol. The
+frozen models here include backbones, proposal networks and text encoders. No prompt, threshold, adapter
+or post-processing choice may be tuned on the benchmark GT masks, labels or validation scores. Methods
+must also not rely on closed APIs or inference-time generative multimodal large language model (MLLM)
+selections that dynamically alter predicted categories or masks. Methods that incorporate components outside
+our strict training-free definition, such as semantic-segmentation-trained weights or target supervision, are
+reported as separate reference baselines. This separation preserves the training-free evaluation setting while
+contextualizing its performance against trained segmentation baselines.
+3.2
+Compared Methods
+The benchmark organizes rows by method family so that heterogeneous outputs remain comparable under the
+common semantic contract of Section 3.1. Dense CLIP and VLM rows convert frozen image-text similarity
+into pixel-level or patch-level class scores. The reported snapshot includes MaskCLIP (Zhou et al., 2022),
+its MaskCLIP-Attn and MaskCLIP-Attn-Slide variants, SCLIP (Wang et al., 2024), NACLIP (Hajimiri
+et al., 2025), CLIPtrase (Shao et al., 2024), SC-CLIP (Bai et al., 2025), and ResCLIP (Yang et al., 2025).
+VFM-assisted dense rows (ProxyCLIP (Lan et al., 2024), CorrCLIP (Zhang et al., 2025), Trident (Shi et al.,
+2025), CASS (Kim et al., 2025)) add spatial priors from frozen vision foundation models and are reported
+separately, since their gains may stem from stronger spatial evidence, independent of any improvement in
+open-vocabulary naming. Diffusion- or prototype-based methods (FreeDA (Barsellotti et al., 2024), OVDiff
+style variants (Karazija et al., 2024)) qualify as training-free only when their prototype construction and
+hyperparameters are fixed in advance and not tuned on target masks or validation. Otherwise they are
+reported as references. Proposal-based methods (SAM automatic mask generation (SAM-AMG) (Kirillov
+et al., 2023) or DINOv2 (Oquab et al., 2023)+SAM proposals named by CLIP (Radford et al., 2021) or
+SigLIP (Zhai et al., 2023)) are kept separate from dense-map methods because a strong proposal module
+can improve localization without solving semantic assignment. Trained models such as OVSeg (Liang et al.,
+2023), ODISE (Xu et al., 2023a), CAT-Seg (Cho et al., 2024) and FC-CLIP (Yu et al., 2023) fall outside
+the strict setting. SAN (Xu et al., 2023b) is reported as a separate trained reference that contextualizes the
+performance scale. All rows are converted to the common semantic format before evaluation. OVSS denotes
+open-vocabulary semantic segmentation. Table types CM, VM, DM, and PN denote dense CLIP edits,
+VFM-assisted maps, diffusion prototypes, and proposal naming, respectively. Mask-category consistency
+re-ranking is treated as a diagnostic variant unless its rule is fully specified and fixed beforehand.
+3.3
+Datasets
+E1–E3 use established semantic segmentation targets including PASCAL VOC-20 (Everingham et al., 2010),
+PASCAL Context-59, PASCAL Context-459 (Mottaghi et al., 2014), ADE20K-150, ADE20K-847 (Zhou et al.,
+2017) and COCO-Stuff-171 (Caesar et al., 2018). We call VOC-20, Context-59, ADE-150 and COCO-Stuff-171
+the compact targets and Context-459 and ADE-847 the large targets. The compact targets use standard
+class-name lists with 20 to 171 classes, and the large targets use expanded lists with several hundred classes on
+the same images. VOC-20 serves as an object-centric reference because most labels correspond to foreground
+objects with relatively unambiguous names. PASCAL Context-59 and ADE20K-150 introduce broader
+scene-parsing categories that also cover stuff and background regions. COCO-Stuff-171 adds a stronger stuff
+component and tests whether a method can handle non-object regions such as road, sky and grass. We
+5
+
+
+pair the compact and large versions of PASCAL Context and ADE20K to evaluate vocabulary robustness.
+Context-59 and ADE20K-150 measure performance under commonly reported compact vocabularies, whereas
+Context-459 and ADE20K-847 stress the same methods under much larger candidate sets with many rare and
+visually overlapping labels. Accordingly, we report compact mIoU together with large-vocabulary diagnostics
+such as ZIoU and MCMR. The main E1–E3 leaderboard focuses on general-purpose semantic segmentation
+targets. Domain-specific datasets such as Cityscapes (Cordts et al., 2016) lack the compact-to-large vocabulary
+pairing used in E2 and are therefore reserved for complementary stress-test extensions, avoiding an emphasis
+on a single driving domain in the primary evaluation suite.
+3.4
+Metrics and Evaluation Details
+Per-class intersection-over-union (IoU) is TP/(TP + FP + FN), where TP, FP and FN count the true-positive,
+false-positive and false-negative valid pixels of that class. Mean IoU (mIoU) (Long et al., 2015) averages
+classes with nonzero union (MMSegmentation Contributors, 2020). Mean and Worst are the arithmetic
+mean and minimum over the four compact targets. The native vocabulary difference ∆vocab averages the
+Context and ADE compact-to-large differences, reported with both absolute endpoints. Native vocabulary
+comparisons also involve changes in annotation taxonomy. The fixed-GT control expands the candidate
+vocabulary while preserving the ground-truth annotations. Zero-IoU class rate (ZIoU) is the fraction of
+union-supported classes with zero correct overlap. Zero IoU indicates the absence of correct overlap, regardless
+of whether the class is predicted.
+Common-GT diagnostics use one unit G for all valid pixels of one GT class in one image. Let Pc contain the pix-
+els assigned to candidate c in the final semantic map. Each unit independently selects c∗= arg maxc IoU(G, Pc).
+Ties select the lowest candidate index. At IoU threshold τ, Cτ counts correct-name matches, Wτ wrong-name
+matches, and Uτ units below threshold. Their total N = Cτ + Wτ + Uτ is shared across methods on each
+target. Coverage is (Cτ + Wτ)/N, and conditional mask-category mismatch rate (MCMR) is Wτ/(Cτ + Wτ),
+undefined when no units satisfy the matching threshold. Results are reported at IoU threshold 0.5, with 0.75
+as a sensitivity analysis.
+Component cIoU averages the best same-class connected-component IoU within declared size bins. Same-
+image thing and stuff scores apply standard mIoU to the two groups. Appendix C gives the metric definitions
+and the protocol-specific matching rules. Those rules relate to earlier mask-wise matching (Huang et al.,
+2025), while using final-map image–GT-class units.
+3.5
+Recommended Evaluation Procedure
+Based on the task definition and metrics above, we recommend the following four-step evaluation procedure for
+training-free open-vocabulary segmentation. The steps cover effectiveness, vocabulary robustness, diagnostic
+analysis and inference cost. First, declare images, GT IDs, valid pixels, candidate names, spatial extent and
+each target’s inference configuration and report absolute per-target mIoU and compact Mean and Worst.
+Second, keep images, GT classes and the target recipe fixed while appending shared nested candidates and
+report the full curve, both endpoints, their difference and candidate seed. Third, report raw C, W and U,
+their fractions over N, coverage and conditional MCMR on each native large target. Fourth, pair quality
+with online latency measured under the same configuration, with the timing settings in Appendix F. ZIoU,
+same-image thing and stuff mIoU and component cIoU then serve as non-ranking diagnostics for the remaining
+failures. Appendix D.4 gives a worked example and points to the full results for each step.
+4
+Experiments and Analysis
+4.1
+E1 Effectiveness on Compact Vocabularies
+▶Compact Vocabulary Effectiveness and Method Family Behavior.
+We compare representative
+training-free methods under compact vocabularies on four standard targets, VOC-20, Context-59, ADE-150
+and COCO-Stuff-171. This setting follows standard evaluation practices and establishes a common reference
+point for E2 and E3. The evaluated methods come from all four families in Section 3.2. SAN provides
+6
+
+
+a trained reference for comparison. All backbones stay frozen under their disclosed native configurations,
+and dense-score and proposal-based outputs pass through the unified mask-category contract before scoring.
+Table 1 reports the results.
+In Tables 1 and 2, bold and underlined scores mark the best and second-best training-free results within
+each family, respectively. Dataset-specific released settings follow Appendix Table 3. CLIPtrase evaluates a
+336-pixel center crop.
+Table 1: E1 compact-target mIoU (%).
+Method
+Type
+VOC-20↑
+Context-59↑ADE-150↑COCO-Stuff↑
+Mean↑
+Worst↑Worst target
+Attention edited CLIP OVSS
+MaskCLIP
+CM
+37.79
+8.15
+1.88
+4.35
+13.04
+1.88
+ADE-150
+MaskCLIP-Attn
+CM
+37.73
+8.35
+1.82
+4.08
+13.00
+1.82
+ADE-150
+MaskCLIP-Attn-Slide
+CM
+49.58
+11.87
+4.61
+7.76
+18.46
+4.61
+ADE-150
+SCLIP
+CM
+77.47
+34.14
+16.46
+22.86
+37.73
+16.46
+ADE-150
+NACLIP
+CM
+77.98
+38.36
+19.12
+25.98
+40.36
+19.12
+ADE-150
+CLIPtrase
+CM
+81.20
+34.58
+17.04
+24.06
+39.22
+17.04
+ADE-150
+SC-CLIP
+CM
+84.28
+40.21
+20.06
+26.62
+42.79
+20.06
+ADE-150
+ResCLIP
+CM
+82.13
+36.85
+18.07
+23.59
+40.16
+18.07
+ADE-150
+CLIP with vision foundation models
+ProxyCLIP
+VM
+81.64
+39.31
+19.59
+26.68
+41.80
+19.59
+ADE-150
+CorrCLIP
+VM
+89.01
+48.68
+26.96
+32.22
+49.22
+26.96
+ADE-150
+Trident
+VM
+83.70
+40.99
+20.91
+27.62
+43.31
+20.91
+ADE-150
+CASS
+VM
+87.73
+40.27
+20.32
+26.67
+43.75
+20.32
+ADE-150
+Diffusion and reference based OVSS
+FreeDA
+DM
+86.19
+43.42
+23.19
+28.80
+45.40
+23.19
+ADE-150
+Class agnostic proposals with VLM naming
+SAM-AMG + CLIP
+PN
+67.47
+17.07
+11.67
+11.63
+26.96
+11.63
+COCO-Stuff
+SAM-AMG + SigLIP
+PN
+67.48
+20.55
+16.76
+15.72
+30.13
+15.72
+COCO-Stuff
+DINOv2 + SAM + CLIP
+PN
+62.01
+16.35
+11.36
+11.20
+25.23
+11.20
+COCO-Stuff
+DINOv2 + SAM + SigLIP
+PN
+62.14
+19.65
+16.46
+15.46
+28.43
+15.46
+COCO-Stuff
+Compact training based references
+SAN
+Trained
+93.95
+52.43
+27.56
+41.93
+53.97
+27.56
+ADE-150
+Observation 1: CorrCLIP Leads the Evaluated Training-Free Methods on Compact Targets.
+Average mIoU varies widely across the evaluated configurations. The MaskCLIP variants stay between 13.00
+and 18.46, while SCLIP, NACLIP and SC-CLIP reach 37.73, 40.36 and 42.79. Adding a vision foundation
+model lifts the strongest methods further. CorrCLIP reaches 49.22, the highest four-target mean among
+the evaluated training-free methods, with 89.01 on VOC-20, 48.68 on Context-59, 26.96 on ADE-150 and
+32.22 on COCO-Stuff-171. The diffusion-prototype method FreeDA follows at 45.40, ahead of the other three
+VFM-assisted methods, of which CASS scores highest at 43.75. In Table 1, the four-target mean mIoU of
+CorrCLIP is 4.75 below that of the trained reference SAN, whereas MaskCLIP trails SAN by 40.93. Frozen
+vision-language features thus become usable for dense prediction once a stronger spatial prior sharpens the
+otherwise coarse CLIP attention, and compact-vocabulary effectiveness does not require target training.
+Observation 2: Compact-Vocabulary Accuracy Alone Cannot Characterize Open-Vocabulary
+Reliability.
+Compact-vocabulary evaluation identifies useful training-free methods, although it cannot
+certify open-vocabulary reliability. Besides CorrCLIP, even the mid-ranked methods approach or exceed 39
+average mIoU under E1, so almost every recent method looks acceptable on this axis alone. This strong
+compact-vocabulary performance partly reflects the four targets themselves. Their short candidate lists are
+dominated by frequent, visually distinct categories, which suppresses the near-synonym and fine-grained
+competition that a large open vocabulary imposes. A method can score well here by resolving only the
+common classes, while its behavior on rare or ambiguous labels stays untested. We thus read compact mIoU
+as an initial effectiveness gate that a method must clear to be worth studying. E2 extends the evaluation to
+expanded candidate vocabularies to examine reliability beyond this gate.
+Observation 3: Proposal-Based Naming Performance Varies Across Semantic Targets.
+Pro-
+posal naming performs best on object-centric VOC-20. SAM-AMG+CLIP obtains 67.47 there, compared
+7
+
+
+with 17.07 on Context-59, 11.67 on ADE-150 and 11.63 on COCO-Stuff-171. CorrCLIP obtains 48.68 and
+32.22 on Context-59 and COCO-Stuff-171. These semantic scores jointly reflect spatial coverage and category
+assignment. The common-GT audit in E2 examines their error composition. Replacing CLIP with SigLIP
+improves mIoU on every compact target in both proposal pipelines, while their strongest and weakest targets
+remain unchanged. On Context, ADE and COCO, both proposal pipelines still trail the leading dense
+methods. The SigLIP gain is consistent across targets, yet it is too small to close this gap on scene-oriented
+data.
+Table 2: E2 native-vocabulary mIoU, ZIoU and category ambiguity.
+Method
+Ctx-59↑
+Ctx-459↑
+Ctx ZIoU↓
+ADE-150↑ADE-847↑
+ADE ZIoU↓
+∆vocab MCMR@0.5 (%)
+Attention-edited CLIP OVSS
+MaskCLIP
+8.15
+1.22
+64.1
+1.88
+0.53
+62.9
+4.14
+84.4
+MaskCLIP-Attn
+8.35
+1.25
+63.4
+1.82
+0.55
+63.3
+4.19
+85.8
+MaskCLIP-Attn-Slide
+11.87
+1.94
+50.5
+4.61
+1.52
+32.9
+6.51
+54.3
+SCLIP
+34.14
+6.68
+38.1
+16.46
+5.88
+35.2
+19.02
+33.0
+NACLIP
+38.36
+7.79
+37.0
+19.12
+6.24
+33.1
+21.72
+34.5
+CLIPtrase
+34.58
+7.54
+54.2
+17.04
+5.82
+59.8
+19.13
+n.a.
+SC-CLIP
+40.21
+8.34
+40.6
+20.06
+7.75
+38.0
+22.09
+36.3
+ResCLIP
+36.85
+7.70
+38.6
+18.07
+6.73
+36.2
+20.24
+33.5
+CLIP with vision foundation models
+ProxyCLIP
+39.31
+8.41
+41.0
+19.59
+7.30
+35.7
+21.60
+39.4
+CorrCLIP
+48.68
+11.88
+43.0
+26.96
+9.51
+44.5
+27.12
+42.0
+Trident
+40.99
+8.97
+43.3
+20.91
+7.80
+42.5
+22.56
+43.0
+CASS
+40.27
+8.38
+42.1
+20.32
+7.36
+42.5
+22.43
+37.9
+Diffusion and reference based OVSS
+FreeDA
+43.42
+8.97
+41.2
+23.19
+6.85
+36.7
+25.39
+47.6
+Class agnostic proposals with VLM naming
+SAM-AMG + CLIP
+17.07
+3.55
+n.a.
+11.67
+4.85
+n.a.
+10.17
+81.7
+SAM-AMG + SigLIP
+20.55
+5.84
+n.a.
+16.76
+8.89
+n.a.
+11.29
+67.5
+DINOv2 + SAM + CLIP
+16.35
+3.41
+n.a.
+11.36
+4.84
+n.a.
+9.73
+82.2
+DINOv2 + SAM + SigLIP
+19.65
+5.48
+n.a.
+16.46
+8.90
+n.a.
+10.86
+67.7
+Compact training based references
+SAN
+52.43
+12.75
+47.8
+27.56
+10.03
+51.2
+28.60
+31.6
+4.2
+E2 Large Vocabulary Robustness and Category Ambiguity
+▶Large Vocabulary Robustness and Naming Ambiguity.
+E2 compares Context-59 with Context-
+459 and ADE-150 with ADE-847 on paired images, using each target’s native vocabulary and annotation
+taxonomy (Table 2). The fixed-GT experiment uses the same 2,000 ADE-150 and 5,105 Context-59 images,
+base GT classes, valid pixels, and inference settings at every vocabulary size. Each method keeps its base
+class names and indices. For each target, we append the same distractors in the same order (seed 0), giving
+150, 300, 500, and 847 candidates for ADE and 59, 150, 300, and 459 for Context. Predictions of appended
+candidates count as errors on valid base-GT pixels. Appendix Table 9 reports the curves for all 17 methods.
+Table 2 reports mIoU, ZIoU and MCMR in percent, with MCMR as the equal-target mean over Context-459
+and ADE-847. Diagnostic columns are unranked. The label n.a. denotes unavailable readouts, including
+proposal ZIoU and CLIPtrase's common-GT MCMR.
+Across all 34 fixed-GT evaluation curves, mIoU is lower at the largest vocabulary size than at the corresponding
+base vocabulary size. CorrCLIP drops from 26.96 to 19.41 on ADE-150 and from 48.68 to 45.32 on Context-59.
+On ADE-150, MaskCLIP drops from 1.88 to 1.47. This small drop reflects its low starting score and does
+not indicate robustness. For each of the 17 evaluated configurations, the fixed-GT mIoU drops are smaller
+than the corresponding native-vocabulary drops on both targets. Unlike the fixed-GT control, the native
+comparison also changes the taxonomy and the classes being scored.
+8
+
+
+Observation 4: Many Classes Receive Zero IoU Under Large Vocabularies.
+CorrCLIP’s native
+mIoU drops from 48.68 to 11.88 on Context and from 26.96 to 9.51 on ADE, a mean decrease of 27.12 mIoU.
+Its union-supported ZIoU rates are 43.05% on Context-459 and 44.51% on ADE-847, so close to half of the
+union-supported classes receive no correct overlap. On Context-459, NACLIP has a ZIoU rate of 37.0% and
+an mIoU of 7.79, both lower than those of CorrCLIP. A lower ZIoU therefore does not imply a higher mIoU.
+mIoU depends on how many classes reach nonzero IoU and on how well those classes are segmented, while
+ZIoU only counts the classes with no correct overlap, so the two columns are read together.
+Observation 5: Common-GT Analysis Separates Spatial Matching and Naming Errors.
+On
+Context-459 at τ = 0.5, CorrCLIP has 41.68% correct-name, 24.45% wrong-name, and 33.87% below-threshold
+units. The corresponding fractions for SAM-AMG+SigLIP are 13.19%, 29.81%, and 57.00%. Conditional
+MCMR is 36.98% for CorrCLIP and 69.33% for SAM-AMG+SigLIP. On ADE-847, their below-threshold
+fractions are 48.96% and 53.21%, respectively. Across the four proposal methods and two targets, 53–59% of
+GT units fall below threshold. Failed matching and wrong names after matching thus both account for a
+large share of GT units. All matches are taken from the final semantic maps, and every method is scored on
+the same GT units, with N = 33,026 on Context-459 and N = 20,369 on ADE-847. A change in coverage
+can therefore be traced to its source. A below-threshold unit that becomes a correct-name match raises both
+coverage and the correct-name fraction, while one that receives a wrong name raises coverage alone. This
+holds even when two methods match different subsets of GT units. Appendix Tables 6–8 give the counts,
+fractions, and sensitivity analysis at τ = 0.75.
+E1 Avg.
+MaskCLIP
+MaskCLIP-Attn
+MaskCLIP-Slide
+SCLIP
+NACLIP
+CLIPtrase
+SC-CLIP
+ResCLIP
+ProxyCLIP
+CorrCLIP
+Trident
+CASS
+FreeDA
+SAM+CLIP
+SAM+SigLIP
+DINO+SAM+CLIP
+DINO+SAM+SigLIP
+SAN
+13.0
+13.0
+18.5
+37.7
+40.4
+39.2
+42.8
+41.8
+49.2
+43.3
+43.7
+45.4
+54.0
+summary
+VOC-20
+Ctx-59
+ADE-150
+COCO
+Ctx-459
+ADE-847
+37.8
+8.2
+1.9
+4.3
+1.2
+37.7
+8.3
+1.8
+4.1
+1.2
+49.6
+11.9
+4.6
+7.8
+1.9
+77.5
+34.1
+16.5
+22.9
+6.7
+78.0
+38.4
+19.1
+26.0
+7.8
+81.2
+34.6
+17.0
+24.1
+84.3
+40.2
+20.1
+26.6
+8.3
+36.9
+18.1
+23.6
+7.7
+81.6
+39.3
+19.6
+26.7
+8.4
+89.0
+48.7
+27.0
+32.2
+11.9
+83.7
+41.0
+20.9
+27.6
+9.0
+87.7
+40.3
+20.3
+26.7
+8.4
+86.2
+43.4
+23.2
+28.8
+9.0
+94.0
+52.4
+27.6
+41.9
+12.8
+compact targets
+large targets
+0
+20
+40
+60
+80
+mIoU (%)
+0.5
+0.6
+1.5
+5.9
+6.2
+7.8
+40.2
+82.1
+6.7
+7.3
+9.5
+7.8
+7.4
+6.8
+27.0
+67.5
+17.1
+11.7
+11.6
+3.5
+4.8
+30.1
+67.5
+20.6
+16.8
+15.7
+5.8
+8.9
+25.2
+62.0
+16.4
+11.4
+11.2
+3.4
+4.8
+28.4
+62.1
+19.6
+16.5
+15.5
+5.5
+8.9
+10.0
+7.5
+5.8
+Figure 2: Per-method mIoU across targets. In the method labels, SAM+CLIP and SAM+SigLIP are the
+SAM-AMG pipelines, DINO is short for DINOv2, and MaskCLIP-Slide is MaskCLIP-Attn-Slide.
+4.3
+E3 Cross-Dataset Performance
+▶Cross-Dataset Performance.
+E3 reports variation across four compact datasets under each method’s
+disclosed native configurations. Table 1 gives per-target mIoU, Mean, Worst and each method's worst dataset
+over this declared target set. Figure 3(a) averages VOC-20 with Context-59 for the object/mixed group and
+ADE-150 with COCO-Stuff-171 for the scene/stuff group. Figures 3(b) and 4 use short labels. CLIP-only and
+9
+
+
+SCLIP
+NACLIP
+ProxyCLIP
+CorrCLIP
+Trident
+FreeDA
+SAM+SigLIP
+SAN
+20
+40
+60
+80
+100
+mIoU (%)
+SCLIP
+NACLIP
+CorrCLIP
+FreeDA
+SAM+CLIP
+SAM+SigLIP
+DINO+CLIP
+DINO+SigLIP
+10
+20
+30
+40
+50
+60
+mIoU (%)
+Solid: thing
+Hatched: stuff
+(b) Same-image COCO thing and stuff
+CLIP-only
+CLIP+VFM
+Diffusion
+Proposal
+(a) mIoU on object/mixed vs. scene/stuff targets
+Object / mixed avg
+Scene / stuff avg
+Figure 3: Cross-dataset group averages (left) and thing–stuff mIoU on the same COCO evaluation images
+(right).
+CLIP dense refer to the dense CLIP edits, while DINO+CLIP and DINO+SigLIP refer to the DINOv2-guided
+SAM pipelines.
+Observation 6: Worst-Target mIoU Shows Weaknesses Hidden by the Mean.
+The mean keeps
+the strongest dense training-free methods near the top, and the worst-target column shows how far each of
+them falls. CorrCLIP averages 49.22 mIoU and scores 26.96 on its worst target. FreeDA averages 45.40 with
+a minimum of 23.19. The mean and minimum are 43.75 and 20.32 for CASS, 43.31 and 20.91 for Trident, and
+42.79 and 20.06 for SC-CLIP. ADE-150 yields the lowest mIoU for the dense and diffusion-prototype methods
+in Table 1. The proposal configurations have their lowest mIoU on COCO-Stuff-171, with scores from 11.20
+to 15.72. Among the training-free methods, the worst-target column changes the order only for CASS and
+Trident. CASS has the higher mean, 43.75 against 43.31, but Trident has the higher worst-target score, 20.91
+against 20.32. Across the same 4,894 COCO images containing both thing and stuff annotations, all eight
+evaluated methods achieve lower mIoU on stuff categories (Figure 3(b), Appendix Table 10). CorrCLIP scores
+46.09 on things and 20.41 on stuff. SAM-AMG+SigLIP scores 22.20 and 10.15, respectively. With either
+naming encoder, SAM-AMG achieves higher thing mIoU, whereas DINOv2-guided SAM achieves higher stuff
+mIoU. An overall COCO score would hide this reversal. The separate thing and stuff scores show which part
+of the label space each proposal configuration handles better.
+4.4
+E4 Efficiency and Practical Cost
+▶Practical Efficiency.
+We time inference on an A100 80GB PCIe with batch size 1 and four CPU
+threads, synchronizing CUDA around each image. The timer covers preprocessing, transfers, inference, and
+post-processing from decoded RGB in memory to a CPU semantic label map. Loading, decoding, class setup,
+saving, and scoring are outside the timed interval. For the four proposal configurations and online CorrCLIP
+with SAM2-8, Figure 4 plots full-validation mIoU against test cost, which is the latency measured on a shared
+set of 4,000 images (1,000 per compact target). Each timing session uses five warmup images. Appendix
+Table 12 reports the matched measurements and their 95% intervals. The remaining timings come from the
+100-image overview in Appendix Table 11.
+Observation 7: Segmentation Quality and Computational Cost Depend on the Inference Con-
+figuration.
+Among the five matched configurations, online CorrCLIP with SAM2-8 achieves both the
+highest mean mIoU (48.35%) and the lowest latency (0.1770 s/image). The four proposal configurations score
+25.23–30.13 at 3.2454–3.5662 s/image, roughly 18 to 20 times the latency of online CorrCLIP. In Figure 4,
+they form a tight cluster on the logarithmic latency axis, and online CorrCLIP lies above and to the left of it.
+SigLIP raises mIoU and latency in both proposal pipelines. For SAM-AMG, Mean and Worst increase by
+3.17 and 4.09 mIoU at an extra 0.2684 s/image. The cached CorrCLIP and FreeDA overview points exclude
+offline construction, so their latencies are not directly comparable with the five matched configurations.
+10
+
+
+0.01
+0.03
+0.1
+0.3
+1
+3
+10
+Test cost (s/image, log scale)
+10
+15
+20
+25
+30
+35
+40
+45
+50
+E1 mIoU (%)
+MaskCLIP
+MaskCLIP-Attn
+MaskCLIP-Slide
+SCLIP
+NACLIP
+CLIPtrase
+SC-CLIP
+ProxyCLIP
+CorrCLIP
+CASS
+FreeDA
+SAM+CLIP
+SAM+SigLIP
+DINO+CLIP
+DINO+SigLIP
+CorrCLIP SAM2-8
+CLIP dense
+CLIP + VFM
+Diffusion prototypes
+Proposal + naming
+Trident
+Figure 4: Mean mIoU on four compact targets versus per-image inference time (log scale). Cached CorrCLIP
+and FreeDA exclude offline artifact construction costs. Appendix F details the overview and matched timing
+configurations.
+4.5
+Cross-Event Observations
+▶Summary Across Events.
+Across the four evaluation events, good compact-vocabulary results do
+not reliably carry over to deployment. The ranking suggested by E1 becomes incomplete once vocabulary
+coverage, worst-target behavior and inference cost are considered, and methods with similar compact mIoU
+can differ widely in E2–E4. Each event captures something the others miss, so no single score preserves all of
+their conclusions. The two observations below summarize this evidence.
+Observation 8: A Single mIoU Score Merges Distinct Failure Modes.
+On ADE-847, SC-CLIP
+and Trident reach almost the same mIoU, 7.75 and 7.80 (Table 2), but their errors differ. Trident has a
+higher union-supported ZIoU, 42.5% against 38.0%. In the common-GT audit, it leaves fewer units below
+the matching threshold, 66.02% against 72.63%, and gives the wrong name to more of them, 16.09% of all
+units against 11.01% (Appendix Table 7). Context-459 shows the same pattern, where SC-CLIP and Trident
+obtain 8.34 and 8.97 mIoU. Trident matches more GT units, but a larger share of its classes never receives a
+correct pixel and more of its matches carry the wrong name. Their similar mIoU therefore hides different
+error profiles.
+Observation 9: Small Regions Remain Difficult for All Five Evaluated Methods.
+Across the
+2,000 ADE-150 images, all five methods score lower in smaller size bins (Appendix Table 5). For large,
+medium, and small regions, CorrCLIP’s component cIoUs are 0.5241, 0.2489, and 0.0672. SCLIP scores 0.2696,
+0.1027, and 0.0330 in the same bins. CorrCLIP leads in every bin, but for both methods the small-region
+score is only about one eighth of the large-region score. Semantic mIoU pools pixels per class, so a few large
+regions can dominate a class score while many small regions of the same class are missed. Component cIoU
+scores each GT component separately and keeps these misses visible. Small regions also differ from large ones
+in class and scene context, and the size bins do not separate these effects.
+4.6
+Qualitative Analysis and Case Studies
+Figure 5 shows image-level predictions from four training-free methods. In the first and third ADE-150
+examples, all four methods predict boat for the ground-truth windowpane and apparel for the people. In the
+ADE-847 examples, the shelf is labeled bookcase, drawer or pantry, and all four methods label the jacket
+as coat. In the last two columns, three methods assign an incorrect category label to the box, and all four
+methods predict road for the small bus region. Appendix E provides additional examples and close-ups.
+11
+
+
+ADE-150
+ADE-150
+ADE-150
+ADE-847
+bookcase[X]
+coat[X]
+drawer[X]
+coat[X]
+bookcase[X]
+coat[X]
+pantry[X]
+coat[X]
+Figure 5: Qualitative comparison on eight ADE20K validation images. From left to right, the columns show
+four ADE-150 examples, two ADE-847 examples, a naming mismatch on a box, and a small object. Input
+and ground truth occupy the first two rows, followed by CorrCLIP, NACLIP, ProxyCLIP, and SCLIP. Red
+marks the GT region. Green overlays show the pixels predicted as the class that is most frequent within the
+GT region. [gt] gives the GT class, and [OK] and [X] mark class agreement or disagreement without an IoU
+threshold.
+5
+Conclusion
+We introduce a fixed-protocol benchmark for training-free open-vocabulary segmentation. The protocol
+measures compact-vocabulary effectiveness, large-vocabulary robustness, cross-dataset performance under
+disclosed native configurations, and practical cost. Our results show that strong compact-vocabulary mIoU
+does not guarantee reliable performance after vocabulary expansion or target shift. Common-GT analysis
+finds large fractions of below-threshold spatial matches and incorrect category assignments among matched
+units. The diagnostics also expose zero-IoU classes and weak small-component segmentation, and the efficiency
+study shows large cost differences among methods with similar segmentation quality. These results argue for
+reporting robustness, diagnostic evidence, and practical cost alongside aggregate mIoU, since each carries
+information that a single score would lose. The released protocol and artifacts provide a common basis for
+comparing methods across targets and deployment budgets.
+Acknowledgment
+Xiao Luo is partially supported by NSF 2616633. Hang Zhou is partially supported by the SDSS Computational
+Data Science & AI Cloud Pilot Program at the University of North Carolina at Chapel Hill.
+12
+
+
+References
+Sule Bai, Yong Liu, Yifei Han, Haoji Zhang, Yansong Tang, Jie Zhou, and Jiwen Lu. Self-calibrated CLIP for
+training-free open-vocabulary segmentation. IEEE Transactions on Image Processing, 2025.
+Luca Barsellotti, Roberto Amoroso, Marcella Cornia, Lorenzo Baraldi, and Rita Cucchiara. Training-free
+open-vocabulary segmentation with offline diffusion-augmented prototype generation. In 2024 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition (CVPR), pp. 3689–3698. IEEE, 2024.
+Holger Caesar, Jasper Uijlings, and Vittorio Ferrari. COCO-Stuff: Thing and stuff classes in context. In
+2018 IEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 1209–1218. IEEE, 2018.
+Mathilde Caron, Hugo Touvron, Ishan Misra, Hervé Jégou, Julien Mairal, Piotr Bojanowski, and Armand
+Joulin. Emerging properties in self-supervised vision transformers. In 2021 IEEE/CVF international
+conference on computer vision (ICCV), pp. 9630–9640. IEEE, 2021.
+Seokju Cho, Heeseong Shin, Sunghwan Hong, Anurag Arnab, Paul Hongsuck Seo, and Seungryong Kim.
+CAT-Seg: Cost aggregation for open-vocabulary semantic segmentation. In 2024 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pp. 4113–4123. IEEE, 2024.
+Marius Cordts, Mohamed Omran, Sebastian Ramos, Timo Rehfeld, Markus Enzweiler, Rodrigo Benenson, Uwe
+Franke, Stefan Roth, and Bernt Schiele. The Cityscapes dataset for semantic urban scene understanding.
+In Proceedings of the IEEE conference on computer vision and pattern recognition, pp. 3213–3223, 2016.
+Jian Ding, Nan Xue, Gui-Song Xia, and Dengxin Dai. Decoupling zero-shot semantic segmentation. In
+Proceedings of the IEEE/CVF conference on computer vision and pattern recognition, pp. 11583–11592,
+2022.
+Mark Everingham, Luc Van Gool, Christopher K. I. Williams, John Winn, and Andrew Zisserman. The
+PASCAL visual object classes (VOC) challenge. International journal of computer vision, 88(2):303–338,
+2010.
+Golnaz Ghiasi, Xiuye Gu, Yin Cui, and Tsung-Yi Lin. Scaling open-vocabulary image segmentation with
+image-level labels. In European conference on computer vision, pp. 540–557. Springer, 2022.
+Sina Hajimiri, Ismail Ben Ayed, and Jose Dolz. Pay attention to your neighbours: Training-free open-
+vocabulary semantic segmentation. In Proceedings of the winter conference on applications of computer
+vision, pp. 5061–5071, 2025.
+Qiming Huang, Han Hu, and Jianbo Jiao. Revisit the open nature of open vocabulary semantic segmentation.
+In International Conference on Learning Representations, volume 2025, pp. 8294–8312, 2025.
+Laurynas Karazija, Iro Laina, Andrea Vedaldi, and Christian Rupprecht. Diffusion models for open-vocabulary
+segmentation. In European Conference on Computer Vision, pp. 299–317. Springer, 2024.
+Chanyoung Kim, Dayun Ju, Woojung Han, Ming-Hsuan Yang, and Seong Jae Hwang. Distilling spectral
+graph for object-context aware open-vocabulary semantic segmentation. In 2025 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pp. 15033–15042. IEEE, 2025.
+Alexander Kirillov, Kaiming He, Ross Girshick, Carsten Rother, and Piotr Dollár. Panoptic segmentation. In
+2019 IEEE/CVF conference on computer vision and pattern recognition (CVPR), pp. 9396–9405. IEEE,
+2019.
+Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao, Chloe Rolland, Laura Gustafson, Tete Xiao,
+Spencer Whitehead, Alexander C Berg, Wan-Yen Lo, et al. Segment anything. In 2023 IEEE/CVF
+international conference on computer vision (ICCV), pp. 3992–4003. IEEE, 2023.
+Mengcheng Lan, Chaofeng Chen, Yiping Ke, Xinjiang Wang, Litong Feng, and Wayne Zhang. ProxyCLIP:
+Proxy attention improves CLIP for open-vocabulary segmentation. In European Conference on Computer
+Vision, pp. 70–88. Springer, 2024.
+13
+
+
+Bingyu Li, Haocheng Dong, Da Zhang, Zhiyuan Zhao, Hao Sun, and Junyu Gao. Exploring efficient open-
+vocabulary segmentation in the remote sensing. In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 40, pp. 5982–5991, 2026.
+Boyi Li, Kilian Q Weinberger, Serge Belongie, Vladlen Koltun, and Rene Ranftl. Language-driven semantic
+segmentation. In International Conference on Learning Representations, 2022. URL https://openreview.
+net/forum?id=RriDjddCLN.
+Ziyi Li, Qinye Zhou, Xiaoyun Zhang, Ya Zhang, Yanfeng Wang, and Weidi Xie. Open-vocabulary object
+segmentation with diffusion models. In 2023 IEEE/CVF International Conference on Computer Vision
+(ICCV), pp. 7633–7642. IEEE, 2023.
+Feng Liang, Bichen Wu, Xiaoliang Dai, Kunpeng Li, Yinan Zhao, Hang Zhang, Peizhao Zhang, Peter Vajda,
+and Diana Marculescu. Open-vocabulary semantic segmentation with mask-adapted CLIP. In 2023
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pp. 7061–7070. IEEE, 2023.
+Shilong Liu, Zhaoyang Zeng, Tianhe Ren, Feng Li, Hao Zhang, Jie Yang, Qing Jiang, Chunyuan Li, Jianwei
+Yang, Hang Su, et al. Grounding DINO: Marrying DINO with grounded pre-training for open-set object
+detection. In European conference on computer vision, pp. 38–55. Springer, 2024.
+Jonathan Long, Evan Shelhamer, and Trevor Darrell. Fully convolutional networks for semantic segmentation.
+In Proceedings of the IEEE conference on computer vision and pattern recognition, pp. 3431–3440, 2015.
+Timo Lüddecke and Alexander Ecker. Image segmentation using text and image prompts. In 2022 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition (CVPR), pp. 7076–7086. IEEE, 2022.
+MMSegmentation Contributors.
+MMSegmentation: OpenMMLab semantic segmentation toolbox and
+benchmark. https://github.com/open-mmlab/mmsegmentation, 2020.
+Roozbeh Mottaghi, Xianjie Chen, Xiaobai Liu, Nam-Gyu Cho, Seong-Whan Lee, Sanja Fidler, Raquel
+Urtasun, and Alan Yuille. The role of context for object detection and semantic segmentation in the wild.
+In Proceedings of the IEEE conference on computer vision and pattern recognition, pp. 891–898, 2014.
+Maxime Oquab, Timothée Darcet, Théo Moutakanni, Huy Vo, Marc Szafraniec, Vasil Khalidov, Pierre
+Fernandez, Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, et al. DINOv2: Learning robust visual
+features without supervision. arXiv preprint arXiv:2304.07193, 2023.
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal, Girish
+Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever. Learning
+transferable visual models from natural language supervision. In Marina Meila and Tong Zhang (eds.),
+Proceedings of the 38th International Conference on Machine Learning, volume 139 of Proceedings of
+Machine Learning Research, pp. 8748–8763. PMLR, 18–24 Jul 2021. URL https://proceedings.mlr.
+press/v139/radford21a.html.
+Yongming Rao, Wenliang Zhao, Guangyi Chen, Yansong Tang, Zheng Zhu, Guan Huang, Jie Zhou, and Jiwen
+Lu. DenseCLIP: Language-guided dense prediction with context-aware prompting. In 2022 IEEE/CVF
+conference on computer vision and pattern recognition (CVPR), pp. 18061–18070. IEEE, 2022.
+Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr,
+Roman Rädle, Chloe Rolland, Laura Gustafson, et al. SAM 2: Segment anything in images and videos. In
+International Conference on Learning Representations, volume 2025, pp. 28085–28128, 2025.
+Tong Shao, Zhuotao Tian, Hang Zhao, and Jingyong Su. Explore the potential of CLIP for training-free open
+vocabulary semantic segmentation. In European Conference on Computer Vision, pp. 139–156. Springer,
+2024.
+Yuheng Shi, Minjing Dong, and Chang Xu. Harnessing vision foundation models for high-performance,
+training-free open vocabulary segmentation. In 2025 IEEE/CVF International Conference on Computer
+Vision (ICCV), pp. 23487–23497. IEEE, 2025.
+14
+
+
+Feng Wang, Jieru Mei, and Alan Yuille. SCLIP: Rethinking self-attention for dense vision-language inference.
+In European conference on computer vision, pp. 315–332. Springer, 2024.
+Jingyun Wang, Cilin Yan, and Guoliang Kang. Rethinking the global knowledge of CLIP in training-free
+open-vocabulary semantic segmentation. IEEE Transactions on Multimedia, 2026.
+Meng Wei, Xiaoyu Yue, Wenwei Zhang, Shu Kong, Xihui Liu, and Jiangmiao Pang. OV-PARTS: Towards
+open-vocabulary part segmentation. Advances in Neural Information Processing Systems, 36:70094–70114,
+2023.
+Monika Wysoczańska, Michaël Ramamonjisoa, Tomasz Trzciński, and Oriane Siméoni. CLIP-DIY: CLIP dense
+inference yields open-vocabulary semantic segmentation for-free. In 2024 IEEE/CVF Winter Conference
+on Applications of Computer Vision (WACV), pp. 1392–1402. IEEE, 2024.
+Hu Xu, Saining Xie, Xiaoqing Tan, Po-Yao Huang, Russell Howes, Vasu Sharma, Shang-Wen Li, Gargi Ghosh,
+Luke Zettlemoyer, and Christoph Feichtenhofer. Demystifying CLIP data. In International Conference on
+Learning Representations, volume 2024, pp. 47812–47831, 2024.
+Jiarui Xu, Shalini De Mello, Sifei Liu, Wonmin Byeon, Thomas Breuel, Jan Kautz, and Xiaolong Wang.
+GroupViT: Semantic segmentation emerges from text supervision. In 2022 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pp. 18113–18123. IEEE, 2022.
+Jiarui Xu, Sifei Liu, Arash Vahdat, Wonmin Byeon, Xiaolong Wang, and Shalini De Mello. Open-vocabulary
+panoptic segmentation with text-to-image diffusion models. In 2023 IEEE/CVF conference on computer
+vision and pattern recognition (CVPR), pp. 2955–2966. IEEE, 2023a.
+Mengde Xu, Zheng Zhang, Fangyun Wei, Han Hu, and Xiang Bai. Side adapter network for open-vocabulary
+semantic segmentation. In 2023 IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pp. 2945–2954. IEEE, 2023b.
+Yuhang Yang, Jinhong Deng, Wen Li, and Lixin Duan. ResCLIP: Residual attention for training-free dense
+vision-language inference. In 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pp. 29968–29978. IEEE, 2025.
+Qihang Yu, Ju He, Xueqing Deng, Xiaohui Shen, and Liang-Chieh Chen. Convolutions die hard: Open-
+vocabulary segmentation with single frozen convolutional CLIP. Advances in Neural Information Processing
+Systems, 36:32215–32234, 2023.
+Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and Lucas Beyer. Sigmoid loss for language image
+pre-training. In 2023 IEEE/CVF International Conference on Computer Vision (ICCV), pp. 11941–11952.
+IEEE, 2023.
+Dengke Zhang, Fagui Liu, and Quan Tang. CorrCLIP: Reconstructing patch correlations in CLIP for
+open-vocabulary semantic segmentation. In 2025 IEEE/CVF International Conference on Computer Vision
+(ICCV), pp. 24677–24687. IEEE, 2025.
+Dong Zhao, Qi Zang, Nan Pu, Wenjing Li, Nicu Sebe, and Zhun Zhong. Open-vocabulary domain generalization
+in urban-scene segmentation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pp. 20388–20398, June 2026.
+Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela Barriuso, and Antonio Torralba. Scene parsing
+through ADE20K dataset. In 2017 IEEE conference on computer vision and pattern recognition (CVPR),
+pp. 5122–5130. IEEE, 2017.
+Chong Zhou, Chen Change Loy, and Bo Dai. Extract free dense labels from CLIP. In European conference
+on computer vision, pp. 696–712. Springer, 2022.
+Hao Zhou, Lu Qi, Tiancheng Shen, Hai Huang, Xu Yang, Xiangtai Li, and Ming-Hsuan Yang. Rethinking
+evaluation metrics of open-vocabulary segmentation. IEEE transactions on pattern analysis and machine
+intelligence, 47(8):6780–6796, 2025.
+15
+
+
+Ziqin Zhou, Yinjie Lei, Bowen Zhang, Lingqiao Liu, and Yifan Liu. ZegCLIP: Towards adapting CLIP
+for zero-shot semantic segmentation. In 2023 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pp. 11175–11185. IEEE, 2023.
+A
+Appendix Overview
+Sections B and C give the evaluation setup and metric definitions. Section D gives full diagnostic results and
+a worked reporting example. Sections E and F cover case studies and efficiency accounting.
+B
+Protocol and Reproducibility Details
+B.1
+Training-Free Eligibility
+All backbones, proposal models, prompt banks and output adapters are public or reproducible and fixed before
+evaluation. Each reported result uses a fixed inference code path and vocabulary. Target data, including
+validation feedback, cannot be used for training or for any tuning. Closed APIs, unreproducible generative
+MLLM selection, and post-hoc decisions such as repairing class names or dropping failed classes or methods
+fall outside the strict benchmark.
+B.2
+Terminology
+OVS and OVSS denote open-vocabulary segmentation and open-vocabulary semantic segmentation. VLM,
+VFM, and MLLM denote vision–language, vision foundation, and multimodal large language models. GT
+denotes ground truth. SAM-AMG is SAM’s automatic mask generator. The four method families are dense
+CLIP edits (CM), VFM-assisted maps (VM), diffusion prototypes (DM), and proposal naming (PN).
+B.3
+Inference Configurations
+Compact results use the declared native configurations. Table 3 lists the released settings that change across
+targets. Each RCS or SFR pair gives the module’s attention scale followed by its mixing weight with the
+original attention.
+Table 3: Dataset-specific released inference settings.
+Method
+Setting
+VOC
+Context
+ADE
+COCO
+SCLIP
+Resize short side
+336
+336
+336
+448
+NACLIP
+slide_crop
+0
+224
+224
+224
+ResCLIP
+slide_crop
+0
+224
+224
+224
+ResCLIP
+temp_thd
+0.10
+0.25
+0.25
+0.11
+ResCLIP
+RCS weights
+2 / 0.6
+2 / 0.4
+2 / 0.3
+2 / 0.4
+ResCLIP
+SFR weights
+2.1 / 0.6
+1.8 / 0.7
+2.1 / 0.7
+1.8 / 0.7
+Trident
+Resize short side
+336
+576
+576
+448
+Trident
+slide_stride
+112
+224
+224
+224
+Trident
+cos_fac
+0
+1.2
+1.2
+1.2
+Trident
+refine_neg_cos
+True
+True
+False
+True
+Trident
+coarse_thresh
+0.20
+0.15
+0.05
+0.05
+CASS
+global_semantics_weight
+0.40
+0.25
+0.30
+0.20
+CASS
+mean_vector_weight
+0.02
+0.04
+0.05
+0.02
+CASS
+h_threshold
+0.10
+0.09
+0.06
+0.02
+FreeDA
+Superpixel sigma
+0.7
+1.0
+1.0
+1.0
+FreeDA
+Superpixel min_size
+20
+20
+20
+100
+For large vocabularies, SCLIP, NACLIP, and ResCLIP use a short side of 448 pixels. CASS retains the
+corresponding compact settings. ResCLIP retains its compact attention weights and thresholds. These
+large-vocabulary settings are adapted from the released presets for our benchmark. Table 4 records the
+backbones and inference geometry, including cached and online CorrCLIP. Both CorrCLIP configurations use
+MetaCLIP and DINO (Xu et al., 2024; Caron et al., 2021). For VOC-20, the ResCLIP timing overview uses
+slide_crop=224.
+16
+
+
+Table 4: Backbones and inference settings.
+Method
+Backbone or adapter
+Inference setup
+MaskCLIP
+Repository adapter
+Full-image output
+MaskCLIP-Attn
+CLIP attention adapter
+Full-image output
+MaskCLIP-Attn-Slide
+CLIP sliding-window adapter
+Sliding-window output
+SCLIP
+CLIP ViT-B/16
+Short side 336 (448 on COCO-Stuff-171)
+NACLIP
+CLIP ViT-B/16
+Short side 336, sliding off on VOC only
+CLIPtrase
+Released self-CLIP
+Center crop 336
+SC-CLIP
+CLIP ViT-B/16
+Short side 336, native settings
+ResCLIP
+CLIP ViT-B/16
+Short side 336, native per-target settings
+ProxyCLIP
+CLIP ViT-B/16 w/ DINO
+Short side 336, native settings
+CorrCLIP
+MetaCLIP ViT-B/16 w/ DINO
+ViT-B/8
+Short side 336, cached region masks
+Trident
+CLIP ViT-B/16 w/ DINO ViT-B/16
+and SAM ViT-B (final refinement off)
+Short sides 336/576/576/448 in target order,
+crop 336, native strides and settings
+CASS
+CLIP ViT-B/16 w/ DINO ViT-B/8
+Short side 336, native per-target settings
+FreeDA
+CLIP ViT-L/14 w/ DINOv2 ViT-L/14
+Short side and crop 448, stride 224
+SAM-AMG w/ CLIP
+SAM ViT-H w/ CLIP ViT-L/14
+Original-frame SAM masks
+SAM-AMG w/ SigLIP
+SAM ViT-H w/ SigLIP SO400M/14
+Original-frame SAM masks
+DINOv2-guided SAM
+w/ CLIP
+DINOv2-base, SAM ViT-H w/ CLIP
+ViT-L/14
+Original-frame masks, DINOv2 guidance
+DINOv2-guided SAM
+w/ SigLIP
+DINOv2-base, SAM ViT-H w/ SigLIP
+SO400M/14
+Original-frame masks, DINOv2 guidance
+CorrCLIP online SAM2-8
+MetaCLIP w/ DINO and SAM2
+Hiera-L
+Short side 336, online SAM2 (8 points/side)
+FP32 is used for MaskCLIP, CLIPtrase, FreeDA, and the four proposal-naming variants. The other configurations report
+FP16/FP32.
+B.4
+Unified Output Adapters
+Each adapter is fixed before evaluation. For dense-score methods such as MaskCLIP, SCLIP and CorrCLIP,
+we resize the class-score tensor S ∈RH×W ×|C| to the evaluation grid, mask ignored pixels, and predict
+ˆy(p) = arg maxc Sp,c. For methods that release a refined map, such as Trident, CASS and ResCLIP, we resize
+that map and apply the same ignore mask. Each connected-component record includes its mask, class, area,
+aggregate score where available, and best GT overlap.
+In proposal naming, a frozen CLIP or SigLIP model scores each SAM-AMG or DINOv2-guided SAM proposal
+against the fixed vocabulary. Fixed non-maximum suppression and score order resolve overlaps before
+rasterization. The diagnostic record contains the mask, label, score vector when available, rank, best GT
+match, and label agreement. Trained references use their released semantic predictions without target
+fine-tuning and are reported separately.
+B.5
+Vocabulary and Label-Space Handling
+All rankings use mIoU over the official class IDs of each dataset. Class names are normalized only for prompts
+and logs. A prediction assigned to a different official class ID is therefore counted as a wrong-name match,
+even when the predicted class name is synonymous with the ground-truth class name. The compact and large
+versions of Context and ADE use the same images, so ∆vocab summarizes the combined change in candidate
+names and taxonomy.
+C
+Metric and Diagnostic Definitions
+C.1
+Standard Semantic Metrics
+For a dataset with valid class set Cvalid, the per-class IoU is
+IoUc =
+TPc
+TPc + FPc + FNc
+,
+(3)
+17
+
+
+where ignored pixels are removed from all counts and Cvalid contains the classes with either predicted or ground-
+truth support under the dataset protocol, following the MMSegmentation convention (MMSegmentation
+Contributors, 2020). The mean IoU over a single target is
+mIoU =
+1
+|Cvalid|
+∑︂
+c∈Cvalid
+IoUc,
+(4)
+which is the primary quality metric for E1–E3. Given a target set T , we report the mean mIoU across targets
+together with the worst-case target,
+mIoU =
+1
+|T |
+∑︂
+t∈T
+mIoU(t),
+mIoUmin = min
+t∈T mIoU(t),
+(5)
+where the worst-target score shows weak targets that a high mean can hide.
+C.2
+Large-Vocabulary and Ambiguity Metrics
+E2 adds metrics that explain why large label spaces remain difficult even when compact mIoU is strong. To
+summarize how performance changes under paired candidate-set and taxonomy expansion, we report the
+compact-to-large degradation
+∆vocab = 1
+2
+[︂(︁
+mIoUCtx59 −mIoUCtx459
+)︁
++
+(︁
+mIoUADE150 −mIoUADE847
+)︁]︂
+,
+(6)
+where the two paired terms are the Context and ADE compact-to-large drops. The zero-IoU class rate is
+computed over the per-class IoUs of Eq. (3),
+ZIoU =
+1
+|Cvalid|
+∑︂
+c∈Cvalid
+1[IoUc = 0].
+(7)
+A high ZIoU indicates that many union-supported classes achieve no correct pixel-level overlap, even when
+the average mIoU is nonzero. Table 2 uses union-supported classes for ZIoU.
+For each image–GT-class unit Gi, let Pc be the valid pixels assigned to candidate class c in the final semantic
+map. Select c∗
+i = arg maxc IoU(Gi, Pc), breaking ties by the lowest candidate index. Matching is independent
+for each unit. At threshold τ, the partition is
+Cτ =
+∑︂
+i
+1[IoU(Gi, Pc∗
+i ) ≥τ]1[c∗
+i = yi],
+(8)
+Wτ =
+∑︂
+i
+1[IoU(Gi, Pc∗
+i ) ≥τ]1[c∗
+i̸ = yi],
+(9)
+Uτ =
+∑︂
+i
+1[IoU(Gi, Pc∗
+i ) < τ],
+N = Cτ + Wτ + Uτ,
+(10)
+Coverageτ = (Cτ + Wτ)/N,
+MCMR@τ = Wτ/(Cτ + Wτ).
+(11)
+The fractions Cτ/N, Wτ/N and Uτ/N share N across methods. Conditional MCMR uses each method’s
+own matched subset and is undefined when Cτ + Wτ = 0. Results use τ = 0.5 and sensitivity threshold 0.75.
+All valid GT pixels are scored, and appended distractor predictions count as errors against base classes in the
+fixed-GT control. The protocol-specific rule for C, W and U is related to mask-wise evaluation (Huang et al.,
+2025). It uses final semantic-map category pixel sets and image–GT-class units. PQ (Kirillov et al., 2019)
+uses its segment correspondence and unmatched-segment penalties, while Open mIoU, Open AP and Open
+PQ (Zhou et al., 2025) incorporate category similarity.
+C.3
+Component-Size Diagnostic
+Ground-truth and predicted regions are 4-connected components of the same semantic class. For each GT
+component g in bin b, select the predicted component with the highest IoU from Py(g) of the same class,
+18
+
+
+independently of other GT components. Missing matches receive zero. On ADE-150, the minimum GT
+component area is 128 pixels. The small, medium and large bins are [128, 1024), [1024, 9216) and [9216, ∞)
+pixels.
+cIoUb =
+1
+|Gb|
+∑︂
+g∈Gb
+max
+p∈Py(g) IoU(g, p).
+(12)
+All five methods use the same 12,367 small, 12,588 medium and 8,993 large GT components on 2,000 images.
+All five methods achieve lower component cIoU in smaller size bins (Table 5).
+Table 5: Component cIoU by region size on ADE-150, reported on a 0–1 scale.
+Method
+Large
+Medium
+Small
+CorrCLIP
+0.5241
+0.2489
+0.0672
+NACLIP
+0.3821
+0.1673
+0.0486
+ProxyCLIP
+0.3683
+0.1614
+0.0556
+ResCLIP
+0.3352
+0.1417
+0.0443
+SCLIP
+0.2696
+0.1027
+0.0330
+D
+Additional Diagnostic Readouts
+D.1
+Mismatch Summary for E2
+The C/W/U audit uses 33,026 image–GT-class units on 5,105 Context-459 images and 20,369 units on 2,000
+ADE-847 images. CLIPtrase is excluded from the full-image audit because its native evaluation uses a center
+crop. At τ = 0.5, CorrCLIP achieves 66.13% coverage on Context-459, with a conditional MCMR of 36.98%
+(Table 6).
+Table 6: Context-459 common-GT audit at τ = 0.5 (N = 33,026). Fractions, coverage
+and conditional MCMR are percentages.
+Counts
+Rates (%)
+Method
+C
+W
+U
+C/N
+W/N
+U/N
+Cov.
+MCMR
+MaskCLIP
+334
+827
+31,865
+1.01
+2.50
+96.48
+3.52
+71.23
+MaskCLIP-Attn
+373
+996
+31,657
+1.13
+3.02
+95.85
+4.15
+72.75
+MaskCLIP-Attn-Slide
+534
+360
+32,132
+1.62
+1.09
+97.29
+2.71
+40.27
+SCLIP
+7,466
+2,966
+22,594
+22.61
+8.98
+68.41
+31.59
+28.43
+NACLIP
+9,445
+4,531
+19,050
+28.60
+13.72
+57.68
+42.32
+32.42
+SC-CLIP
+9,439
+4,504
+19,083
+28.58
+13.64
+57.78
+42.22
+32.30
+ResCLIP
+8,666
+3,762
+20,598
+26.24
+11.39
+62.37
+37.63
+30.27
+ProxyCLIP
+9,791
+5,325
+17,910
+29.65
+16.12
+54.23
+45.77
+35.23
+CorrCLIP
+13,765
+8,076
+11,185
+41.68
+24.45
+33.87
+66.13
+36.98
+Trident
+9,870
+6,231
+16,925
+29.89
+18.87
+51.25
+48.75
+38.70
+CASS
+9,308
+4,627
+19,091
+28.18
+14.01
+57.81
+42.19
+33.20
+FreeDA
+8,767
+6,447
+17,812
+26.55
+19.52
+53.93
+46.07
+42.38
+SAM-AMG + CLIP
+2,848
+12,244
+17,934
+8.62
+37.07
+54.30
+45.70
+81.13
+SAM-AMG + SigLIP
+4,355
+9,846
+18,825
+13.19
+29.81
+57.00
+43.00
+69.33
+DINOv2 + SAM + CLIP
+2,625
+12,036
+18,365
+7.95
+36.44
+55.61
+44.39
+82.10
+DINOv2 + SAM + SigLIP
+4,078
+9,621
+19,327
+12.35
+29.13
+58.52
+41.48
+70.23
+SAN
+15,048
+5,765
+12,213
+45.56
+17.46
+36.98
+63.02
+27.70
+On ADE-847, CorrCLIP covers 51.04% of units and misnames 47.02% of the matched units (Table 7).
+19
+
+
+Table 7: ADE-847 common-GT audit at τ = 0.5 (N = 20,369). Fractions, coverage and
+conditional MCMR are percentages.
+Counts
+Rates (%)
+Method
+C
+W
+U
+C/N
+W/N
+U/N
+Cov.
+MCMR
+MaskCLIP
+6
+241
+20,122
+0.03
+1.18
+98.79
+1.21
+97.57
+MaskCLIP-Attn
+4
+370
+19,995
+0.02
+1.82
+98.16
+1.84
+98.93
+MaskCLIP-Attn-Slide
+71
+153
+20,145
+0.35
+0.75
+98.90
+1.10
+68.30
+SCLIP
+2,283
+1,376
+16,710
+11.21
+6.76
+82.04
+17.96
+37.61
+NACLIP
+3,193
+1,846
+15,330
+15.68
+9.06
+75.26
+24.74
+36.63
+SC-CLIP
+3,332
+2,243
+14,794
+16.36
+11.01
+72.63
+27.37
+40.23
+ResCLIP
+3,061
+1,772
+15,536
+15.03
+8.70
+76.27
+23.73
+36.66
+ProxyCLIP
+3,782
+2,931
+13,656
+18.57
+14.39
+67.04
+32.96
+43.66
+CorrCLIP
+5,508
+4,888
+9,973
+27.04
+24.00
+48.96
+51.04
+47.02
+Trident
+3,644
+3,277
+13,448
+17.89
+16.09
+66.02
+33.98
+47.35
+CASS
+3,061
+2,270
+15,038
+15.03
+11.14
+73.83
+26.17
+42.58
+FreeDA
+3,164
+3,545
+13,660
+15.53
+17.40
+67.06
+32.94
+52.84
+SAM-AMG + CLIP
+1,627
+7,588
+11,154
+7.99
+37.25
+54.76
+45.24
+82.34
+SAM-AMG + SigLIP
+3,276
+6,255
+10,838
+16.08
+30.71
+53.21
+46.79
+65.63
+DINOv2 + SAM + CLIP
+1,611
+7,502
+11,256
+7.91
+36.83
+55.26
+44.74
+82.32
+DINOv2 + SAM + SigLIP
+3,298
+6,182
+10,889
+16.19
+30.35
+53.46
+46.54
+65.21
+SAN
+6,009
+3,314
+11,046
+29.50
+16.27
+54.23
+45.77
+35.55
+The sensitivity check raises the threshold to τ = 0.75 and recomputes MCMR within each method’s smaller
+matched subset. For CorrCLIP, coverage falls to 45.90% on Context-459 and 31.42% on ADE-847, with
+conditional MCMR of 31.42% and 41.29%, respectively (Table 8).
+Table 8: Common-GT audit sensitivity at τ = 0.75. All values are percentages.
+Context-459
+ADE-847
+Method
+Coverage
+MCMR
+Coverage
+MCMR
+MaskCLIP
+0.35
+53.45
+0.04
+87.50
+MaskCLIP-Attn
+0.42
+41.30
+0.06
+100.00
+MaskCLIP-Attn-Slide
+0.31
+24.27
+0.02
+75.00
+SCLIP
+11.02
+14.12
+4.24
+24.77
+NACLIP
+18.85
+18.46
+7.34
+22.99
+SC-CLIP
+17.65
+20.24
+9.21
+26.76
+ResCLIP
+13.87
+15.55
+6.80
+20.87
+ProxyCLIP
+21.76
+23.18
+12.56
+29.79
+CorrCLIP
+45.90
+31.42
+31.42
+41.29
+Trident
+25.36
+27.46
+14.53
+35.62
+CASS
+18.87
+19.87
+9.38
+27.43
+FreeDA
+18.46
+30.28
+11.10
+40.03
+SAM-AMG + CLIP
+23.95
+81.45
+24.67
+80.24
+SAM-AMG + SigLIP
+21.34
+67.19
+25.50
+61.94
+DINOv2 + SAM + CLIP
+22.43
+82.80
+23.54
+80.02
+DINOv2 + SAM + SigLIP
+19.92
+67.64
+24.73
+61.57
+SAN
+42.71
+22.18
+26.35
+28.13
+D.2
+Fixed-GT Candidate Expansion
+For each target, we append the same sequence of distractor names to each method’s compact vocabulary
+(seed 0). A distractor prediction on a valid pixel counts as a false negative for its ground-truth class. CLIPtrase
+uses its 336-pixel center crop throughout.
+20
+
+
+Table 9: Fixed-ground-truth mIoU (%) by candidate vocabulary size. Drop is the decrease from the smallest
+to the largest vocabulary, in percentage points.
+ADE-150 ground truth
+Context-59 ground truth
+Method
+150
+300
+500
+847
+Drop
+59
+150
+300
+459
+Drop
+MaskCLIP
+1.88
+1.83
+1.65
+1.47
+0.40
+8.15
+7.86
+7.21
+6.83
+1.32
+MaskCLIP-Attn
+1.82
+1.70
+1.58
+1.32
+0.50
+8.35
+8.16
+7.53
+7.16
+1.19
+MaskCLIP-Attn-Slide
+4.61
+4.41
+3.82
+3.04
+1.58
+11.87
+11.62
+10.68
+10.25
+1.62
+SCLIP
+16.46
+15.74
+12.93
+9.11
+7.35
+34.14
+33.95
+31.62
+30.50
+3.64
+NACLIP
+19.12
+18.30
+16.67
+14.07
+5.05
+38.36
+37.78
+35.36
+34.23
+4.13
+CLIPtrase
+17.04
+15.89
+13.17
+9.46
+7.58
+34.58
+34.71
+32.67
+32.10
+2.48
+SC-CLIP
+20.06
+19.18
+16.79
+13.39
+6.66
+40.21
+39.40
+36.92
+35.66
+4.55
+ResCLIP
+18.07
+17.25
+15.29
+12.33
+5.74
+36.85
+36.44
+34.03
+33.02
+3.83
+ProxyCLIP
+19.59
+18.51
+16.67
+13.78
+5.81
+39.31
+38.84
+36.56
+35.71
+3.61
+CorrCLIP
+26.96
+25.89
+23.92
+19.41
+7.56
+48.68
+48.40
+46.38
+45.32
+3.36
+Trident
+20.91
+19.96
+17.96
+15.26
+5.65
+40.99
+40.47
+38.06
+37.11
+3.88
+CASS
+20.32
+19.24
+17.48
+14.42
+5.89
+40.27
+39.50
+37.39
+36.33
+3.94
+FreeDA
+23.19
+21.59
+18.42
+13.76
+9.43
+43.42
+41.21
+38.06
+36.21
+7.21
+SAM-AMG + CLIP
+11.67
+10.13
+9.24
+7.23
+4.44
+17.07
+17.26
+15.78
+14.80
+2.26
+SAM-AMG + SigLIP
+16.76
+16.56
+15.97
+14.48
+2.28
+20.55
+20.90
+20.09
+19.28
+1.27
+DINOv2 + SAM + CLIP
+11.36
+9.92
+9.17
+7.18
+4.18
+16.35
+16.53
+14.89
+13.88
+2.47
+DINOv2 + SAM + SigLIP
+16.46
+16.33
+15.79
+14.18
+2.28
+19.65
+19.98
+19.16
+18.26
+1.39
+From the Context endpoints in Table 2, the relative mIoU drop (q59 −q459)/q59 ranges from 71.6% for
+SAM-AMG with SigLIP to 85.0% for MaskCLIP and MaskCLIP-Attn. The same table reports the mean
+absolute drop across the native Context and ADE pairs as ∆vocab.
+D.3
+Thing and Stuff Performance
+Table 10 compares thing and stuff mIoU on the same 4,894 COCO images with shared GT and 171 candidate
+names. All eight evaluated methods achieve lower mIoU on stuff categories, with thing–stuff gaps between
+10.53 and 25.68 mIoU.
+Table 10: Thing/stuff mIoU on 4,894 COCO images with 171 candidate names.
+Method
+Thing
+Stuff
+Difference (pp)
+CorrCLIP
+46.09
+20.41
+25.68
+NACLIP
+37.15
+16.35
+20.80
+SCLIP
+32.59
+14.46
+18.13
+FreeDA
+41.50
+17.98
+23.51
+SAM-AMG + CLIP
+17.91
+6.19
+11.73
+SAM-AMG + SigLIP
+22.20
+10.15
+12.05
+DINOv2 + SAM + CLIP
+16.83
+6.30
+10.53
+DINOv2 + SAM + SigLIP
+21.39
+10.36
+11.03
+D.4
+Applying the Reporting Protocol
+Cached CorrCLIP has a mean of 49.22% and a worst-target value of 26.96% on the native compact targets
+(Table 1). With fixed GT, expansion lowers mIoU by 7.56 percentage points on ADE and 3.36 on Context
+(Table 9). On Context-459 at τ = 0.5, its C/N, W/N, and U/N are 41.68%, 24.45%, and 33.87% (Table 6).
+On the full compact validation sets, online CorrCLIP (SAM2-8) has 48.35% mean mIoU and 25.66%
+worst-target mIoU. Its matched-sample latency is 0.1770 s/image (Table 12).
+Further diagnostics, such as class-frequency splits or stage-level runtime, can be reported in the same format.
+E
+Image-Level Case Studies
+The case studies extend Figure 5 with full scenes and zoomed target regions.
+21
+
+
+In the Context-459 race-car example, CorrCLIP assigns the label sidecar to the highlighted person. NACLIP,
+SAM-AMG+SigLIP, and SCLIP assign the label helmet. In the ADE-847 market example, CorrCLIP and
+SCLIP assign the label shops to the scarf, while NACLIP assigns booth and SAM-AMG+SigLIP assigns shoe.
+These substitutions include objects and scene categories associated with the local visual context.
+sidecar[X]
+sidecar[X]
+shops[X]
+shops[X]
+shoe[X]
+shoe[X]
+shops[X]
+shops[X]
+Figure 6: Label substitutions for a person in Context-459 and a scarf in ADE-847.
+Figure 7 illustrates segmentation predictions for a signboard in ADE-150. CorrCLIP, NACLIP, and SCLIP
+predict bar, and their predicted regions extend across the surrounding wall and shelving. SAM-AMG with
+SigLIP assigns the label barrel.
+Figure 7: Label substitutions and spatial spillover around a signboard in ADE-150.
+F
+Efficiency Accounting
+We report online seconds per image separately from offline preprocessing. For an evaluation set of N images,
+the amortized per-image cost is
+Tamortized(N) = Tonline + Toffline
+N
+,
+(13)
+with Toffline = 0 when no offline stage is needed. Memory and model-call counts are reported when available.
+22
+
+
+Figure 8: Qualitative predictions for a 90-pixel ADE-150 bus. The predicted labels are road, light, and trafficlight.
+Timing overview.
+We use the hardware and timing interval in Section 4.4, with five warmup and 25
+timed images per compact target (100 timed images per configuration). We use native dtypes with TF32 off
+and no added autocast. FreeDA uses Torch 1.12.1 and the other rows use Torch 2.12. Cached CorrCLIP
+uses precomputed masks, while FreeDA uses a prebuilt corpus. The construction times of these artifacts are
+unavailable and are therefore excluded from the reported latency.
+Table 11: Recorded latency and peak memory on the balanced 100-image sample.
+Configuration
+Mean (s)
+P90 (s)
+Peak (GiB)
+Scope
+MaskCLIP
+0.0693
+0.1953
+0.809
+Overview recipe
+MaskCLIP-Attn
+0.0092
+0.0108
+0.582
+Overview recipe
+MaskCLIP-Attn-Slide
+0.0836
+0.1471
+0.410
+Overview recipe
+SCLIP
+0.0552
+0.0926
+0.818
+Overview recipe
+NACLIP
+0.1499
+0.2914
+10.660
+Overview recipe
+CLIPtrase
+0.0920
+0.1091
+0.775
+Native 336 center crop
+SC-CLIP
+0.0663
+0.0802
+1.056
+Overview recipe
+ResCLIP
+0.2039
+0.3463
+1.907
+VOC-20 slide_crop=224
+ProxyCLIP
+0.0530
+0.0714
+1.234
+Overview recipe
+CorrCLIP
+0.0760
+0.1022
+1.241
+Cached masks, construction excluded
+Trident
+0.0676
+0.0731
+2.621
+Overview recipe
+CASS
+1.2857
+1.6966
+2.872
+Overview recipe
+FreeDA
+0.9820
+1.3567
+11.630
+After class setup, offline corpus excluded
+SAM-AMG + CLIP
+3.2258
+4.1526
+8.488
+Overview recipe
+SAM-AMG + SigLIP
+3.4922
+4.6526
+9.365
+Overview recipe
+DINOv2 + SAM + CLIP
+3.2745
+4.2135
+8.811
+Timing-specific proposal geometry
+DINOv2 + SAM + SigLIP
+3.5448
+4.7026
+9.694
+Timing-specific proposal geometry
+CorrCLIP online SAM2-8
+0.1713
+0.2003
+2.548
+Online SAM2-8, separate run
+Matched quality and latency.
+The proposal variants use SAM ViT-H with 32 points per side, predicted-
+IoU threshold 0.86, stability threshold 0.92, minimum region area 400, and prompt a photo of a {}. Naming
+uses CLIP ViT-L-14-quickgelu/OpenAI or SigLIP ViT-SO400M-14-SigLIP/WebLI. DINOv2-base uses weight
+0.35 with aligned RGB and mask transforms. CorrCLIP uses SAM2 Hiera-L with 8 points per side. All
+variants disable matmul TF32. Only the four proposal variants enable cuDNN TF32.
+Table 12 reports full-validation mIoU and online latency, with 95% latency intervals from a dataset-stratified
+image bootstrap. All 20,000 timed predictions are pixel-wise identical to the corresponding saved full-run
+predictions.
+23
+
+
+Table 12: Full-validation mIoU and online latency on the 4,000-image matched sample.
+Configuration
+Mean mIoU (%)
+Online (s)
+95% CI (s)
+SAM-AMG+CLIP
+26.96
+3.2454
+[3.2236, 3.2671]
+SAM-AMG+SigLIP
+30.13
+3.5138
+[3.4878, 3.5398]
+DINOv2+SAM+CLIP
+25.23
+3.2937
+[3.2712, 3.3159]
+DINOv2+SAM+SigLIP
+28.43
+3.5662
+[3.5396, 3.5927]
+CorrCLIP online SAM2-8
+48.35
+0.1770
+[0.1763, 0.1776]
+24

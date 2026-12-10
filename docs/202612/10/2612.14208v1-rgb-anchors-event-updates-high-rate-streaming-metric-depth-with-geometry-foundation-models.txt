@@ -1,0 +1,1200 @@
+RGB Anchors, Event Updates: High-Rate Streaming Metric Depth with
+Geometry Foundation Models
+TIANBO LIU1, Muxin Liu1, TAO WAN2, Xiaojun Qi1
+1University of Hong Kong (hku.hk) – HK
+2Southern University of Science and Technology (sustech.edu.cn) – CN
+Figure 1. One model for spatial event compensation (a), inter-frame geometry updates (b), and heterogeneous cameras and update schedules
+(c).
+Abstract
+Metric depth estimation supports autonomous driving and
+robotic interaction, yet conventional RGB-based predic-
+tions are tied to image acquisition, leaving temporal gaps
+during rapid scene changes. Event streams provide com-
+plementary observations between frames, but exploiting
+them requires preserving the rich geometry priors acquired
+through RGB pretraining. We introduce a framework that
+uses events to continuously maintain pretrained RGB met-
+ric geometry.
+At RGB timestamps, a SlowPath estab-
+lishes temporally stabilized metric anchors and applies
+gated event residuals to compensate for degraded visual ev-
+idence. Between frames, a recurrent FastPath evolves the
+anchored multi-scale features using incoming events with-
+out re-executing the RGB encoder. Both pathways reuse the
+same metric decoder, unifying spatial correction and tem-
+poral updating through constrained residual adaptation,
+endpoint feature supervision, and cross-rate consistency.
+Event normalization and explicit time conditioning sup-
+port heterogeneous cameras and configurable RGB anchor
+and depth-query rates. A single checkpoint jointly trained
+on DSEC, M3ED, and EventKitchen outperforms dataset-
+specific baselines across all three benchmarks. Event com-
+pensation further reduces AbsRel by up to 18.3% under
+combined synthetic darkness and motion blur on DSEC.
+Qualitative results on self-recorded sequences, obtained
+without adaptation to the new sensor pair, suggest partial
+transfer to an unseen RGB–event camera.
+1. Introduction
+Metric depth estimation provides absolute scene distances
+for autonomous driving, aerial navigation, and robotic ma-
+nipulation [1, 2]. Conventional RGB-based estimators pro-
+duce predictions at image timestamps, tying geometric up-
+dates to the RGB acquisition rate. However, rapid camera
+motion, moving obstacles, and dynamic interaction require
+timely geometry between consecutive frames [3, 4].
+In-
+creasing RGB acquisition rates raises bandwidth and com-
+putational demands, especially when each image requires
+an expensive encoder pass. RGB-based depth estimation is
+also vulnerable to extreme lighting, where underexposure
+and saturation obscure scene structure and weaken geomet-
+ric cues [5] (see Fig. 1). This motivates high-rate metric
+arXiv:2612.14208v1  [cs.CV]  9 Dec 2026
+
+
+depth estimation that remains reliable when RGB observa-
+tions are temporally sparse or degraded.
+Event
+cameras
+record
+brightness
+changes
+asyn-
+chronously with high temporal resolution and low latency,
+complementing the spatially rich information in RGB im-
+ages. Their wide dynamic range also allows them to retain
+useful brightness-change measurements under illumination
+conditions that degrade conventional images [6].
+Event
+streams can therefore support both geometry updates be-
+tween RGB frames and spatial compensation for unreliable
+RGB observations. RAMNet [3] and CFRNet [4] exploit
+this complementarity for recurrent depth prediction, but
+their task-specific architectures do not explicitly retain a
+pretrained RGB metric-geometry model.
+LiFR-Seg [7]
+propagates semantic features between frames. FUSE [5]
+uses foundation priors for frame-conditioned RGB–event
+depth estimation.
+These advances motivate a more specific question: how
+can events extend a pretrained RGB geometry model [1, 8,
+9] while preserving its metric-depth capabilities? Large-
+scale RGB pretraining supplies scene structure and metric
+calibration that are difficult to relearn from limited event-
+depth data. Moreover, temporal propagation depends on
+the starting RGB representation: errors caused by expo-
+sure failures or motion blur can carry into subsequent pre-
+dictions. Two connected challenges therefore arise– using
+events to correct unreliable RGB geometry at keyframes,
+and updating that geometry between frames without repeat-
+edly executing the RGB encoder. Both operations should
+remain compatible with the pretrained model’s geometry
+representation and metric decoder.
+We address these challenges through a SlowPath– Fast-
+Path architecture that retains the RGB foundation pathway
+(Fig. 2). At RGB timestamps, the SlowPath constructs a
+geometry anchor from foundation features stabilized using
+DyFN [10], then applies gated multi-scale event residuals to
+compensate for degraded visual evidence. Between frames,
+a recurrent FastPath uses incoming events to update the
+coarse geometry features and fine-scale conditions without
+re-executing the RGB encoder. Both pathways reuse the
+same metric decoder, connecting keyframe correction and
+inter-frame evolution within a common geometry represen-
+tation. Endpoint feature supervision aligns FastPath rollouts
+with subsequent SlowPath anchors, while event normaliza-
+tion, time conditioning, and cross-rate consistency accom-
+modate heterogeneous sensors and update intervals.
+We jointly train a single checkpoint on DSEC, M3ED,
+and EventKitchen, covering driving, outdoor robotics, and
+egocentric indoor scenes. The unified model achieves Ab-
+sRel errors of 0.0800, 0.1685, and 0.0532, respectively, re-
+ducing AbsRel by 19.9%, 12.6%, and 30.7% relative to
+the strongest dataset-specific baseline on each benchmark
+(Table 1). Event compensation becomes more beneficial
+as RGB quality deteriorates, yielding up to an 18.3% rel-
+ative AbsRel reduction over the event-disabled counter-
+part under combined synthetic darkness and motion blur
+on DSEC (Fig. 6).
+In causal streaming, the FastPath
+also achieves lower inter-frame AbsRel than RAMNet and
+CFRNet across all three datasets under matched one-tenth-
+interval update schedules, while retaining competitive accu-
+racy with irregular query timestamps (Table 2).
+Our contributions are threefold:
+• We formulate RGB–event streaming metric depth as the
+continuous maintenance of pretrained RGB geometry, re-
+taining the foundation pathway at inference to establish
+metric anchors that events spatially correct and tempo-
+rally update.
+• We develop a shared-decoder SlowPath–FastPath archi-
+tecture that unifies spatial event compensation and recur-
+rent temporal updates within a multi-scale geometry rep-
+resentation, using constrained residual adaptation, end-
+point feature supervision, and cross-rate consistency to
+support RGB-only, event-enhanced, and high-rate inter-
+frame metric depth estimation.
+• We develop a single jointly trained RGB–event metric-
+depth model that outperforms dataset-specific baselines
+across three heterogeneous benchmarks, improves robust-
+ness to synthetic RGB degradation, and supports config-
+urable RGB anchor and FastPath query rates to match
+camera sampling limits and compute budgets.
+2. Related Work
+Geometry and depth foundation models.
+Monocular
+foundation models provide transferable geometric priors,
+from relative and metric depth [1, 11] to point maps and
+metric geometry [8, 12]. FoundationGeo, our RGB back-
+bone, factorizes metric geometry into an affine-invariant
+field and spatially varying calibration fields
+[9].
+Video
+Depth Anything introduces clip-level temporal consis-
+tency [13], while DyFN causally stabilizes streaming foun-
+dation features through recurrent feature-statistic normal-
+ization [10]. We build on DyFN-stabilized FoundationGeo
+features as metric anchors and learn how events correct and
+update them.
+Event-based monocular depth. Event-only depth has pro-
+gressed from recurrent convolutional and transformer mod-
+els [14, 15] to foundation-guided distillation and pretrain-
+ing [16–18]. These methods transfer image knowledge into
+an event-only predictor. For a hybrid camera, we instead
+retain the pretrained RGB pathway as the source of static
+appearance, global geometry, and metric calibration, using
+events as sparse evidence of unreliable or changing geome-
+try rather than asking an event branch to reproduce the full
+foundation prior.
+RGB–event multimodal depth.
+RAMNet fuses frames
+
+
+and events through a recurrent asynchronous state, while
+CFRNet coordinates cross-frame-rate streams for high-rate
+depth [3, 4]. Other methods study spatial reliability, cross-
+modal dependencies, depth hypotheses, asymmetric en-
+coders, or foundation-based fusion [5, 19–22]. Unlike these
+task-specific multimodal predictors, we preserve a pre-
+trained metric-geometry model: events correct its RGB an-
+chor and update the same multi-scale state between frames
+through a shared decoder.
+Slow–fast,
+asynchronous,
+and
+high-rate
+inference.
+Slow–fast and asynchronous architectures separate spatial
+processing from high-rate temporal updates in RGB and
+event vision [23–26]. TimeLens-XL [27] uses events and
+two endpoint RGB images for non-causal frame interpola-
+tion, whereas our inter-frame depth updates use only past
+RGB and events observed up to the query time. AsyncMDE
+also adopts a slow–fast design for foundation-based depth
+[28], but its fast updates consume high-rate RGB frames,
+whereas our inter-frame updates are driven solely by events.
+3. Method
+3.1.
+Overview:
+Maintaining
+Foundation
+Geometry
+Given RGB keyframes Ik
+at tk
+and events E
+=
+{(xi, yi, ti, pi)}, we predict metric depth causally at RGB
+timestamps and intervening queries. Figure 2 connects two
+operations on one geometry interface: SlowPath establishes
+an anchor; FastPath recurrently updates its decoder inputs
+between RGB observations.
+FoundationGeo’s upsampling decoder has four levels
+L0–L3, ordered from coarse to fine. At RGB timestamp
+tk, SlowPath constructs the bank Atk = {As
+tk}3
+s=0, with
+RGB geometry at L0 and event conditions at L1–L3. The
+bank At stays fixed between RGB refreshes while Ft =
+{F s
+t }3
+s=0 evolves. Cached context Ck retains the remaining
+RGB features, camera/metric metadata, and RGB-quality
+cues. At an RGB arrival, we set Ftk = Atk and initialize
+recurrent memory htk = Hinit(A0
+tk). All modes use the
+same decoder and fusion:
+ˆ︁Dt = Gψ(Ck, Ft; pt, M 1:3
+t
+),
+(1)
+where pt and M s
+t indicate current event presence and spa-
+tial support. The RGB encoder runs only at refreshes; each
+requested depth executes the shared decoder. Thus RGB-
+only, event-enhanced, and inter-frame predictions retain a
+common geometry representation and metric output head.
+3.2. SlowPath: Foundation Anchoring and
+Spatial Compensation
+At RGB timestamps t = tk, FoundationGeo [9] sup-
+plies pretrained geometry and metric calibration; causal
+DyFN [10] stabilizes its coarse L0 feature A0
+t using RGB
+history and feature statistics. We retain its normalized view-
+plane coordinates and metric decoding pathway, then intro-
+duce event evidence where RGB exposure or blur degrades
+observations.
+Event counts undergo joint normalization and logarith-
+mic compression before alignment to decoder grids, reduc-
+ing sensitivity to raw activity differences across sensors. At
+t = tk, the SlowPath event encoder extracts a four-scale
+pyramid {Es
+t }3
+s=0. The default configuration forms As
+t =
+M s
+t ⊙Es
+t at L1–L3 while keeping A0
+t RGB-derived; L0 in-
+jection via E0
+t is evaluated in Table 3. For decoder feature
+¯us
+t, projected RGB/event features, their interactions, event
+energy ρs
+t, and RGB-quality cues Qs
+t form ϕs
+t. Support- and
+quality-aware correction is
+gs
+t = ptM s
+t ⊙σ(Hs
+g(ϕs
+t)),
+˜︁us
+t = ¯us
+t + gs
+t ⊙Rs(¯us
+t, As
+t).
+(2)
+Here Qs
+t describes local exposure, clipping, and luminance;
+the projected features us
+t = P s
+u(¯us
+t) and es
+t = P s
+e (As
+t) form
+the gate input ϕs
+t = [us
+t, es
+t, |us
+t −es
+t|, us
+t ⊙es
+t, ρs
+t, Qs
+t]. Fea-
+ture differences and products expose cross-modal discrep-
+ancy and agreement, while activity and quality cues con-
+dition spatial reliability. Joint RGB/event features predict
+FiLM parameters γ, β and an additive proposal a, giving
+the bounded residual
+Rs = ηf
+(︁
+¯us
+t ⊙tanh γ + rϵ(¯us
+t) tanh β
+)︁
++ ηrrϵ(¯us
+t) tanh a.
+(3)
+Here rϵ is the detached RMS with a positive floor, and
+ηf, ηr control FiLM and additive amplitudes. Scaling the
+proposals in decoder-feature units keeps the correction in-
+terface consistent across feature levels. Zero-initialized out-
+put heads start from identity fusion, and support masks re-
+cover the corresponding RGB-only branch when events are
+absent. These controls learn spatial compensation without
+replacing foundation features. The full gate and residual
+parameterization is provided in the supplementary material.
+3.3. FastPath: Recurrent Event-Driven Ge-
+ometry Updates
+Sensor and time conditioning.
+FastPath has a separate
+event encoder producing Ss
+t , using the same normaliza-
+tion/alignment convention. Each update combines a recent
+context window [t −W, t] (W = 50 ms) with events since
+the preceding query t−= tprev.
+Their jointly encoded
+counts preserve local context and interval evidence. The in-
+put packs three recent bins and one interval bin per polarity,
+giving six recent-context channels and two interval chan-
+nels. Positive and negative counts are accumulated sepa-
+rately before joint normalization and compression, preserv-
+ing polarity-specific spatial evidence. The clock contains
+∆t = t −tprev, anchor age t −tk, and W; its encoding
+
+
+Figure 2. SlowPath constructs RGB geometry anchors with event-conditioned corrections; FastPath evolves their decoder inputs between
+keyframes. Both paths share the metric decoder and fusion weights.
+Figure 3. FastPath updates coarse geometry recurrently and writes
+local increments to fine decoder conditions. Hard-support masking
+clears unsupported fine-state cells.
+ct conditions coarse features through Time FiLM and fine
+updates through local cells. A global pooled event sum-
+mary additionally informs the coarse branch. Using physi-
+cal time separates context duration from query spacing, al-
+lowing one model to serve different update schedules.
+Coarse memory and local residuals. The fixed anchor and
+preceding state condition coarse recurrent evolution:
+ht = ConvGRU([˜︁S0
+t , PA(A0
+t) + PF (F 0
+t−)], ht−),
+(4)
+F 0
+t = F 0
+t−+ αtptV0(ht, A0
+t),
+αt = ∆t/Tb.
+(5)
+Here Tb is the RGB frame update interval, and V0
+is a gated, RMS-bounded write.
+Specifically, V0
+=
+b0rϵ(A0
+t)σ(H0
+g(ht)) ⊙tanh(H0
+v(ht)), where rϵ(X)
+=
+max(RMS(X), ϵ) uses a detached scale and ϵ = 10−3. The
+write gate selects how much of the bounded value proposal
+is added to the previous geometry state. Unlike direct fea-
+ture prediction, this update preserves preceding geometry
+and learns its change. At each fine scale s = 1, 2, 3, a local
+cell combines F s
+t−, As
+t, Ss
+t , resized A0
+t, and ct into vs
+t :
+ds
+t = bsRs
+tσ(Hs
+g[vs
+t , Resize(ht)]) ⊙tanh(Hs
+v(vs
+t )),
+F s
+t = M s
+t ⊙(F s
+t−+ αtds
+t).
+(6)
+The value head predicts local content; coarse memory con-
+trols its write gate. The budget Rs
+t is the detached maximum
+RMS of the previous condition, anchor condition, and cur-
+rent event observation, floored at 10−3. This scales local
+writes to the feature magnitude at each decoder level. Hard
+support clears unsupported fine-state cells, including stored
+history, while coarse memory remains spatially unmasked,
+yielding the net inter-query state update ∆s
+t = F s
+t −F s
+t−.
+Empty packets suppress the coarse increment.
+Current event masks and feature energy are refreshed
+for shared decoding, while RGB-quality cues stay cached.
+The approximately 303M-parameter RGB transformer en-
+coder runs only when an RGB frame refreshes Ck, At and
+reinitializes FastPath state. Between frames, inference uses
+the CNN-based event encoder/updater and shared decoder,
+with approximately 11M parameters on this execution path.
+State updates and decoder queries can be scheduled sepa-
+rately, keeping the large transformer at RGB cadence and
+facilitating deployment under different sensing and com-
+pute budgets. Full clock encoding, write budgets, and state
+handling are provided in the supplementary material.
+
+
+Figure 4. FastPath training with endpoint SlowPath supervision
+and consistency across update schedules. Endpoint RGB is avail-
+able only to the frozen training teacher.
+3.4. Learning Spatial Correction and Rate-
+Consistent Updates
+We first adapt the RGB foundation pathway and DyFN to
+metric depth, then freeze them and train SlowPath event
+compensation under RGB exposure/blur augmentation. Fi-
+nally, we freeze the entire SlowPath, including decoder
+and fusion, and train the FastPath event encoder, initial-
+izer, and updater.
+This preserves one decoder interface
+across spatial and temporal learning. RGB adaptation com-
+bines masked metric log-depth, SILog, and multi-scale log-
+gradient objectives with weights 1, 0.5, and 0.25, together
+with temporal-scale regularization.
+Event compensation
+uses the same metric targets while exposing the model to
+degraded RGB and synchronized events.
+FastPath training holds the initial anchor across two
+RGB intervals and unrolls both a 10 ms reference sched-
+ule and variable-step schedules. At endpoints T, a frozen
+SlowPath teacher observes endpoint RGB and events to pro-
+duce AT ; endpoint RGB is unavailable to the student roll-
+out. Figure 4 shows a 100 ms example: the state starts at
+F 0
+s = Atk, evolves through F 10, . . . , F 100, and matches
+F 100 to the endpoint target F 100
+s
+= AT . Sparse metric
+GT supervises depth, while Lfeat matches student states to
+teacher anchors using RMS-normalized Smooth-L1 across
+coarse and fine scales:
+d(X, Y ) = SmoothL1
+(︃
+X
+sg(rϵ(Y )), sg
+(︃
+Y
+rϵ(Y )
+)︃)︃
+, (7)
+where the matching loss uses ϵ = 10−4. The feature dis-
+tance dF combines coarse matching with the average over
+the three fine conditions. Its detached teacher scale makes
+supervision comparable across feature levels, while gradi-
+ents train the student state throughout the rollout. Matching
+decoder inputs lets the updater learn changes in the foun-
+dation representation while retaining the same metric de-
+coding pathway. Different query schedules reach the same
+physical endpoints through different numbers of recurrent
+writes; at their common timestamps Q, we additionally en-
+force
+Lcons =
+1
+|Q|
+∑︂
+t∈Q
+dF(Fvar
+t
+, sg(Fref
+t )),
+(8)
+where dF is the same normalized feature distance and sg
+stops gradients. Both schedules retain endpoint supervision;
+only the consistency target is detached. The objective is
+Ltotal = Ldepth + λLfeat + βLcons + Lgeo,
+(9)
+with auxiliary shape, normal, and temporal-change supervi-
+sion in Lgeo. These terms have weights 0.10, 0.05, and 0.02,
+respectively. Shape matching removes the per-image mean
+of the log-depth residual; normal matching uses common
+camera intrinsics and teacher-valid neighborhoods. Shape
+and normal targets cover holes outside the sparse GT mask.
+Temporal matching supervises endpoint-to-endpoint log-
+depth changes using GT where both endpoints are labeled
+and detached teacher predictions where both are unlabeled.
+Thus sparse metric labels anchor depth while teacher geom-
+etry provides complementary spatial and temporal supervi-
+sion. Together, explicit time conditioning and Lcons align
+recurrent feature rollouts across query rates. The loss def-
+initions and stage-specific settings are detailed in the sup-
+plementary material.
+4. Experiments
+4.1. Experimental Setup
+Data and training. One checkpoint is jointly trained on
+DSEC [30], M3ED [31], and EventKitchen [32].
+Their
+aligned RGB–depth pair intervals ∆d are 100, 200, and
+approximately 66.7 ms, respectively. We use the CFRNet
+DSEC split [4], the M3ED split of Messikommer et al. [33],
+and the official EventKitchen split. Events and depth are
+aligned to RGB at 640×360 with updated intrinsics. Train-
+ing uses AdamW on 8× RTX 3090 GPUs with the three
+stages in Sec. 3.4; schedules and reproduction details are
+provided in the supplementary material.
+Optimization.
+We sample 48,000 clips per epoch with
+DSEC:M3ED:EventKitchen weights 0.36 : 0.36 : 0.28,
+using mixed precision, weight decay 10−4, and gradient
+clipping at 1.0. The RGB stage trains for 30k steps on 8-
+frame clips at learning rate 1.5 × 10−4, with a 0.1× back-
+bone multiplier. Event compensation trains for 6k steps at
+2 × 10−4 with cosine decay. FastPath uses a 1k-step end-
+point warmup at 2 × 10−4, followed by 6k variable-step
+unrolling steps at 10−4, with the trained SlowPath frozen
+throughout.
+Baselines and scoring. Streaming comparisons use RAM-
+Net [3] and CFRNet [4] under the same slow–fast RGB–
+event setting.
+HAFUNet [29] provides a frame-time fu-
+
+
+Table 1. Unified metric-depth comparison (AbsRel↓/ RMSE↓/ δ1 ↑). Ours uses one jointly trained checkpoint; specialists are trained
+separately for each dataset.
+DSEC
+M3ED
+EventKitchen
+Method
+Training
+Models
+AbsRel
+RMSE
+δ1
+AbsRel
+RMSE
+δ1
+AbsRel
+RMSE
+δ1
+FoundationGeo
+Pretrained
+1
+0.1117
+4.6951
+0.8943
+0.3641
+5.0208
+0.5027
+0.3953
+0.3069
+0.3623
+RAMNet
+Specialist
+3
+0.1858
+6.1173
+0.7103
+0.2952
+6.3480
+0.4966
+0.1785
+0.2054
+0.7469
+CFRNet
+Specialist
+3
+0.0999
+3.9034
+0.9043
+0.1927
+3.4827
+0.7859
+0.0768
+0.1152
+0.9463
+HAFUNet [29]
+Specialist
+3
+0.1304
+4.7840
+0.8292
+0.2593
+5.6580
+0.5451
+0.0793
+0.1070
+0.9485
+Ours
+Joint RGB+E
+1
+0.0800
+3.3106
+0.9417
+0.1685
+3.260
+0.7862
+0.0532
+0.0932
+0.9889
+Figure 5. Qualitative depth comparison on DSEC, M3ED, and EventKitchen using one unified checkpoint. Blue boxes highlight structural
+details.
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Degradation severity s
+0%
+5%
+10%
+15%
+20%
+AbsRel reduction (%)
+Motion blur
+Dark
+Dark + blur
+Figure 6. Relative AbsRel reduction from event correction under
+increasing RGB degradation on DSEC. Gains are largest for com-
+bined darkness and blur.
+sion reference. We train the official implementations from
+scratch on our aligned data separately for each dataset;
+FoundationGeo is a pretrained reference.
+For RGB-
+degradation evaluation, Event-on/off use the same joint
+checkpoint, with events omitted for Event-off. We report
+metric AbsRel, RMSE, and δ1 without median scaling,
+over GT ranges (4.59, 50) m, (0.1, 80] m, and (0.05, 5] m
+for DSEC, M3ED, and EventKitchen. Bold and underlined
+values denote the best and second-best results per metric
+column; ties share a rank.
+Causal streaming protocol. Each rollout starts from the
+RGB anchor at t0 and uses only events until t2, without
+RGB refresh. H1/H2 score the first/second paired endpoint
+separately against sparse metric GT; no intermediate GT is
+introduced. Hold-last reuses the initial RGB depth at both
+endpoints. Update spacing ∆t/∆d = 1 or 1/10 means one
+or ten recurrent updates per pair interval. Random-5 par-
+titions each interval into five positive, randomly sized seg-
+ments and updates at their endpoints, always using only ob-
+servations available at the query time. For the 1/10 sched-
+ule, physical update intervals are 10 ms on DSEC, 20 ms on
+M3ED, and approximately 6.67 ms on EventKitchen. All
+schedules share the paired supervision endpoints, so chang-
+
+
+ing update spacing changes the recurrent trajectory while
+keeping scoring times fixed. The recent event window re-
+mains fixed at W = 50 ms across schedules. The interval
+bin and clock encoding follow the requested update step,
+evaluating temporal flexibility with a consistent local event
+context.
+4.2. Unified Metric Depth and Spatial Com-
+pensation
+One model versus dataset-specific specialists.
+Table 1
+compares one joint checkpoint with three separately trained
+instances of each baseline.
+Our event-enhanced model
+achieves the best listed AbsRel, RMSE, and δ1 on all
+three benchmarks, reducing AbsRel by 19.9%, 12.6%, and
+30.7% relative to CFRNet without per-dataset fine-tuning.
+These results establish coverage of driving, robotics, and
+egocentric scenes using one foundation-anchored RGB–
+event model with shared weights.
+Spatial evidence under RGB degradation.
+Figure 5
+shows coherent scene layout and finer object contours
+across driving, low-light robotics, and indoor scenes, with
+boxes highlighting structures smoothed by specialist base-
+lines.
+The examples span nighttime and daytime DSEC
+driving, low-light M3ED robotics, and egocentric EventK-
+itchen scenes. Thin foreground structures and object bound-
+aries remain visible alongside coherent global depth layout,
+linking local event compensation to the retained foundation
+representation. We further isolate spatial compensation by
+applying graded RGB corruption on DSEC while leaving
+events and GT unchanged (Fig. 6). The clean-frame gain
+is small (0.56%), while relative AbsRel reductions reach
+14.2% for blur, 9.2% for darkness, and 18.3% for combined
+corruption at maximum severity. This supports using events
+to complement unreliable RGB evidence through the gated
+SlowPath interface; corruption and sampling details are in
+the supplementary material.
+4.3. Causal High-Rate Streaming
+Maintaining geometry between RGB frames.
+Under
+matched 1/10-interval updates, FastPath achieves lower
+AbsRel than RAMNet and CFRNet on all three datasets
+at both held-anchor horizons (Table 2). At H2, reductions
+over CFRNet are 30.3%, 25.8%, and 38.6%, and continued
+event updates also outperform Hold-last in AbsRel. Specif-
+ically, H2 AbsRel decreases from 0.1429 to 0.0867 on
+DSEC, from 0.3000 to 0.1782 on M3ED, and from 0.0912
+to 0.0624 on EventKitchen. FastPath incorporates incom-
+ing events through recurrent state updates over both inter-
+vals, while Hold-last retains the initial depth map. The gains
+therefore quantify the benefit of maintaining the cached ge-
+ometry throughout the held-anchor interval. The founda-
+tion pathway supplies metric geometry, while event updates
+track its evolution between RGB observations.
+Changing the query schedule.
+The same weights sup-
+port full-interval, one-tenth-interval, and Random-5 up-
+dates. Random-5 H2 AbsRel is only 0.6–1.6% higher than
+the regular one-tenth-interval schedule across datasets. H2
+AbsRel remains stable between single-step and ten-step up-
+dates, with DSEC H1 values of 0.0817 and 0.0863. These
+results support flexible recurrent query schedules at deploy-
+ment using a single checkpoint.
+Qualitative temporal evolution.
+Figure 7 uses RGB
+keyframes at 0, 100, and 200 ms, FastPath updates every
+10 ms, and displayed depth every 50 ms; intervening event
+columns require no additional RGB input. The DSEC ex-
+ample captures an approaching car, while the indoor exam-
+ple follows the changing view near a doorway under camera
+rotation, including between RGB frames.
+4.4.
+Camera
+Transfer
+and
+Deployment
+Flexibility
+Unseen-camera deployment.
+The indoor recording in
+Fig. 7 uses a DVSLume event camera and an MV-CU013-
+80UC RGB camera.
+We directly apply the checkpoint
+jointly trained on DSEC, M3ED, and EventKitchen without
+training on this recording. This qualitatively demonstrates
+zero-shot generalization of the anchor-and-update interface
+to an unseen RGB–event camera pair.
+Measured inference latency. On an RTX 4090 with Ten-
+sorRT FP32, the measured compute-pipeline latencies are
+33.45 ms for SlowPath and 12.94 ms for FastPath, includ-
+ing the shared decoder and depth head and excluding data
+I/O. The inter-frame execution path comprises the 1.328M-
+parameter event encoder/updater and 9.844M-parameter
+shared decoder, totaling about 11.2M parameters. Confin-
+ing the RGB transformer to anchor refreshes keeps event-
+driven queries in a compact convolutional path and allows
+RGB and depth-query rates to be configured for the avail-
+able compute.
+4.5. Ablations and Mechanism Analysis
+All ablations use DSEC and the unified training configu-
+ration, with matched initialization and budgets. SlowPath
+evaluates clean/degraded RGB; FastPath scores H1/H2 with
+1/10-interval updates.
+Spatial correction. Table 3 shows that fine decoder-stage
+injection outperforms bottleneck-only (L0) injection. RGB-
+quality cues and spatial support provide modest gains, while
+removing joint count normalization has the largest listed ef-
+fect: degraded AbsRel increases by 4.1%. This links the
+spatial compensation mechanism to both RGB reliability
+and event-activity normalization; the Degraded protocol is
+detailed in the supplementary material.
+
+
+Table 2. Causal streaming with normalized update step ∆t/∆d: H1/H2 score the first/second paired endpoint without RGB refresh.
+AbsRel/RMSE↓and δ1 (%)↑; Random-5 denotes five random update segments per interval.
+DSEC
+M3ED
+EventKitchen
+H1
+H2
+H1
+H2
+H1
+H2
+Method
+Update step
+AbsRel
+RMSE (m)
+δ1
+AbsRel
+RMSE (m)
+δ1
+AbsRel
+RMSE (m)
+δ1
+AbsRel
+RMSE (m)
+δ1
+AbsRel
+RMSE (m)
+δ1
+AbsRel
+RMSE (m)
+δ1
+Hold-last
+–
+0.1148
+4.297
+89.84%
+0.1429
+5.171
+85.73%
+0.2753
+4.261
+71.35%
+0.3000
+4.713
+68.79%
+0.0769
+0.124
+89.77%
+0.0912
+0.132
+85.22%
+RAMNet
+1/10
+0.1998
+5.842
+70.72%
+0.2078
+5.994
+69.22%
+0.3922
+7.126
+37.90%
+0.3888
+7.126
+38.25%
+0.1930
+0.168
+71.18%
+0.1946
+0.168
+70.96%
+CFRNet
+1/10
+0.1234
+4.267
+85.41%
+0.1244
+4.285
+85.33%
+0.2144
+3.813
+75.03%
+0.2400
+4.225
+73.11%
+0.0852
+0.131
+93.03%
+0.1016
+0.143
+90.66%
+Ours
+1
+0.0817
+3.416
+93.53%
+0.0866
+3.569
+92.68%
+0.1738
+3.340
+73.99%
+0.1780
+3.582
+71.91%
+0.0581
+0.101
+94.65%
+0.0621
+0.112
+92.93%
+Ours
+1/10
+0.0863
+3.398
+93.34%
+0.0867
+3.568
+92.79%
+0.1743
+3.340
+74.03%
+0.1782
+3.593
+70.83%
+0.0589
+0.100
+94.97%
+0.0624
+0.113
+92.76%
+Ours
+Random-5
+0.0821
+3.431
+93.45%
+0.0878
+3.590
+92.52%
+0.1750
+3.345
+73.96%
+0.1792
+3.600
+70.92%
+0.0591
+0.102
+93.59%
+0.0634
+0.114
+92.15%
+Figure 7. Inter-frame depth on DSEC (top) and a self-recorded indoor scene (bottom), with RGB keyframes 100 ms apart, FastPath updates
+every 10 ms, and depth shown every 50 ms. Boxes highlight an approaching car and camera rotation near a doorway.
+Table 3. SlowPath ablations on DSEC using the unified configu-
+ration; AbsRel↓is reported for clean and degraded RGB. The L0
+variant uses bottleneck-only injection; degradation details are in
+the supplementary material.
+SlowPath variant
+Clean AbsRel
+Degraded AbsRel
+Full SlowPath (RGB+Event)
+0.0800
+0.0944
+pre-decoder injection (L0)
+0.0810
+0.0952
+Without RGB-quality cues
+0.0808
+0.0948
+Without spatial support
+0.0806
+0.0949
+Without joint count normalization
+0.0815
+0.0983
+Table 4. FastPath ablations on DSEC using the unified model con-
+figuration and ∆t/∆d = 1/10 updates. Endpoint AbsRel↓is eval-
+uated after holding the anchor for one (H1) or two (H2) RGB in-
+tervals.
+FastPath variant
+H1 AbsRel
+H2 AbsRel
+Full updater
+0.0863
+0.0867
+Direct feature prediction
+0.1475
+0.1626
+Coarse-state update only
+0.0897
+0.0901
+Without cross-path consistency
+0.0891
+0.0909
+Temporal maintenance. Table 4 keeps anchor inputs and
+the shared decoder when replacing residual evolution with
+direct feature prediction. Residual updates reduce H1/H2
+errors by 41.5%/46.7%, supporting prediction of geome-
+try changes rather than reconstruction of complete states.
+Coarse-only updates are worse than multi-scale updates; re-
+moving cross-path consistency increases H2 error by 4.8%,
+supporting schedule-consistent training over longer event-
+only rollouts.
+5. Conclusion
+We presented a unified RGB–event framework for main-
+taining pretrained metric geometry in streaming scenes.
+SlowPath uses RGB foundation features to establish ge-
+ometry anchors and event residuals to compensate for de-
+graded visual evidence; FastPath recurrently updates their
+multi-scale state between RGB frames.
+A shared met-
+ric decoder unifies spatial correction and temporal evolu-
+tion. Joint event normalization, physical-time conditioning,
+
+
+and cross-rate consistency support heterogeneous cameras
+and query schedules. One checkpoint outperforms dataset-
+specific specialists on DSEC, M3ED, and EventKitchen,
+improves robustness to RGB degradation, and lowers inter-
+frame AbsRel over RGB–event baselines under regular and
+irregular updates. Self-recorded data further illustrate zero-
+shot transfer to an unseen camera pair.
+
+
+LLM Usage Statement
+We used OpenAI Codex to assist with code development
+and review, and with language polishing of the manuscript.
+The authors reviewed the AI-assisted code and text and take
+responsibility for the final content of this work.
+References
+[1] Luigi Piccinelli, Yung-Hsu Yang, Christos Sakaridis, Mattia
+Segu, Siyuan Li, Luc Van Gool, and Fisher Yu. Unidepth:
+Universal monocular metric depth estimation.
+In 2024
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 10106–10116. IEEE, 2024. 1,
+2
+[2] Diana Wofk, Fangchang Ma, Tien-Ju Yang, Sertac Karaman,
+and Vivienne Sze.
+Fastdepth: Fast monocular depth esti-
+mation on embedded systems. In 2019 International Confer-
+ence on Robotics and Automation (ICRA), pages 6101–6108.
+IEEE, 2019. 1
+[3] Daniel Gehrig, Michelle R¨uegg, Mathias Gehrig, Javier
+Hidalgo-Carri´o, and Davide Scaramuzza. Combining events
+and frames using recurrent asynchronous multimodal net-
+works for monocular depth prediction. IEEE Robotics and
+Automation Letters, 6(2):2822–2829, 2021. 1, 2, 3, 5
+[4] Xu Liu, Xiaopeng Fan, Jianing Li, Dianze Li, Wei Zhang,
+Zhengyu Ma, and Yonghong Tian.
+High-rate monocular
+depth estimation via cross frame-rate collaboration of frames
+and events. International Journal of Computer Vision, 133
+(10):7332–7351, 2025. 1, 2, 3, 5
+[5] Pihai Sun, Junjun Jiang, Yuanqi Yao, Youyu Chen, Wenbo
+Zhao, Kui Jiang, and Xianming Liu.
+Fuse:
+Label-free
+image-event joint monocular depth estimation via frequency-
+decoupled alignment and degradation-robust fusion. In 2025
+IEEE/RSJ International Conference on Intelligent Robots
+and Systems (IROS), pages 17231–17238. IEEE, 2025. 1,
+2, 3
+[6] Guillermo Gallego, Tobi Delbr¨uck, Garrick Orchard, Chiara
+Bartolozzi, Brian Taba, Andrea Censi, Stefan Leutenegger,
+Andrew J Davison, J¨org Conradt, Kostas Daniilidis, et al.
+Event-based vision: A survey. IEEE transactions on pattern
+analysis and machine intelligence, 44(1):154–180, 2020. 2
+[7] Xiaoshan Wu, Xiaoyang Lyu, Yifei Yu, Bo Wang, Zhongrui
+Wang, and Xiaojuan Qi. Lifr-seg: Anytime high-frame-rate
+segmentation via event-guided propagation.
+In The Four-
+teenth International Conference on Learning Representa-
+tions, 2026. 2
+[8] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. Moge-2: Accurate monocular geometry with metric
+scale and sharp details. Advances in Neural Information Pro-
+cessing Systems, 38:35928–35959, 2026. 2
+[9] Muxin Liu, Xiaoyang Lyu, Tianhe Ren, Peng Dai, Xiaoshan
+Wu, Zhiyue Zhang, Jiaqi Zhang, Jiehong Lin, Shaoshuai Shi,
+and Xiaojuan Qi.
+Foundationgeo: Learning spatial pixel-
+wise fields for monocular metric geometry.
+In European
+Conference on Computer Vision, pages 353–371. Springer,
+2026. 2, 3
+[10] Xiaoyang Lyu, Muxin Liu, Xiaoshan Wu, Ruicheng Wang,
+Yi-Hua Huang, Yang-Tian Sun, Shaoshuai Shi, and Xiaojuan
+Qi. Stabilizing streaming video geometry via dynamic fea-
+ture normalization. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+7577–7587, 2026. 2, 3
+[11] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth any-
+thing v2. Advances in neural information processing sys-
+tems, 37:21875–21911, 2024. 2
+[12] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang,
+Yu Deng, Xin Tong, and Jiaolong Yang.
+Moge:
+Un-
+locking accurate monocular geometry estimation for open-
+domain images with optimal training supervision. In 2025
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 5261–5271. IEEE, 2025. 2
+[13] Sili Chen, Hengkai Guo, Shengnan Zhu, Feihu Zhang, Zi-
+long Huang, Jiashi Feng, and Bingyi Kang.
+Video depth
+anything: Consistent depth estimation for super-long videos.
+In 2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 22831–22840. IEEE, 2025.
+2
+[14] Javier Hidalgo-Carri´o, Daniel Gehrig, and Davide Scara-
+muzza. Learning monocular dense depth from events. In
+2020 International Conference on 3D Vision (3DV), pages
+534–542. IEEE, 2020. 2
+[15] Xu Liu, Jianing Li, Jinqiao Shi, Xiaopeng Fan, Yonghong
+Tian, and Debin Zhao. Event-based monocular depth estima-
+tion with recurrent transformers. IEEE Transactions on Cir-
+cuits and Systems for Video Technology, 34(8):7417–7429,
+2024. 2
+[16] Luca Bartolomei, Enrico Mannocci, Fabio Tosi, Matteo
+Poggi, and Stefano Mattoccia.
+Depth anyevent: A cross-
+modal distillation paradigm for event-based monocular depth
+estimation. In 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 19669–19678. IEEE, 2025.
+2
+[17] Jinjing Zhu, Tianbo Pan, Zidong Cao, Yexin Liu, James T
+Kwok, and Hui Xiong. Depth any event stream: Enhancing
+event-based monocular depth estimation via dense-to-sparse
+distillation. In 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 5146–5155. IEEE, 2025.
+[18] Zhiwen Chen,
+Junhui Hou,
+Zhiyu Zhu,
+Jinjian Wu,
+and Guangming Shi.
+Scaling dense event-stream pre-
+training from visual foundation models.
+arXiv preprint
+arXiv:2603.03969, 2026. 2
+[19] Tianbo Pan, Zidong Cao, and Lin Wang. Srfnet: Monocu-
+lar depth estimation with fine-grained structure via spatial
+reliability-oriented fusion of frames and events.
+In 2024
+IEEE International Conference on Robotics and Automation
+(ICRA), pages 10695–10702. IEEE, 2024. 3
+[20] Anusha Devulapally, Md Fahim Faysal Khan, Siddharth Ad-
+vani, and Vijaykrishnan Narayanan. Multi-modal fusion of
+event and rgb for monocular depth estimation using a uni-
+fied transformer-based architecture. In 2024 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition Work-
+shops (CVPRW), pages 2081–2089. IEEE, 2024.
+
+
+[21] Daikun Liu, Teng Wang, and Changyin Sun. Depth hypoth-
+esis guided iterative refinement for event-image monocular
+depth estimation.
+In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+29504–29513, 2026.
+[22] Luoxi Jing, Dianxi Shi, Yushe Cao, Yuanze Wang, Junze
+Zhang, Yuning Cui, and Mengzhu Wang. Aimdepth: Asym-
+metric image-event mamba for monocular depth estimation.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 8033–8044, 2026. 3
+[23] Christoph Feichtenhofer, Haoqi Fan, Jitendra Malik, and
+Kaiming He. Slowfast networks for video recognition. In
+2019 IEEE/CVF international conference on computer vi-
+sion (ICCV), pages 6201–6210. IEEE, 2019. 3
+[24] Ryuhei Hamaguchi, Yasutaka Furukawa, Masaki Onishi, and
+Ken Sakurada. Hierarchical neural memory network for low
+latency event processing.
+In 2023 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+22867–22876. IEEE, 2023.
+[25] Dianze Li, Jianing Li, Xu Liu, Xiaopeng Fan, and Yonghong
+Tian. Asynchronous collaborative graph representation for
+frames and events. In 2025 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 1655–
+1666. IEEE, 2025.
+[26] Tao Wan, Xiaoshan Wu, Yifei Yu, Bo Wang, Xiaoyang Lyu,
+Muxin Liu, Aoxuan Pan, Zhongrui Wang, and Xiaojuan Qi.
+Lifr v2: Completion-augmented event propagation for high-
+rate dense prediction.
+arXiv preprint arXiv:2609.25803,
+2026. 3
+[27] Yongrui Ma, Shi Guo, Yutian Chen, Tianfan Xue, and Jin-
+wei Gu. Timelens-xl: Real-time event-based video frame
+interpolation with large motion. In European Conference on
+Computer Vision, pages 178–194. Springer, 2024. 3
+[28] Lianjie Ma, Yuquan Li, Bingzheng Jiang, Ziming Zhong,
+Han Ding, and Lijun Zhu. Asyncmde: Real-time monocu-
+lar depth estimation via asynchronous spatial memory. arXiv
+preprint arXiv:2603.10438, 2026. 3
+[29] Siyuan Zhang, Xiaoping Wang, Jiang Li, Weibin Feng, Xin
+Zhan, and Hongzhi Huang. Hafunet: a hierarchical atten-
+tion fusion network for monocular depth estimation integrat-
+ing event and frame data. In Proceedings of the 33rd ACM
+International Conference on Multimedia, pages 1395–1403,
+2025. 5, 6
+[30] Mathias Gehrig, Willem Aarents, Daniel Gehrig, and Davide
+Scaramuzza. Dsec: A stereo event camera dataset for driv-
+ing scenarios. IEEE Robotics and Automation Letters, 6(3):
+4947–4954, 2021. 5
+[31] Kenneth Chaney, Fernando Cladera, Ziyun Wang, Anthony
+Bisulco, M Ani Hsieh, Christopher Korpela, Vijay Kumar,
+Camillo J Taylor, and Kostas Daniilidis.
+M3ed: Multi-
+robot, multi-sensor, multi-environment event dataset.
+In
+2023 IEEE/CVF conference on computer vision and pattern
+recognition workshops (CVPRW), pages 4016–4023. IEEE,
+2023. 5
+[32] Chengming Feng, Hesam Araghi, Liming Zheng, Julien
+Dupeyroux, Xucong Zhang, Jan van Gemert, and Nergis
+T¨omen.
+Cooking beyond frames: A stereo event camera
+dataset in the kitchen. In European Conference on Computer
+Vision, pages 641–660. Springer, 2026. 5
+[33] Nico Messikommer, Carter Fang, Mathias Gehrig, and Da-
+vide Scaramuzza.
+Data-driven feature tracking for event
+cameras. In 2023 IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 5642–5651. IEEE,
+2023. 5

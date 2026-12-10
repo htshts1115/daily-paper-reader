@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-09</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-10</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 5 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>3</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>2</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-09 10:12:43 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-10 10:13:43 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精读1篇、速读2篇，共扫描3篇论文，重点聚焦单目几何估计与视觉基础模型。最值得关注的是《MonoManiac》提出兼顾表面平滑、且不产生飞像素的单目度量几何估计方法，评分8.0；另外两篇分别涉及零样本场景流估计与视觉基础模型缺失的实例维度。普通读者可先看《MonoManiac》的思路与实验设置，再判断另两篇是否与自己的任务相关。</p>
+<p>今天精读3篇、速读2篇，重点聚焦单目度量深度估计与开放词汇分割评估。最值得看的是两篇9.0分的深度估计工作：一篇借助大规模光场数据集引入散焦信息，另一篇通过更丰富的上下文提升度量深度精度。普通读者可先读这两篇精读，再浏览分割评估协议，把握评测与分割两条辅助线索。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">3 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="MonoManiac: A Discriminative Method for Flying-Pixel-Free Monocular Metric Geometry Estimation Without Compromising Surface Smoothness">MonoManiac: A Discriminative Method for Flying-Pixel-Free Monocular Metric Geometry Estimation Without Compromising Surface Smoothness</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Defocus-Informed Monocular Metric Depth Estimation with a Large-Scale Light-Field Dataset">Defocus-Informed Monocular Metric Depth Estimation with a Large-Scale Light-Field Dataset</span></li><li><span class="dpr-home-dashboard-paper-title" title="ContextDepth: Boosting Metric Depth Estimation via Richer Context">ContextDepth: Boosting Metric Depth Estimation via Richer Context</span></li><li><span class="dpr-home-dashboard-paper-title" title="RGB Anchors, Event Updates: High-Rate Streaming Metric Depth with Geometry Foundation Models">RGB Anchors, Event Updates: High-Rate Streaming Metric Depth with Geometry Foundation Models</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>3</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -94,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">2 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="FoundationFlow: Simple, Direct, and Zero-Shot Scene Flow Estimation">FoundationFlow: Simple, Direct, and Zero-Shot Scene Flow Estimation</span></li><li><span class="dpr-home-dashboard-paper-title" title="MINDI: The Missing Instance Dimension in Visual Foundation Models">MINDI: The Missing Instance Dimension in Visual Foundation Models</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Multifaceted Evaluation Protocol for Training-Free Open-Vocabulary Segmentation">A Multifaceted Evaluation Protocol for Training-Free Open-Vocabulary Segmentation</span></li><li><span class="dpr-home-dashboard-paper-title" title="2D Gaussian Splatting for Semantic Segmentation via Discrete-to-Continuous Representation toward Boundary-Preserving Feature Upsampling">2D Gaussian Splatting for Semantic Segmentation via Discrete-to-Continuous Representation toward Boundary-Preserving Feature Upsampling</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>2</strong></span></div>
 </section>
 </div>
 

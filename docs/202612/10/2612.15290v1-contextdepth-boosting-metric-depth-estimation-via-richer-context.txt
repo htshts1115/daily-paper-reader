@@ -1,0 +1,3418 @@
+ContextDepth: Boosting Metric Depth Estimation via Richer Context
+Zeyu Xiao1,2,§
+Shuting Zhao1,2,§
+Yuliang Xiu1†
+1Westlake University
+2National University of Singapore
+†Corresponding Author
+zeyu-xiao.github.io/contextdepth/
+😊
+😊
+😊
+😔
+😊
+(a) Same model, richer context
+(b) Gains across depth models
+Input image
+Depth model
+Depth model
+Shared weights
+Region of Interest (ROI)
+Outpainted contexts
+ROI-only depth
+GT depth
+Selected depth
+Select
+Training-free
+Improved global scale
+Accurate relative geometry
+Global scale drift
+Across depth models
+Cropped queries, without GT camera
+Query-only
+ContextDepth
+δ1 (%) ↑
+MoGe-3
+DA3
+MoGe-2
+UniK3D
+Depth Pro
+UniDepth V2
+Figure 1. Contextual depth reasoning with ContextDepth. (a) Limited FOV can cause scale drift despite sharp relative geometry.
+ContextDepth outpaints surroundings and uses a retrieved reference to select depth, keeping model weights and query pixels fixed. (b)
+Context improves δ1 across six depth models.
+Abstract
+Monocular metric depth estimation is inherently ill-posed:
+a single image provides only a keyhole view of the scene,
+causing models to misestimate absolute scale despite recov-
+ering sharp relative geometry. While in-context learning
+(ICL) steers models through inputs alone, existing visual ICL
+frameworks focus on instructing generalist models on which
+task to perform. We ask a different question: can context
+improve how well a fixed specialist model executes its task?
+We therefore propose ContextDepth, a training-free spatial
+ICL framework that improves pretrained metric depth estima-
+tors without updating model weights or modifying raw query
+pixels. First outpaint, then select. ContextDepth surrounds
+the query with diverse outpainted contexts to produce can-
+didate depth predictions. We retrieve similar scenes from a
+reference bank of images with ground-truth depth, including
+in-domain examples. The model’s tendency to overestimate
+or underestimate depth on these references then guides can-
+didate selection, yielding the final depth prediction. We
+§Work done as visiting students at Westlake University.
+evaluate six mainstream depth models on six benchmarks,
+with and without camera intrinsics. On cropped images,
+ContextDepth improves δ1 by up to 22.65 percentage points
+on Depth Anything 3. On full images, additional context
+remains useful, but gains are smaller and less consistent
+across models. To further examine this observation, we vary
+the amount of real context with and without camera intrin-
+sics to study diminishing returns. We find that not all models
+use additional context effectively, and their sensitivity to in-
+put field of view (FOV) varies. ContextDepth thus offers a
+training-free approach to improving metric depth estimation
+through spatial context expansion and reference guidance,
+while probing models’ FOV sensitivity and efficiency in us-
+ing additional context. We will release all code and provide
+ContextDepth as a plug-and-play skill.
+1. Introduction
+In-context learning (ICL) steers a pretrained model through
+its input alone: extended instructions placed in the prompt
+change the model’s output without any parameter update [5].
+1
+arXiv:2612.15290v1  [cs.CV]  9 Dec 2026
+
+
+Its effectiveness is well documented on LLMs, spanning
+few-shot demonstrations [1, 5] and chain-of-thought reason-
+ing [36]. This principle was first established for text and has
+since been extended to vision, where a prompt of paired im-
+ages tells a generalist model which task to perform [33, 41].
+We ask a different question: can context improve how well
+a fixed vision model executes a task it already knows? We
+probe this on monocular metric depth estimation, which pre-
+dicts the absolute distance, in meters, between the camera
+and every pixel of a single RGB image—an output underpin-
+ning robot navigation and manipulation, autonomous driving,
+and AR/VR [18, 38, 40]. The task offers a precise, quantita-
+tive measure of perceptual accuracy, so the benefit of added
+context is directly measurable.
+Progress on metric depth, however, trails the relative do-
+main. Feed-forward models recover accurate relative ge-
+ometry with sharp boundaries [31, 40], and diffusion-based
+estimators cast depth as a generative problem [6, 13, 22],
+yet accurate relative geometry alone does not determine
+absolute metric scale. Prior methods bridge the relative-to-
+metric gap via metric heads on relative backbones, canon-
+ical camera frames, or joint prediction of depth and intrin-
+sics [3, 4, 10, 15, 19, 23–25, 32, 39]. However, these meth-
+ods still require metric training supervision. The bottleneck
+is data: paired RGB-D captures are far costlier than RGB im-
+ages [8]. Beyond data, the task poses two fundamental chal-
+lenges. First, depth is ambiguous: a single image is consis-
+tent with infinitely many 3D scenes [16], making single-view
+recovery inherently one-to-many even with known camera
+intrinsics. Second, the camera frame offers only a keyhole
+view that cannot uniquely resolve overall spatial layout. The
+same local observation can thus match multiple scene con-
+figurations with different metric depths.
+These limitations motivate us to explore new sources
+of information and richer context beyond the query pixels.
+The success of ICL in LLMs naturally raises a question for
+perception tasks: in what form should such external context
+be introduced to help a pretrained model infer absolute scale
+without updating its weights?
+Q1 — How can we enrich context for metric depth?
+A: Outpaint, then select. Outpainting adds plausible surround-
+ings, while references from similar scenes guide the selection of
+context that improves absolute-scale estimation.
+We propose ContextDepth (Fig. 1), which enriches the
+context available to a pretrained metric depth model through
+two components: outpainting and reference-guided candi-
+date selection. First, we keep the original image pixels fixed
+and use outpainting to generate candidate surroundings be-
+yond the input field of view (FOV). These surroundings
+provide richer scene context, giving the depth model addi-
+tional cues about spatial layout and scene scale. Second, we
+use references from similar scenes to guide selection among
+the resulting depth predictions. These references serve a
+role similar to in-domain examples in ICL: the direction of
+the model’s scale error on them indicates which candidate
+to select for the query. Together, outpainting supplies ad-
+ditional scene information, while reference guidance helps
+select a prediction that better estimates absolute scale. This
+improves metric depth estimation without updating model
+weights, modifying the original image pixels, or rescaling
+the selected depth prediction.
+Q2 — Does richer context improve metric depth?
+A: Yes, yet with diminishing returns. The complete pipeline
+improves most models on both cropped and full images, with
+smaller gains when the original context is richer.
+Across six models and six benchmarks, the complete
+pipeline improves δ1 in all 12 model–camera settings on
+cropped images and 11 of 12 on full images (Tab. 1). Gains
+are generally smaller on full images, where more scene
+context is already visible. This pattern of diminishing returns
+also appears in controlled experiments that progressively
+restore real surroundings: for several models, the marginal
+benefit decreases as the visible scene expands (Sec. 4.2.3).
+Q3 — Do all models benefit from richer context?
+A: Not always. FOV sensitivity can offset the benefit of added
+scene cues, so some models fail to use richer context effectively.
+Depth Pro without query intrinsics is the full-image
+exception, prompting us to examine why richer context
+does not always help. Controlled experiments with real
+surroundings show that models differ in both their use
+of added context and their sensitivity to FOV changes
+(Sec. 4.2.3). Depth Pro predicts focal length separately from
+focal-normalized inverse depth, so focal-estimation errors
+directly affect its final metric scale. Changes in canvas and
+composition can disturb focal estimation, offsetting the
+benefit of added scene cues (Sup.Mat.’s Sec. C.5). These
+findings suggest that gains depend on a model’s ability
+to use richer context while maintaining accurate scale
+estimates as the FOV changes.
+ContextDepth thus also
+provides a probe of FOV sensitivity and context use.
+Our main contributions are threefold:
+• ContextDepth. We combine outpainting with reference-
+guided candidate selection to strengthen pretrained models’
+ability to estimate absolute depth. Model weights and origi-
+nal image pixels remain fixed; reference error provides only
+a selection direction.
+• Performance. Across six mainstream depth models and six
+benchmarks, the complete pipeline improves most models
+on both cropped and full images, with diminishing returns
+as the original context becomes richer.
+2
+
+
+• FOV sensitivity probe.
+Controlled analyses with real
+context and camera reveal differences in how models use
+richer context and maintain metric scale as the FOV changes.
+ContextDepth also provides a probe of these properties.
+Head-worn capture devices are adopting wider FOVs
+to capture more scene context and maintain visibility of
+hand–object interactions. GenRobot’s DAS Ego increases
+its overall horizontal coverage from 270◦in the first gen-
+eration to 340◦in DAS Ego 2.0. At the individual-camera
+level, GILabs expands the FOV from 120◦×72◦(horizon-
+tal × vertical) in EGO1 to 157◦×84◦in EGO1GS. This
+trend strengthens the practical relevance of both training-
+free metric depth enhancement and our FOV probing
+pipeline for exploiting richer context and assessing how
+reliably depth models use it.
+2. Related Work
+2.1. Metric Depth Estimation
+Monocular metric depth estimation recovers absolute 3D
+scene geometry from a single RGB image, where camera-
+dependent scale ambiguity and cross-scene generalization
+remain fundamental challenges. ZoeDepth [3] incorporates
+metric depth heads on relative-depth backbones, while Met-
+ric3D [39] normalizes camera views into a canonical space
+to resolve scale ambiguity across different focal lengths.
+The UniDepth family [23, 25] and UniK3D [24] jointly pre-
+dict depth and camera intrinsics to accommodate diverse
+uncalibrated setups. Recent work has focused on improving
+scale fidelity and high-frequency geometric detail: Depth
+Pro [4] employs a multi-scale architecture for zero-shot met-
+ric depth, MoGe-2 [32] predicts metric point maps directly,
+MoGe-3 [15] refines geometric details through sparse volu-
+metric representations, and Depth Anything 3 [19] unifies
+monocular and multi-view geometry via a depth–ray for-
+mulation. These methods primarily enhance performance
+through model architectures, camera modeling, or super-
+vised training on metric datasets. In contrast, we propose a
+training-free inference framework that enriches spatial con-
+text and uses reference guidance to improve metric depth
+predictions on a frozen model.
+2.2. Visual In-Context Learning
+In-context learning steers pretrained models through input
+prompts alone without updating model parameters [5]. In
+computer vision, visual in-context learning provides paired
+visual examples to guide task execution at inference time.
+Visual Prompting [2] formulates in-context prediction as
+image inpainting on example grids, while Painter [33] and
+SegGPT [34] adopt unified output representations to en-
+able example-driven multi-task prediction and segmentation.
+Example quality and composition also directly influence
+prediction accuracy: Zhang et al. [41] investigate demon-
+stration retrieval and selection, while Condenser [30] and
+PromptHub [20] aggregate multiple visual prompts to com-
+bine complementary evidence. Beyond discriminative tasks,
+PromptDiffusion [35] and VisualCloze [17] adapt visual
+in-context learning to generative diffusion models, and SD-
+VICL [21] shows that off-the-shelf diffusion models pos-
+sess in-context capabilities without fine-tuning. While prior
+works use in-context examples to specify which task a gen-
+eralist vision or diffusion model should perform, we apply
+spatial in-context learning to a single-task specialist, probing
+whether generated spatial context and reference evidence can
+improve how well a fixed metric depth estimator performs.
+3. Method
+Our goal is to apply in-context learning (ICL) to monocu-
+lar metric depth estimation: introducing visual context to
+improve metric accuracy without model finetuning (Fig. 2).
+We first construct spatial context around the input image
+(Sec. 3.1). Then, a reference image with known depth guides
+candidate selection with or without known query intrinsics
+(Sec. 3.2). See Sup.Mat.’s Sec. A for a latent-concept view
+and relative-depth analyses.
+3.1. Spatial Context Construction
+Given an RGB image x, an outpainting model, OneRe-
+ward [9], generates visual context beyond its boundaries,
+with x centered on the expanded canvas (Fig. 2(a)). We refer
+to x as the region of interest (ROI) pixels or the query image.
+The generated surroundings form the spatial context for esti-
+mating the metric depth of the ROI pixels. The outpainting
+model may slightly alter pixels inside the ROI. We therefore
+paste the original pixels back, so that only the generated
+surroundings serve as context. Repeating this process yields
+N candidates ˆ
+X = {ˆxi}N
+i=1, i ∈{1, . . . , N}.
+Next, each candidate is processed independently by the
+same frozen depth model, and the prediction is cropped back
+to the ROI at its original resolution, giving ˆdi. Over all
+candidates this yields the prediction set ˆD = { ˆdi}N
+i=1 and,
+when the model estimates intrinsics, the set ˆK = {ˆki}N
+i=1.
+3.2. Reference-Guided Context Selection
+3.2.1. Overview
+For a query x, a retrieved reference guides selection of the
+final depth ˆd⋆from the candidate predictions ˆD (Sec. 3.1).
+The reference bank stores RGB images with ground-truth
+depth (i.e., RGBD scans) and intrinsics. A frozen encoder
+SigLIP2 [28] retrieves the image visually most similar to the
+query, yielding the triplet (y, dy, ky); the bank’s construction
+and composition are examined in Sec. 4.
+The selection exploits the model’s scene-dependent bias.
+As discussed in Sup.Mat.’s Sec. A, scale estimation is prior-
+driven, so the model errs in a direction that depends largely
+3
+
+
+ROI RGB x
+Outpainting
+Outpainted inputs ˆ𝒳
+Depth Model
+Crop
+Candidate depths ˆ𝒟
+w/o k
+Estimated intrinsics ˆ𝒦
+w/ k
+Depth Model
+Input ROI depth ˆdx
+ROI RGB x
+Reference bank B
+k1
+kn
+⋮
+⋮
+⋮
+RGB
+GTdepth Intrinsics
+SigLIP2
+Retrieved reference
+RGB y
+ky
+GT depth dy
+Depth Model
+ˆdy
+Directional bias
+Input ROI depth ˆdx
+w/ k
+ey
+Candidate depths ˆ𝒟
+ky
+ˆ𝒦
+w/o k
+Selector
+Selected context
+Metric depth ˆd⋆
+Depth error map
+Intrinsics
+Predicted depth
+(a) Spatial Context Construction (Sec. 3.1)
+(c) Reference-Guided Selection (Sec. 3.2)
+(b) Reference Signal (Sec. 3.2)
+ey = median
+p∈Ωy
+log
+ˆdy(p)
+dy(p)
+Figure 2. Overview of ContextDepth. (a) We generate multiple outpainted contexts while preserving the original ROI pixels, run the same
+frozen depth model on each expanded image, and crop the predictions back to the ROI. (b) We retrieve a reference image similar to the input
+and compare the model’s prediction with the ground-truth reference depth map to obtain a directional bias. (c) The selector uses this bias to
+choose the final ROI depth.
+on the type of scene. Since the reference depicts a scene
+similar to the query, the model tends to err on it in the same
+direction as on the query. Comparing the model’s prediction
+on the reference against its ground-truth depth therefore
+estimates this bias: whether the model tends to over- or
+under-estimate depth for scenes of this type. Selection keeps
+the candidate whose scale change corrects this bias.
+The reference also supplies camera calibration. When k
+are unknown, the reference intrinsics ky serve as calibration
+for depth estimation. Selection favors candidates that correct
+the model bias and have intrinsics close to the reference. Al-
+gorithm 1 summarizes the procedure; Secs. 3.2.2 and 3.2.3
+give the two branches. Sup.Mat.’s Secs. C.1 and C.4.3 com-
+pare selection with direct rescaling.
+3.2.2. Selection with Unknown Query Intrinsics
+We predict reference depth ˆdy from y with known intrinsics
+ky. Its signed median log ratio to the GT depth dy is:
+ey = median
+p∈Ωy
+log
+ˆdy(p)
+dy(p).
+(1)
+Here, ey is a directional bias: ey > 0 means the model
+overestimates reference depth, and ey < 0 means it un-
+derestimates. The ratio and logarithm are pixelwise, and
+Ωy ⊂{1, . . . , H} × {1, . . . , W} collects the pixels where
+both depths are finite and positive; the same convention de-
+fines the valid sets in all subsequent equations. This sign
+sets the depth-change direction for filtering.
+Each outpainting ˆxi ∈ˆ
+X comes with a depth prediction
+ˆdi and model-estimated intrinsics ˆki ∈ˆK. The anchor ˆxa is
+the candidate whose estimated intrinsics are closest to ky:
+a = arg min
+i
+δ
+(︂
+ˆki, ky
+)︂
+,
+δ
+(︂
+ˆki, ky
+)︂
+=
+∑︂
+α∈{u,v}
+(︂
+log
+ˆf α
+i
+f α
+y
+)︂2
+.
+(2)
+Here, u and v denote the horizontal and vertical image
+axes, respectively, and ˆda is the baseline for comparison.
+The distance δ compares the model-reported focal com-
+ponents { ˆf α
+i }α∈{u,v} with the reference focal components
+{f α
+y }α∈{u,v}, each normalized by its image dimension.
+Each candidate’s depth change from the anchor is the me-
+dian of the pixelwise log-depth ratio over the common query
+pixels ΩROI where all N predictions are finite and positive:
+∆i = median
+p∈ΩROI log
+ˆdi(p)
+ˆda(p)
+.
+(3)
+We retain candidates whose change has the opposite sign
+to ey, i.e. the eligible set E = {i : ey · ∆i < 0}, and
+among them select the one whose estimated intrinsics are
+closest to ky:
+i⋆=
+⎧
+⎨
+⎩
+arg min
+i∈E
+δ
+(︂
+ˆki, ky
+)︂
+,
+if E̸ = ∅,
+a,
+otherwise.
+(4)
+We return ˆd⋆= ˆdi⋆without rescaling.
+3.2.3. Selection with Known Query Intrinsics
+When the query intrinsics k are known, both the query x and
+each candidate ˆxi ∈ˆ
+X are processed with this calibration,
+using the query-only prediction ˆdx as the baseline. The sign
+4
+
+
+Algorithm 1 Reference-guided outpainting selection
+Input: Candidates ˆ
+X = {ˆxi}N
+i=1 with predictions ˆD = { ˆdi}; reference (y, dy, ky);
+Output: final query depth ˆd⋆
+Unknown mode: estimates ˆK = {ˆki};
+Known mode: query intrinsics k and baseline ˆdx
+F: frozen depth model; δ: intrinsics distance (Eq. 2); med log: pixelwise median log ratio (Eqs. 1, 3, 5)
+1: ˆdy ←F(y; ky)
+2: ey ←median
+p∈Ωy
+log
+ˆ
+dy(p)
+dy(p)
+3: if k unknown then
+4:
+a ←arg mini δ(ˆki, ky)
+5:
+E ←{i : ey · ∆i < 0}
+6:
+i⋆←arg mini∈E δ(ˆki, ky) if E̸ = ∅else a
+7: else
+▷k known
+8:
+E ←{i : ∆i < 0} if ey > 0 else {i : ∆i ≥0}
+9:
+i⋆←arg maxi∈E |∆i|
+10:
+if E = ∅then
+11:
+return ˆd⋆←ˆdx
+12: return ˆd⋆←ˆdi⋆
+of ey sets the required direction of change: candidates with
+∆i < 0 qualify when ey > 0, and those with ∆i ≥0 qualify
+when ey ≤0. Among qualifying candidates, we select the
+one with the largest change:
+i⋆=
+⎧
+⎪
+⎨
+⎪
+⎩
+arg max
+i: ∆i<0⃓⃓
+∆i⃓⃓,
+if ey > 0,
+arg max
+i: ∆i≥0
+∆i,
+if ey ≤0,
+(5)
+where
+∆i = median
+p∈Ωx
+log
+ˆdi(p)
+ˆdx(p)
+.
+The final prediction is ˆd⋆= ˆdi⋆if any candidate qualifies,
+and ˆd⋆= ˆdx otherwise.
+4. Experiments
+We test context expansion, FOV sensitivity, and reference
+guidance. Additional experiments are in Sup.Mat.’s Sec. C.
+4.1. Settings
+Data and models. Following MoGe-2 preprocessing [32],
+we evaluate 3,406 images from NYUv2, KITTI, ETH3D,
+HAMMER, iBims-1, and DIODE [7, 12, 14, 26, 27, 29]. We
+freeze all six models: MoGe-2, MoGe-3, Depth Anything
+3 (DA3), UniDepth V2, UniK3D, and Depth Pro [4, 15, 19,
+24, 25, 32]. DA3 uses DA3Metric-Large with known query
+intrinsics and DA3Nested-Giant-Large without; the others
+use the same checkpoint in both settings. Implementation
+details are in Sup.Mat.’s Sec. B.
+Context expansion. Center crops span two-thirds of
+the original width and height. In Tabs. 1 and 2, we extend
+cropped queries by 25% per side and full-image queries
+by 10% per side for all six models, with or without query
+intrinsics. The latter gives a nominal 1.2W × 1.2H canvas
+for a W ×H image. We reuse generated surroundings across
+models and camera settings, scoring only query pixels.
+Metrics.
+We report threshold accuracy (δ1 ↑) and
+absolute relative error (AbsRel ↓) [8], averaged over valid
+pixels and then equally over images. We apply no test-time
+scale or shift alignment. Tables report δ1; AbsRel results
+are in Sup.Mat.’s Sec. C.4.
+4.2. Comparisons
+Q1: Does added context help cropped images?
+A: Yes. Outpainting alone helps most models. Reference-guided
+selection adds gains for all six models and recovers cases where
+a single outpainting hurts.
+The pipeline improves all 12 cropped-image settings
+(Tab. 1, Crop; Sup.Mat.’s Sec. C.3). We compare Query-
+only, fixed-seed outpainting, and mixed-bank selection from
+three candidates. Outpainting alone improves 10 settings;
+selection adds gains in all 12. DA3 gains the most, 22.65
+percentage points, without query intrinsics. With known
+intrinsics, selection reverses the losses from a single out-
+painting on UniDepth V2 and Depth Pro. These gains also
+show that context helps beyond focal-length estimation.
+After diagnostic GT scale-and-shift alignment, Query-
+only and Outpaint differ by less than 0.7 δ1 points in every
+setting (Sup.Mat.’s Sec. A). Context thus mainly changes
+metric scale while largely preserving relative geometry.
+Q2: Does context still help full images?
+A: Yes, with diminishing returns. Most models improve, but
+Depth Pro loses accuracy without known intrinsics. Q3 analyzes
+its sensitivity to FOV changes.
+The pipeline improves 11 of 12 full-image settings
+(Tab. 1). DA3 without query intrinsics gains 5.61 points,
+compared with 22.65 on crops. Full images already show
+much of the scene layout, leaving fewer scale cues for out-
+painting to add. To control for query region and expan-
+sion extent, Q3 checks diminishing returns with real context.
+UniDepth V2’s marginal gain with known intrinsics falls
+from 2.29 points in the first expansion to 0.68 in the last.
+Selection improves on a single outpainting in all 12 settings.
+Depth Pro drops from 62.09 to 49.85 without query intrinsics
+but improves with them.
+5
+
+
+Table 1. Generated context on cropped and full-image queries (δ1 ↑; 3,406 images). Outpaint uses seed 0; Outpaint + Select uses the mixed
+bank (N = 3). Gray: Query-only. Green/red: gains/drops; blue/yellow: small gains/drops (|∆δ1| < 2 relative to Query-only). Bold: best
+per model and setting. †: Depth Pro, analyzed in Q3.
+Without GT camera
+With GT camera
+Crop
+Full image
+Crop
+Full image
+Model
+Query-only
+Outpaint
+Outpaint
++ Select
+Query-only
+Outpaint
+Outpaint
++ Select
+Query-only
+Outpaint
+Outpaint
++ Select
+Query-only
+Outpaint
+Outpaint
++ Select
+MoGe-3
+62.67
+76.73
+78.99
+79.63
+84.77
+85.40
+78.36
+78.84
+81.21
+84.83
+85.81
+86.53
+DA3
+51.17
+68.47
+73.82
+73.06
+75.69
+78.67
+73.99
+79.64
+81.05
+84.17
+85.21
+86.65
+MoGe-2
+60.32
+77.06
+78.28
+78.35
+84.07
+84.64
+80.39
+82.02
+82.83
+86.77
+87.36
+87.57
+UniDepth V2
+62.06
+69.91
+72.04
+69.49
+71.23
+72.24
+73.01
+72.85
+75.56
+77.37
+77.28
+79.92
+UniK3D
+62.80
+74.68
+76.37
+80.85
+81.03
+81.58
+76.26
+76.74
+78.62
+83.94
+82.73
+84.87
+Depth Pro†
+55.62
+57.40
+60.00
+62.09
+48.48
+49.85
+68.12
+67.75
+70.56
+67.69
+66.59
+68.97
+Q0
+Q1
+Q2
+Q3
+Q4
+Generated context
+Q0→Q1
+66.7 → 75
+Q1→Q2
+75 → 83.3
+Q2→Q3
+83.3 → 91.7
+Q3→Q4
+91.7 → 100
+-2
+0
+2
+4
+6
+8
+Δδ1
+Q0: Center crop    Q4: Full image
+(a) Context regions
+(b) Marginal gains from real context
+MoGe-3
+DA3
+MoGe-2
+UniDepth V2
+UniK3D
+Depth Pro
+With GT camera
+Without GT camera
+MoGe-3
+DA3
+MoGe-2 UniK3D
+Depth
+Pro
+UniDepth
+V2
+−40
+−20
+0
+20
+∆δ1 vs. Query-only (pp)
+(a) w/o query intrinsics
+MoGe-3
+DA3
+MoGe-2 UniK3D
+Depth
+Pro
+UniDepth
+V2
+−30
+−10
+−1
+0
+1
+5
+(b) w/ query intrinsics
+White padding
+Reflection padding
+Edge replication
+Outpainting (seed 0)
+Best-of-3 (oracle)
+Real context
+Δδ1
+Figure 3. Context probes on 3,406 images. Top: Q0–Q4 span 66.7%, 75%, 83.3%, 91.7%, and 100% of each original dimension. Adjacent
+pairs are scored on the smaller query’s valid pixels, using real context without selection. Solid/hatched bars denote known/unknown cameras.
+Bottom: Same-canvas controls, scored within the crop. Best-of-3 is a query-GT oracle. The right axis is symmetric-log, linear within ±1.
+6
+
+
+Table 2. Reference-guided selection on 2,635 non-DIODE queries (δ1 ↑), with camera and canvas protocols as in Tab. 1. Q: Query-only; O:
+Outpaint (seed 0); M/C/D: Select with mixed/cross-dataset/fixed-DIODE banks (N = 3). Colors follow Tab. 1; bold marks the best per
+model, input, and camera setting.
+Without GT camera
+With GT camera
+Crop
+Full image
+Crop
+Full image
+Model
+Q
+O
+M
+C
+D
+Q
+O
+M
+C
+D
+Q
+O
+M
+C
+D
+Q
+O
+M
+C
+D
+MoGe-3
+63.21 79.73 82.23 80.27 80.59
+81.71 86.84 87.74 87.05 87.16
+80.84 81.46 84.16 83.10 83.80
+86.78 87.36 88.42 87.87 88.23
+DA3
+54.59 70.53 76.70 72.38 71.72
+75.72 78.59 81.86 77.92 78.57
+76.40 82.16 84.47 81.61 81.91
+86.39 87.94 89.75 87.88 87.86
+MoGe-2
+62.63 80.77 82.04 80.38 80.81
+81.24 86.16 86.87 86.17 86.44
+83.56 85.51 86.31 85.06 85.56
+88.80 89.28 89.67 89.06 89.57
+UniDepth V2
+69.04 76.24 78.69 75.95 75.92
+74.60 74.27 75.55 74.22 73.90
+78.55 77.39 81.13 75.89 76.15
+80.32 80.23 83.47 80.24 79.66
+UniK3D
+66.56 78.34 80.08 77.44 77.77
+83.18 82.43 83.00 82.84 82.63
+80.16 79.64 82.01 77.57 78.06
+84.75 83.96 86.32 85.18 85.11
+Depth Pro†
+63.20 62.80 65.50 61.72 61.96
+69.08 50.92 52.04 50.88 50.90
+76.38 74.69 77.46 78.26 78.27
+74.79 73.28 75.62 76.23 76.41
+Q3: Do all models use richer context well?
+A: No. Some models stop improving as the view widens, and
+others lose accuracy. Sensitivity to FOV changes can offset the
+benefit of extra scene cues.
+We restore real image borders in four steps and compare
+adjacent pairs on the smaller query’s valid pixels (Fig. 3,
+top), without generation or selection.
+With known intrinsics, MoGe-2 and MoGe-3 still gain
+about 1.4–1.8 points in the last two expansions, while some
+other models approach saturation. Without them, MoGe
+and DA3 keep positive gains, but Depth Pro loses accuracy
+in the last two expansions. UniDepth V2’s final gain also
+drops from 0.68 points to almost zero. These differences
+distinguish diminishing returns from FOV sensitivity.
+Depth Pro’s separate focal estimator sets metric scale [4].
+FOV expansion changes image composition and can disturb
+focal estimation. The resulting scale error may outweigh the
+benefit of added scene cues. Losses with real context rule
+out generation quality as the sole cause.
+Qualitative results. Outpainting reduces errors on sur-
+faces such as cabinets, facades, and tabletops (Fig. 4;
+Sup.Mat.’s Sec. D). Gains with known intrinsics show that
+context helps beyond camera estimation.
+4.3. Ablation Studies
+Q4: Does reference guidance help?
+A: Yes, with relevant references. A mixed bank with in-domain
+examples improves on a single outpainting in every setting.
+Cross-domain banks give less consistent gains.
+In-domain references give more consistent gains (Tab. 2;
+Sup.Mat.’s Secs. C.4.1 and C.6). We fix the three candi-
+dates and compare banks on 2,635 non-DIODE queries. The
+mixed bank includes in-domain images; the cross-dataset
+bank excludes the query dataset; the fixed-DIODE bank al-
+ways uses DIODE. Retrieval excludes the query and its scene
+or capture group. The mixed bank beats a single outpainting
+in all 24 settings and Query-only in 22. Cross-domain banks
+improve on outpainting in only about half, consistent with
+ICL’s dependence on relevant examples [41].
+With a fixed candidate pool, camera matching improves
+both metrics over random selection for all six models. Di-
+rection filtering further lowers AbsRel for every model,
+as do actual error signs compared with shuffled ones
+(Sup.Mat.’s Sec. C.7).
+Q5: Does scene content matter beyond canvas size?
+A: Yes. Outpainting beats padding on the same canvas in 11 of
+12 settings. Selecting the best of three candidates with query
+GT reveals further gains, leaving room for better selection.
+Outpainting beats white padding, reflection, and edge
+replication in 11 of 12 same-canvas settings (Fig. 3, bottom;
+Sup.Mat.’s Sec. C.4.2). The best-of-three oracle adds up to
+10.62 δ1 points over a single outpainting, improving every
+model and sometimes matching or exceeding real context.
+Selection uses references; the oracle requires query GT.
+5. Conclusion
+We introduced ContextDepth, which improves metric depth
+through generated context and reference-guided selection
+with fixed query pixels and model weights. Experiments
+show that gains extend from inputs with limited context
+to those with richer context, although their magnitude and
+consistency vary across models. Gains depend on context use
+and FOV robustness. Better generative models could provide
+more useful surroundings, while stronger video models could
+7
+
+
+(a) Kitchen
+Query
+GT depth
+Outpainting
+Without GT camera
+With GT camera
+DA3Nested
+MoGe-2
+MoGe-3
+DA3Metric
+MoGe-2
+MoGe-3
+Query-only
+Seed 0
+Error reduction
+(b) Building facade
+Query
+GT depth
+Outpainting
+DA3Nested
+MoGe-2
+MoGe-3
+DA3Metric
+MoGe-2
+MoGe-3
+Query-only
+Seed 0
+Error reduction
+(c) Tabletop
+Query
+GT depth
+Outpainting
+DA3Nested
+MoGe-2
+MoGe-3
+DA3Metric
+MoGe-2
+MoGe-3
+Query-only
+Seed 0
+Error reduction
+(d) Room with lamp
+Query
+GT depth
+Outpainting
+DA3Nested
+MoGe-2
+MoGe-3
+DA3Metric
+MoGe-2
+MoGe-3
+Query-only
+Seed 0
+Error reduction
+Depth
+Near
+Far
+Improvement
+Degradation
++0.20
++0.05
+0
+−0.05
+−0.20
+Figure 4. Query-only versus a single outpainting in four scenes: a kitchen, a building facade, a tabletop, and a room with a lamp. We
+show DA3, MoGe-2, and MoGe-3 with and without GT cameras. White dashed boxes mark the query region. Green/pink denotes a
+decrease/increase in per-pixel absolute relative error for seed 0 relative to Query-only; gray marks invalid GT. Error changes use a square-root
+color scale clipped at ±0.20.
+8
+
+
+extend outpainting to earlier or later moments, expanding
+context in time as well as space.
+Future work. Reference objects of known dimensions
+could anchor scale, and training with expanded contexts
+could improve FOV robustness. Context expansion could
+guide active reconstruction and room-scale trajectory plan-
+ning for better metric depth. We hope this work encourages
+broader study of ICL for visual perception.
+Limitations. Outpainting may add misleading scale cues,
+and FOV changes can reduce accuracy for sensitive models
+(Secs. C.2, C.5 and E). Context extent and reference choice
+need validation for each model. Adaptive expansion and
+more reliable context selection remain future work.
+Acknowledgments
+We thank Sida Peng for his valuable suggestions about
+reference-based guidance, and the members of Endless AI
+Lab for their valuable feedback throughout this project. This
+work was supported by the National Natural Science Foun-
+dation of China (No. 62602521), the Research Center for
+Industries of the Future (RCIF) at Westlake University, and
+the Westlake Education Foundation.
+LLM Usage Statement
+We used OpenAI Codex to assist with translation, drafting
+and polishing manuscript text, preparation of figures and
+tables, and LaTeX typesetting. In our experiments, we used
+FLUX.1-Fill-dev with pretrained OneReward weights to
+generate outpainted context candidates. After generation, we
+pasted the original image pixels back into the input region
+to preserve the query content. The Method section and
+supplementary material give the generation settings.
+The authors choose which suggestions to adopt, make
+all scientific judgments, and take responsibility for the
+manuscript, experimental results, and conclusions.
+References
+[1] Rishabh Agarwal, Avi Singh, Lei Zhang, Bernd Bohnet, Luis
+Rosias, Stephanie Chan, Biao Zhang, Ankesh Anand, Zaheer
+Abbas, Azade Nova, John D. Co-Reyes, Eric Chu, Feryal Be-
+hbahani, Aleksandra Faust, and Hugo Larochelle. Many-Shot
+In-Context Learning. In Conference on Neural Information
+Processing Systems (NeurIPS), 2024. 2
+[2] Amir Bar, Yossi Gandelsman, Trevor Darrell, Amir Glober-
+son, and Alexei Efros. Visual Prompting via Image Inpaint-
+ing. In Conference on Neural Information Processing Systems
+(NeurIPS), 2022. 3
+[3] Shariq Farooq Bhat, Reiner Birkl, Diana Wofk, Peter Wonka,
+and Matthias Müller.
+ZoeDepth: Zero-Shot Transfer by
+Combining Relative and Metric Depth.
+arXiv preprint
+arXiv:2302.12288, 2023. 2, 3
+[4] Aleksei Bochkovskii, Amaël Delaunoy, Hugo Germain, Mar-
+cel Santos, Yichao Zhou, Stephan R. Richter, and Vladlen
+Koltun. Depth Pro: Sharp Monocular Metric Depth in Less
+Than a Second. In International Conference on Learning
+Representations (ICLR), 2025. 2, 3, 5, 7, 13, 19
+[5] Tom Brown, Benjamin Mann, Nick Ryder, Melanie Sub-
+biah, Jared D Kaplan, Prafulla Dhariwal, Arvind Neelakan-
+tan, Pranav Shyam, Girish Sastry, Amanda Askell, Sand-
+hini Agarwal, Ariel Herbert-Voss, Gretchen Krueger, Tom
+Henighan, Rewon Child, Aditya Ramesh, Daniel Ziegler, Jef-
+frey Wu, Clemens Winter, Chris Hesse, Mark Chen, Eric
+Sigler, Mateusz Litwin, Scott Gray, Benjamin Chess, Jack
+Clark, Christopher Berner, Sam McCandlish, Alec Radford,
+Ilya Sutskever, and Dario Amodei. Language Models are
+Few-Shot Learners. In Conference on Neural Information
+Processing Systems (NeurIPS), 2020. 1, 2, 3, 12
+[6] Xiao Fu, Wei Yin, Mu Hu, Kaixuan Wang, Yuexin Ma, Ping
+Tan, Shaojie Shen, Dahua Lin, and Xiaoxiao Long.
+Ge-
+oWizard: Unleashing the Diffusion Priors for 3D Geometry
+Estimation from a Single Image. In European Conference on
+Computer Vision (ECCV), 2024. 2
+[7] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are We
+Ready for Autonomous Driving? The KITTI Vision Bench-
+mark Suite. In Proc. IEEE Conf. on Computer Vision and
+Pattern Recognition (CVPR), 2012. 5
+[8] Clément Godard, Oisin Mac Aodha, Michael Firman, and
+Gabriel J. Brostow. Digging Into Self-Supervised Monocular
+Depth Estimation. In International Conference on Computer
+Vision (ICCV), 2019. 2, 5
+[9] Yuan Gong, Xionghui Wang, Jie Wu, Shiyin Wang, Yitong
+Wang, and Xinglong Wu. OneReward: Unified Mask-Guided
+Image Generation via Multi-Task Human Preference Learn-
+ing. arXiv preprint arXiv:2508.21066, 2025. 3, 12
+[10] Mu Hu, Wei Yin, Chi Zhang, Zhipeng Cai, Xiaoxiao Long,
+Hao Chen, Kaixuan Wang, Gang Yu, Chunhua Shen, and
+Shaojie Shen. Metric3D v2: A Versatile Monocular Geo-
+metric Foundation Model for Zero-Shot Metric Depth and
+Surface Normal Estimation. Transactions on Pattern Analysis
+and Machine Intelligence (TPAMI), 2024. 2
+[11] Peiyun Hu, Marko Mihajlovic, Lyndon Duong, Lahav Lipson,
+Wei Dong, Amaël Delaunoy, Stephan R. Richter, and Vladlen
+Koltun. Depth Pro 2: Sharp and temporally consistent metric
+monocular depth. arXiv preprint arXiv:2611.26603, 2026. 23
+[12] HyunJun Jung, Patrick Ruhkamp, Guangyao Zhai, Nikolas
+Brasch, Yitong Li, Yannick Verdie, Jifei Song, Yiren Zhou,
+Anil Armagan, Slobodan Ilic, Aleš Leonardis, Nassir Navab,
+and Benjamin Busam. On the Importance of Accurate Geom-
+etry Data for Dense 3D Vision Tasks. In Proc. IEEE Conf. on
+Computer Vision and Pattern Recognition (CVPR), 2023. 5
+[13] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Met-
+zger, Rodrigo Caye Daudt, and Konrad Schindler. Repurpos-
+ing Diffusion-Based Image Generators for Monocular Depth
+Estimation. In Proc. IEEE Conf. on Computer Vision and
+Pattern Recognition (CVPR), 2024. 2
+[14] Tobias Koch, Lukas Liebel, Friedrich Fraundorfer, and Marco
+Körner. Evaluation of CNN-Based Single-Image Depth Es-
+timation Methods. In European Conference on Computer
+Vision Workshops (ECCVw), 2018. 5
+[15] Lingyu Kong, Ruicheng Li, Ruicheng Wang, Sicheng Xu,
+Chengtang Yao, Jianfeng Xiang, and Jiaolong Yang. MoGe-
+9
+
+
+3: Fine-Detail Monocular Geometry Estimation with Self-
+Guided Sparse Volumetric Refinement.
+arXiv preprint
+arXiv:2607.17967, 2026. 2, 3, 5, 13
+[16] Jin Han Lee, Myung-Kyu Han, Dong Wook Ko, and Il Hong
+Suh. From Big to Small: Multi-Scale Local Planar Guid-
+ance for Monocular Depth Estimation.
+arXiv preprint
+arXiv:1907.10326, 2021. 2
+[17] Zhong-Yu Li, Ruoyi Du, Juncheng Yan, Le Zhuo, Zhen Li,
+Peng Gao, Zhanyu Ma, and Ming-Ming Cheng. VisualCloze:
+A Universal Image Generation Framework via Visual In-
+Context Learning. In International Conference on Computer
+Vision (ICCV), 2025. 3
+[18] Haotong Lin, Sida Peng, Jingxiao Chen, Songyou Peng, Ji-
+aming Sun, Minghuan Liu, Hujun Bao, Jiashi Feng, Xiaowei
+Zhou, and Bingyi Kang. Prompting Depth Anything for 4K
+Resolution Accurate Metric Depth Estimation. In Proc. IEEE
+Conf. on Computer Vision and Pattern Recognition (CVPR),
+2025. 2
+[19] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth
+Anything 3: Recovering the Visual Space from Any Views.
+In International Conference on Learning Representations
+(ICLR), 2026. 2, 3, 5, 13
+[20] Tianci Luo, Jinpeng Wang, Shiyu Qin, Niu Lian, Yan Feng,
+Bin Chen, Chun Yuan, and Shu-Tao Xia. PromptHub: Enhanc-
+ing Multi-Prompt Visual In-Context Learning with Locality-
+Aware Fusion, Concentration and Alignment. In International
+Conference on Learning Representations (ICLR), 2026. 3
+[21] Trevine Oorloff, Vishwanath Sindagi, Wele Gedara Chaminda
+Bandara, Ali Shafahi, Amin Ghiasi, Charan Prakash, and
+Reza Ardekani. Stable Diffusion Models are Secretly Good
+at Visual In-Context Learning. In International Conference
+on Computer Vision (ICCV), 2025. 3
+[22] Igor Pavlovic, Thiemo Wandel, Anton Obukhov, Luca Bar-
+tolomei, Andrey Davydov, Fabio Tosi, Matteo Poggi, Sabine
+Süsstrunk, and Dengxin Dai. Marigold V2: Revisiting Diffu-
+sion Transformers for Monocular Depth Estimation. Transac-
+tions on Graphics (TOG), 2026. 2
+[23] Luigi Piccinelli, Yung-Hsu Yang, Christos Sakaridis, Mattia
+Segu, Siyuan Li, Luc Van Gool, and Fisher Yu. UniDepth:
+Universal Monocular Metric Depth Estimation. In Proc. IEEE
+Conf. on Computer Vision and Pattern Recognition (CVPR),
+2024. 2, 3
+[24] Luigi Piccinelli, Christos Sakaridis, Mattia Segu, Yung-Hsu
+Yang, Siyuan Li, Wim Abbeloos, and Luc Van Gool. UniK3D:
+Universal Camera Monocular 3D Estimation. In Proc. IEEE
+Conf. on Computer Vision and Pattern Recognition (CVPR),
+2025. 3, 5, 13
+[25] Luigi Piccinelli, Christos Sakaridis, Yung-Hsu Yang, Mat-
+tia Segu, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniDepthV2: Universal Monocular Metric Depth Estima-
+tion Made Simpler. Transactions on Pattern Analysis and
+Machine Intelligence (TPAMI), 2026. 2, 3, 5, 13
+[26] Thomas Schöps, Johannes L. Schönberger, Silvano Galliani,
+Torsten Sattler, Konrad Schindler, Marc Pollefeys, and An-
+dreas Geiger. A Multi-View Stereo Benchmark with High-
+Resolution Images and Multi-Camera Videos. In Proc. IEEE
+Conf. on Computer Vision and Pattern Recognition (CVPR),
+2017. 5
+[27] Nathan Silberman, Derek Hoiem, Pushmeet Kohli, and Rob
+Fergus. Indoor Segmentation and Support Inference from
+RGBD Images. In European Conference on Computer Vision
+(ECCV), 2012. 5
+[28] Michael Tschannen, Alexey Gritsenko, Xiao Wang, Muham-
+mad Ferjad Naeem,
+Ibrahim Alabdulmohsin,
+Nikhil
+Parthasarathy, Talfan Evans, Lucas Beyer, Ye Xia, Basil
+Mustafa, Olivier Hénaff, Jeremiah Harmsen, Andreas Steiner,
+and Xiaohua Zhai. SigLIP 2: Multilingual Vision-Language
+Encoders with Improved Semantic Understanding, Localiza-
+tion, and Dense Features. arXiv preprint arXiv:2502.14786,
+2025. 3, 13
+[29] Igor Vasiljevic, Nick Kolkin, Shanyi Zhang, Ruotian Luo,
+Haochen Wang, Falcon Z. Dai, Andrea F. Daniele, Moham-
+madreza Mostajabi, Steven Basart, Matthew R. Walter, and
+Gregory Shakhnarovich. DIODE: A Dense Indoor and Out-
+door DEpth Dataset. arXiv preprint arXiv:1908.00463, 2019.
+5
+[30] Jinpeng Wang, Tianci Luo, Yaohua Zha, Yan Feng, Ruisheng
+Luo, Bin Chen, Tao Dai, Long Chen, Yaowei Wang, and
+Shu-Tao Xia. Embracing Collaboration Over Competition:
+Condensing Multiple Prompts for Visual In-Context Learn-
+ing. In Proc. IEEE Conf. on Computer Vision and Pattern
+Recognition (CVPR), 2025. 3
+[31] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang,
+Yu Deng, Xin Tong, and Jiaolong Yang. MoGe: Unlocking
+Accurate Monocular Geometry Estimation for Open-Domain
+Images with Optimal Training Supervision. In Proc. IEEE
+Conf. on Computer Vision and Pattern Recognition (CVPR),
+2025. 2
+[32] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. MoGe-2: Accurate Monocular Geometry with Metric
+Scale and Sharp Details. In Conference on Neural Information
+Processing Systems (NeurIPS), 2025. 2, 3, 5, 13
+[33] Xinlong Wang, Wen Wang, Yue Cao, Chunhua Shen, and
+Tiejun Huang. Images Speak in Images: A Generalist Painter
+for In-Context Visual Learning. In Proc. IEEE Conf. on
+Computer Vision and Pattern Recognition (CVPR), 2023. 2, 3
+[34] Xinlong Wang, Xiaosong Zhang, Yue Cao, Wen Wang, Chun-
+hua Shen, and Tiejun Huang. SegGPT: Towards Segmenting
+Everything in Context. In International Conference on Com-
+puter Vision (ICCV), 2023. 3
+[35] Zhendong Wang, Yifan Jiang, Yadong Lu, Yelong Shen,
+Pengcheng He, Weizhu Chen, Zhangyang Wang, and
+Mingyuan Zhou. In-Context Learning Unlocked for Diffusion
+Models. In Conference on Neural Information Processing
+Systems (NeurIPS), 2023. 3
+[36] Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma,
+Brian Ichter, Fei Xia, Ed Chi, Quoc V. Le, and Denny Zhou.
+Chain-of-Thought Prompting Elicits Reasoning in Large Lan-
+guage Models. In Conference on Neural Information Process-
+ing Systems (NeurIPS), 2022. 2
+[37] Sang Michael Xie, Aditi Raghunathan, Percy Liang, and
+Tengyu Ma. An Explanation of In-context Learning as Im-
+10
+
+
+plicit Bayesian Inference. In International Conference on
+Learning Representations (ICLR), 2022. 12
+[38] Zhen Xu, Hongyu Zhou, Sida Peng, Haotong Lin, Haoyu
+Guo, Jiahao Shao, Peishan Yang, Qinglin Yang, Sheng Miao,
+Xingyi He, Yifan Wang, Yue Wang, Ruizhen Hu, Yiyi Liao,
+Xiaowei Zhou, and Hujun Bao. Towards Depth Foundation
+Model: Recent Trends in Vision-Based Depth Estimation.
+arXiv preprint arXiv:2507.11540, 2025. 2
+[39] Wei Yin, Chi Zhang, Hao Chen, Zhipeng Cai, Gang Yu, Kaix-
+uan Wang, Xiaozhi Chen, and Chunhua Shen. Metric3D:
+Towards Zero-shot Metric 3D Prediction from A Single Im-
+age. In International Conference on Computer Vision (ICCV),
+2023. 2, 3
+[40] Hao Yu, Haotong Lin, Jiawei Wang, Jiaxin Li, Yida Wang,
+Xueyang Zhang, Yue Wang, Xiaowei Zhou, Ruizhen Hu,
+and Sida Peng. InfiniDepth: Arbitrary-Resolution and Fine-
+Grained Depth Estimation with Neural Implicit Fields. In
+Proc. IEEE Conf. on Computer Vision and Pattern Recogni-
+tion (CVPR), 2026. 2
+[41] Yuanhan Zhang, Kaiyang Zhou, and Ziwei Liu. What Makes
+Good Examples for Visual In-Context Learning? In Confer-
+ence on Neural Information Processing Systems (NeurIPS),
+2023. 2, 3, 7, 20
+11
+
+
+ContextDepth: Boosting Metric Depth Estimation via Richer Context
+Supplementary Material
+Contents
+A. Latent-Concept View of Spatial ICL
+12
+B. Implementation Details
+12
+C. Additional Experimental Results
+14
+D. Qualitative Comparisons
+21
+E. Failure Case Analysis
+22
+F . Context Expansion with Depth Pro 2
+23
+A. Latent-Concept View of Spatial ICL
+In language models, in-context learning (ICL) predicts query
+outputs from prompt demonstrations without parameter up-
+dates [5]. Spatially, the input image is the query, outpainted
+surroundings serve as demonstrations, and the predicted
+depth map is the output.
+Xie et al. [37] explain ICL as implicit Bayesian inference
+over latent concepts: the demonstrations in a prompt are
+assumed to share one latent concept with the query, and the
+model predicts by averaging outputs over concepts weighted
+by their posterior probabilities. In our setting, the latent
+concept z ∈Z is the global scale of the query scene. A
+single view fixes viewing directions but not metric distances
+along them, so scale information relies on learned priors. The
+surrounding context adds visual evidence of environment
+scale. Meanwhile, the query pixels constrain the relative
+geometry within the ROI, so context primarily shifts the
+scale of the prediction rather than its relative structure.
+To examine context’s effect on relative structure, we com-
+pare query-only and outpainted predictions after per-image
+scale-and-shift alignment to ground truth. As shown in
+Fig. S1 and Tab. S1, δ1 changes by under 0.7 percentage
+points across all models and camera settings, confirming
+preserved relative depth within the query ROI.
+Formally, let π(z | x) denote the scale prior from query
+pixels, and let ℓ(c | x, z) score compatibility between con-
+text c and scene scale z. Bayes’ rule updates this belief:
+π(z | x, c) =
+ℓ(c | x, z) π(z | x)
+∫︁
+Z ℓ(c | x, z′) π(z′ | x) dz′ .
+(S1)
+Each candidate ˆxi provides one context: setting c = ˆxi
+in Eq. (S1) yields posterior π(z | x, ˆxi). The scale esti-
+mate is a posterior average over Z, so distinct candidates
+yield different depth predictions for the same query pixels
+under frozen weights.
+However, generated context may favor an incorrect scene
+scale, so spatial context alone is not universally beneficial.
+We therefore generate multiple candidate contexts and select
+among them using an independent reference with known
+depth and camera intrinsics (Sec. 3.2).
+B. Implementation Details
+Inputs and evaluation regions.
+Queries are either full
+images or center crops spanning approximately two-thirds of
+the original width and height. After outpainting, we restore
+the original query pixels and map depth predictions to the
+query’s GT grid. All methods are evaluated on the same
+valid pixels. For the real-context probe, we construct five
+nested inputs by restoring the removed periphery in four
+equal steps, without resizing (Fig. 3a). For each adjacent
+pair, we crop the larger input’s prediction to the smaller query
+before evaluation. For cropped queries, only the cropped
+RGB image is provided to the outpainting model; the original
+surrounding pixels are not used as generation inputs. The
+ROI remains fixed across depth models and context variants.
+Outpainting extent and reference bank.
+In the main
+comparisons (Tabs. 1 and 2) and their supplementary coun-
+terparts, all six models use 25% outpainting per side for
+cropped queries and 10% for full images (Tab. S7), with or
+without query intrinsics. The default mixed bank contains
+annotated examples from all six datasets.
+OneReward outpainting settings.
+We generate spatial
+context using FLUX.1-Fill-dev with pretrained OneReward
+weights [9]. Inference uses bfloat16 precision and 50 denois-
+ing steps, with guidance scale set to 1.0 and true cfg set to
+4.0. VAE tiling and slicing are enabled. All inputs use the
+positive prompt “high-definition, perfect composition” and
+the negative prompt “nsfw”. We derive each seed from the
+image identifier and candidate index. The same outpaintings
+are reused across depth models and both camera settings.
+The input ROI is centered in the outpainting canvas.
+The added regions are initialized to white, and the gen-
+eration mask is set to 0 inside the ROI and 255 outside
+it. After generation, we copy the pre-outpainting ROI pix-
+els back to their corresponding locations and verify pixel-
+wise equality, ensuring that outpainting changes only the
+context outside the ROI.
+Pretrained depth models.
+We use the official implemen-
+tations and pretrained weights of six depth models through
+12
+
+
+MoGe-3
+DA3
+MoGe-2
+UniK3D
+Depth Pro
+UniDepth V2
+85
+90
+95
+100
+δ1 (%) ↑
+aD + b alignment; δ1 axis starts at 85%.  DA3: Nested w/o GT, Metric w/ GT.
+Query-only (w/o GT camera)
+Query-only (w/ GT camera)
+Outpainting, seed 0 (w/o GT camera)
+Outpainting, seed 0 (w/ GT camera)
+Figure S1. Relative-depth accuracy with and without generated context. We compare Query-only and outpainting (seed 0) after
+per-image scale-and-shift alignment to ground truth under both camera settings. Detailed numerical results are provided in Tab. S1.
+Table S1. Relative-depth accuracy after scale-and-shift alignment. We report δ1 (%) for the six models in the main comparison. Outpaint
+uses the fixed seed-0 candidate.
+w/o query intrinsics
+w/ query intrinsics
+Model
+Query-only
+Outpaint
+Query-only
+Outpaint
+MoGe-3 (ViT-G)
+98.594
+97.927
+98.595
+97.927
+Depth Anything 3
+96.674
+96.808
+97.399
+97.191
+MoGe-2
+98.309
+97.931
+98.309
+97.931
+UniK3D (ViT-L)
+98.125
+97.867
+98.155
+97.789
+Depth Pro
+97.268
+96.917
+97.267
+96.916
+UniDepth V2
+98.095
+97.910
+98.125
+97.787
+their native inference interfaces, keeping their network archi-
+tectures and parameters fixed. For Depth Anything 3 [19],
+we use DA3Nested-Giant-Large-1.1 when input intrinsics
+are unknown and DA3Metric-Large when they are known.
+The remaining models use the same weights in both set-
+tings: MoGe-2 (ViT-L), MoGe-3 (ViT-G), UniDepth V2
+(ViT-L/14), UniK3D (ViT-L), and the official pretrained
+Depth Pro model [4, 15, 24, 25, 32].
+With known query intrinsics, we adjust the ground-truth
+calibration for cropping, canvas offsets, and each model’s
+internal resizing. When intrinsics are unknown, UniK3D and
+UniDepth V2 estimate camera rays from the unexpanded
+query in the main comparisons. They map these rays to each
+candidate canvas for depth prediction. For candidate selec-
+tion, we match each candidate’s own estimated intrinsics to
+the reference camera.
+Selector implementation details.
+Reference retrieval uses
+a frozen SigLIP 2 SO400M image encoder [28], with a patch
+size of 16 and an input resolution of 384 × 384. Images
+undergo the encoder’s standard preprocessing, followed by
+attention pooling to obtain 1152-dimensional descriptors.
+We retrieve by cosine similarity after L2 normalization.
+13
+
+
+C. Additional Experimental Results
+C.1. Selection versus Direct Rescaling
+Q6 — Rescale depth or select a candidate?
+A: Guided selection. Direct rescaling depends on the magnitude of the reference error and can reduce accuracy when the bank and
+query come from different domains. Guided selection uses the sign of the reference error and improves on the query-only baseline in
+most settings, with small losses in the remaining cases.
+Table S2 compares three strategies on the same 2,635 non-DIODE queries. Both direct rescaling strategies multiply a
+depth prediction by e−ey, where ey is the reference error. One rescales depth predicted from the query image alone. The
+other rescales depth predicted after outpainting the query image with seed 0. Guided selection uses the sign of ey to choose a
+candidate and retains its predicted depth values. If no candidate qualifies, we use the anchor prediction when query intrinsics
+are unknown and the prediction from the query image alone when they are known. Within each bank, all three strategies share
+the retrieved references and error estimates.
+Guided selection yields higher δ1 than directly rescaling the depth predicted after outpainting with seed 0 in 10 of 12
+mixed-bank settings and all 24 cross-domain settings. These results suggest that selecting candidates by the sign of the
+reference error is more stable under domain shift than rescaling depth using its magnitude.
+Table S2. Guided selection and direct rescaling on the same 2,635 non-DIODE queries (δ1 ↑). Select uses reference-guided selection. Scale
+Q and Scale S0 directly rescale the Query-only and seed-0 outpainted predictions, respectively. Gray denotes Query-only. Green and red
+indicate gains and losses against Query-only, with pale blue and yellow marking changes within |∆δ1| < 1. Bold and underlined values
+mark the best and second-best strategies within each bank.
+Mixed
+Cross-dataset
+Fixed DIODE
+Model
+Query-
+only
+Select
+Scale Q
+Scale S0
+Select
+Scale Q
+Scale S0
+Select
+Scale Q
+Scale S0
+Without query intrinsics
+MoGe-3 (ViT-G)
+63.21
+82.23
+61.53
+76.47
+80.27
+46.03
+61.22
+80.59
+44.19
+62.03
+Depth Anything 3
+54.59
+76.70
+49.94
+72.20
+72.38
+43.44
+64.09
+71.72
+37.88
+51.53
+MoGe-2
+62.63
+82.04
+63.47
+77.08
+80.38
+48.70
+59.04
+80.81
+45.63
+61.23
+UniK3D (ViT-L)
+66.56
+80.08
+80.66
+79.82
+77.44
+49.73
+57.73
+77.77
+44.90
+46.78
+Depth Pro
+63.20
+65.50
+57.19
+62.81
+61.72
+34.08
+39.83
+61.96
+45.77
+48.50
+UniDepth V2
+69.04
+78.69
+77.70
+79.26
+75.95
+54.89
+60.04
+75.92
+44.32
+46.48
+With query intrinsics
+MoGe-3 (ViT-G)
+80.84
+84.16
+83.92
+83.39
+83.10
+70.79
+69.10
+83.80
+71.44
+70.29
+Depth Anything 3
+76.40
+84.47
+84.09
+83.46
+81.61
+68.31
+68.85
+81.91
+60.50
+61.76
+MoGe-2
+83.56
+86.31
+84.26
+83.73
+85.06
+64.84
+62.71
+85.56
+65.94
+64.72
+UniK3D (ViT-L)
+80.16
+82.01
+85.90
+81.16
+77.57
+62.69
+61.79
+78.06
+51.92
+53.25
+Depth Pro
+76.38
+77.46
+75.21
+72.07
+78.26
+45.23
+42.82
+78.27
+56.90
+56.47
+UniDepth V2
+78.55
+81.13
+83.42
+81.54
+75.89
+61.32
+58.82
+76.15
+47.72
+48.27
+14
+
+
+C.2. Sensitivity to Outpainting Extent
+Q7 — Why use 25% outpainting per side for all cropped queries?
+A: Most models still benefit at this extent. Across the tested extents from 10% to 25% per side, δ1 exceeds the unexpanded-crop
+baseline in most settings.
+We evaluate the same 3,406 cropped queries from all six datasets at 0%, 10%, 15%, 20%, and 25% per side (Tab. S3). The 0% condition
+uses the original crop. For the intermediate extents, we extract progressively larger windows from the same seed-0 outpainting. The largest
+extent uses the full outpainted canvas with its alignment padding, matching the single-outpainting setting in Tab. 1. We score all extents on
+the same valid query pixels and average equally over images.
+At 10%, 15%, 20%, and 25% outpainting per side, δ1 exceeds the unexpanded-crop baseline in 12, 11, 11, and 10 of the 12 model and
+camera settings, respectively (Tab. S3). At 25%, the five models other than Depth Pro improve on both δ1 and AbsRel in nine of their ten
+settings. UniDepth V2 with known intrinsics stays close to baseline. Its δ1 falls by 0.16 percentage points and AbsRel rises by 0.0002.
+Without query intrinsics, Depth Pro’s δ1 falls steadily from 63.39% at 10% outpainting to 57.40% at 25%. At 25%, δ1 is still 1.78
+percentage points above baseline, but AbsRel rises from 0.2527 to 0.3160. In the real-context experiment, the last two expansions also
+reduce Depth Pro’s δ1 when intrinsics are unknown (Fig. 3, top). This agrees with the model’s sensitivity to changes in field of view (FOV).
+Widening the view further can offset the benefit of additional scene cues. Under the same camera setting, δ1 for MoGe-2, MoGe-3, and
+Depth Anything 3 rises with each expansion in both experiments. The differences across models seen with real context also appear with
+generated context. ContextDepth can improve absolute depth estimates by generating surrounding scene content, with gains depending on
+how well the model uses the new cues and maintains scale as the FOV changes.
+Table S3. Outpainting-extent sweep across all six datasets. We evaluate the same 3,406 queries at each per-side extent, from the
+unexpanded crop to nominal 25%. Each ∆compares with Query-only (0%). Blue and yellow mark gains and drops up to 2 percentage
+points in δ1 or 0.01 in AbsRel, before rounding. Green and red mark larger changes.
+Model
+0%
+10%
+15%
+20%
+25%
+Query-only
+Score
+∆
+Score
+∆
+Score
+∆
+Score
+∆
+δ1 (%) ↑
+Without query intrinsics
+MoGe-3 (ViT-G)
+62.67
+72.51
++9.84
+75.28
++12.61
+76.39
++13.72
+76.73
++14.06
+Depth Anything 3
+51.17
+61.26
++10.10
+62.76
++11.60
+65.29
++14.12
+68.47
++17.30
+MoGe-2
+60.32
+71.95
++11.63
+74.89
++14.57
+76.31
++15.99
+77.06
++16.74
+UniK3D (ViT-L)
+62.80
+69.85
++7.05
+72.11
++9.31
+72.99
++10.19
+74.68
++11.88
+Depth Pro
+55.62
+63.39
++7.77
+60.05
++4.43
+58.15
++2.53
+57.40
++1.78
+UniDepth V2
+62.06
+67.41
++5.35
+68.96
++6.90
+68.88
++6.82
+69.91
++7.85
+δ1 (%) ↑
+With query intrinsics
+MoGe-3 (ViT-G)
+78.36
+78.69
++0.33
+78.88
++0.51
+78.99
++0.63
+78.84
++0.48
+Depth Anything 3
+73.99
+77.91
++3.92
+79.24
++5.25
+79.52
++5.54
+79.64
++5.66
+MoGe-2
+80.39
+81.22
++0.82
+81.70
++1.30
+82.22
++1.82
+82.02
++1.62
+UniK3D (ViT-L)
+76.26
+77.12
++0.86
+77.62
++1.36
+76.98
++0.72
+76.74
++0.48
+Depth Pro
+68.12
+68.57
++0.45
+67.78
+−0.34
+67.18
+−0.93
+67.75
+−0.37
+UniDepth V2
+73.01
+74.17
++1.16
+73.90
++0.89
+73.60
++0.59
+72.85
+−0.16
+AbsRel ↓
+Without query intrinsics
+MoGe-3 (ViT-G)
+0.2309
+0.2180
+−0.0128
+0.2185
+−0.0124
+0.2214
+−0.0094
+0.2248
+−0.0060
+Depth Anything 3
+0.2361
+0.2057
+−0.0304
+0.2132
+−0.0229
+0.2111
+−0.0250
+0.2038
+−0.0323
+MoGe-2
+0.2075
+0.1990
+−0.0085
+0.1987
+−0.0088
+0.1954
+−0.0121
+0.1970
+−0.0105
+UniK3D (ViT-L)
+0.2625
+0.2612
+−0.0013
+0.2634
++0.0009
+0.2430
+−0.0196
+0.2395
+−0.0230
+Depth Pro
+0.2527
+0.2483
+−0.0044
+0.3086
++0.0560
+0.3347
++0.0821
+0.3160
++0.0634
+UniDepth V2
+0.2917
+0.2868
+−0.0049
+0.2838
+−0.0079
+0.2814
+−0.0103
+0.2775
+−0.0142
+AbsRel ↓
+With query intrinsics
+MoGe-3 (ViT-G)
+0.2368
+0.2268
+−0.0099
+0.2256
+−0.0111
+0.2244
+−0.0124
+0.2276
+−0.0091
+Depth Anything 3
+0.2056
+0.1810
+−0.0246
+0.1745
+−0.0312
+0.1723
+−0.0333
+0.1724
+−0.0332
+MoGe-2
+0.1954
+0.1917
+−0.0037
+0.1904
+−0.0050
+0.1854
+−0.0100
+0.1854
+−0.0100
+UniK3D (ViT-L)
+0.2457
+0.2509
++0.0052
+0.2537
++0.0080
+0.2361
+−0.0096
+0.2349
+−0.0108
+Depth Pro
+0.2248
+0.2093
+−0.0155
+0.2203
+−0.0045
+0.2279
++0.0031
+0.2236
+−0.0012
+UniDepth V2
+0.2765
+0.2720
+−0.0046
+0.2776
++0.0011
+0.2735
+−0.0031
+0.2768
++0.0002
+15
+
+
+C.3. Per-Dataset Results
+Table S4 reports each method’s δ1 and AbsRel on each of the six datasets, with and without query intrinsics.
+Table S4. Per-dataset metric depth results on cropped queries without query intrinsics. Green, yellow-green, and red denote the best,
+second-best, and worst results within each model, dataset, and metric; shading reflects metric quality. Bold and underlined values mark the
+best and second-best results, ranked before rounding. n is the query count; All denotes the average over all queries.
+(a) Threshold accuracy δ1↑(%)
+Model
+Method
+DIODE
+ETH3D
+HAMMER
+KITTI
+NYUv2
+iBims-1
+All
+n = 771
+n = 454
+n = 775
+n = 652
+n = 654
+n = 100
+n = 3,406
+MoGe-3 (ViT-G)
+Query-only
+60.83
+74.87
+43.33
+45.67
+94.30
+75.48
+62.67
+Outpaint
+66.45
+81.74
+62.99
+86.51
+90.67
+84.72
+76.73
+Outpaint + Select
+67.92
+82.49
+66.20
+88.70
+93.38
+90.12
+78.99
+Depth Anything 3
+Query-only
+39.49
+56.66
+60.71
+7.42
+90.14
+72.76
+51.17
+Outpaint
+61.45
+80.04
+62.39
+52.35
+89.43
+85.24
+68.47
+Outpaint + Select
+63.99
+79.35
+69.36
+65.65
+92.64
+89.30
+73.82
+MoGe-2
+Query-only
+52.40
+81.85
+44.86
+36.48
+95.03
+71.87
+60.32
+Outpaint
+64.37
+86.83
+64.48
+84.77
+91.53
+83.09
+77.06
+Outpaint + Select
+65.42
+85.75
+65.34
+87.65
+92.97
+86.56
+78.28
+UniK3D (ViT-L)
+Query-only
+49.95
+84.52
+62.57
+27.91
+93.79
+89.85
+62.80
+Outpaint
+62.17
+80.85
+60.99
+88.11
+85.74
+89.32
+74.68
+Outpaint + Select
+63.72
+80.22
+64.76
+89.73
+87.03
+89.74
+76.37
+Depth Pro
+Query-only
+29.70
+41.01
+61.16
+61.08
+81.70
+72.55
+55.62
+Outpaint
+38.93
+36.89
+46.60
+72.45
+87.98
+78.50
+57.40
+Outpaint + Select
+41.20
+39.57
+50.56
+75.79
+88.59
+80.91
+60.00
+UniDepth V2
+Query-only
+38.19
+78.15
+56.02
+55.36
+89.30
+85.37
+62.06
+Outpaint
+48.25
+67.87
+57.07
+90.64
+88.45
+89.00
+69.91
+Outpaint + Select
+49.31
+70.44
+60.74
+91.64
+91.44
+87.36
+72.04
+(b) Absolute relative error (AbsRel↓)
+Model
+Method
+DIODE
+ETH3D
+HAMMER
+KITTI
+NYUv2
+iBims-1
+All
+n = 771
+n = 454
+n = 775
+n = 652
+n = 654
+n = 100
+n = 3,406
+MoGe-3 (ViT-G)
+Query-only
+0.2215
+0.1652
+0.4262
+0.2159
+0.0843
+0.1433
+0.2309
+Outpaint
+0.2061
+0.1487
+0.4991
+0.1126
+0.1009
+0.1308
+0.2248
+Outpaint + Select
+0.1966
+0.1474
+0.4350
+0.1053
+0.0895
+0.1135
+0.2038
+Depth Anything 3
+Query-only
+0.2930
+0.2157
+0.2156
+0.3583
+0.0994
+0.1457
+0.2361
+Outpaint
+0.2175
+0.1721
+0.2958
+0.2101
+0.1058
+0.1270
+0.2038
+Outpaint + Select
+0.2113
+0.1735
+0.2383
+0.1709
+0.0917
+0.1107
+0.1788
+MoGe-2
+Query-only
+0.2250
+0.1237
+0.3275
+0.2347
+0.0820
+0.1656
+0.2075
+Outpaint
+0.1948
+0.1182
+0.4024
+0.1158
+0.1014
+0.1350
+0.1970
+Outpaint + Select
+0.1948
+0.1236
+0.3466
+0.1092
+0.0914
+0.1189
+0.1814
+UniK3D (ViT-L)
+Query-only
+0.4922
+0.1293
+0.3087
+0.2300
+0.0862
+0.1042
+0.2625
+Outpaint
+0.3598
+0.1583
+0.3548
+0.1415
+0.1339
+0.1176
+0.2395
+Outpaint + Select
+0.2749
+0.1600
+0.2938
+0.1370
+0.1297
+0.1160
+0.2049
+Depth Pro
+Query-only
+0.3575
+0.3198
+0.2788
+0.1845
+0.1310
+0.1771
+0.2527
+Outpaint
+0.3240
+0.3657
+0.5639
+0.1916
+0.1247
+0.1708
+0.3160
+Outpaint + Select
+0.3066
+0.3502
+0.4679
+0.1802
+0.1257
+0.1650
+0.2860
+UniDepth V2
+Query-only
+0.5536
+0.1572
+0.3555
+0.1953
+0.1221
+0.1259
+0.2917
+Outpaint
+0.4556
+0.1934
+0.4319
+0.1218
+0.1227
+0.1153
+0.2775
+Outpaint + Select
+0.4021
+0.1851
+0.3702
+0.1176
+0.1085
+0.1139
+0.2466
+16
+
+
+Table S4. Per-dataset metric depth results with query intrinsics (continued).
+Colors and notation follow the preceding page.
+(a) Threshold accuracy δ1↑(%)
+Model
+Method
+DIODE
+ETH3D
+HAMMER
+KITTI
+NYUv2
+iBims-1
+All
+n = 771
+n = 454
+n = 775
+n = 652
+n = 654
+n = 100
+n = 3,406
+MoGe-3 (ViT-G)
+Query-only
+69.87
+88.46
+52.73
+91.76
+96.55
+90.24
+78.36
+Outpaint
+69.88
+86.78
+56.45
+93.07
+94.38
+90.96
+78.84
+Outpaint + Select
+71.15
+87.68
+64.02
+93.31
+95.50
+90.36
+81.21
+Depth Anything 3
+Query-only
+65.77
+80.20
+42.66
+91.83
+96.35
+89.45
+73.99
+Outpaint
+71.05
+83.11
+60.60
+92.83
+94.85
+92.42
+79.64
+Outpaint + Select
+69.39
+83.47
+67.09
+93.04
+96.23
+90.82
+81.05
+MoGe-2
+Query-only
+69.59
+88.39
+64.71
+89.01
+96.33
+88.56
+80.39
+Outpaint
+70.11
+89.60
+68.90
+92.82
+94.13
+91.52
+82.02
+Outpaint + Select
+70.96
+87.15
+72.51
+93.11
+94.98
+88.32
+82.83
+UniK3D (ViT-L)
+Query-only
+62.93
+89.39
+52.99
+90.90
+93.24
+93.27
+76.26
+Outpaint
+66.82
+85.04
+50.64
+95.93
+92.79
+87.77
+76.74
+Outpaint + Select
+67.05
+84.13
+60.21
+95.34
+92.28
+87.10
+78.62
+Depth Pro
+Query-only
+39.89
+50.49
+69.21
+87.53
+90.09
+86.97
+68.12
+Outpaint
+44.01
+41.00
+68.74
+87.50
+90.55
+86.60
+67.75
+Outpaint + Select
+46.98
+49.87
+72.97
+87.42
+90.61
+86.66
+70.56
+UniDepth V2
+Query-only
+54.05
+85.27
+47.83
+94.18
+92.86
+90.71
+73.01
+Outpaint
+57.31
+79.88
+47.01
+95.78
+91.48
+89.55
+72.85
+Outpaint + Select
+56.52
+84.46
+55.54
+95.20
+94.09
+87.81
+75.56
+(b) Absolute relative error (AbsRel↓)
+Model
+Method
+DIODE
+ETH3D
+HAMMER
+KITTI
+NYUv2
+iBims-1
+All
+n = 771
+n = 454
+n = 775
+n = 652
+n = 654
+n = 100
+n = 3,406
+MoGe-3 (ViT-G)
+Query-only
+0.2335
+0.1468
+0.5735
+0.0925
+0.0690
+0.0985
+0.2368
+Outpaint
+0.2167
+0.1300
+0.5507
+0.0874
+0.0844
+0.1019
+0.2276
+Outpaint + Select
+0.2066
+0.1323
+0.4330
+0.0844
+0.0778
+0.1004
+0.1970
+Depth Anything 3
+Query-only
+0.2115
+0.1398
+0.4573
+0.0966
+0.0725
+0.0898
+0.2056
+Outpaint
+0.1903
+0.1382
+0.3340
+0.0902
+0.0776
+0.0946
+0.1724
+Outpaint + Select
+0.1929
+0.1287
+0.2684
+0.0873
+0.0738
+0.0938
+0.1555
+MoGe-2
+Query-only
+0.2091
+0.1142
+0.4192
+0.1105
+0.0683
+0.1095
+0.1954
+Outpaint
+0.2018
+0.1056
+0.3863
+0.0991
+0.0824
+0.1003
+0.1854
+Outpaint + Select
+0.2015
+0.1144
+0.2849
+0.0941
+0.0776
+0.1033
+0.1616
+UniK3D (ViT-L)
+Query-only
+0.4357
+0.1186
+0.3882
+0.1274
+0.0829
+0.0903
+0.2457
+Outpaint
+0.3455
+0.1445
+0.4450
+0.0730
+0.0963
+0.1279
+0.2349
+Outpaint + Select
+0.2830
+0.1390
+0.2865
+0.0779
+0.0958
+0.1316
+0.1850
+Depth Pro
+Query-only
+0.3277
+0.2784
+0.2941
+0.1172
+0.1059
+0.1294
+0.2248
+Outpaint
+0.3128
+0.3224
+0.2791
+0.1161
+0.1045
+0.1356
+0.2236
+Outpaint + Select
+0.2945
+0.2784
+0.2102
+0.1157
+0.1060
+0.1349
+0.1981
+UniDepth V2
+Query-only
+0.5265
+0.1431
+0.4192
+0.1076
+0.1014
+0.0959
+0.2765
+Outpaint
+0.4611
+0.1691
+0.4958
+0.0710
+0.1047
+0.1138
+0.2768
+Outpaint + Select
+0.3970
+0.1411
+0.3302
+0.0755
+0.0872
+0.1232
+0.2186
+17
+
+
+C.4. Additional Results under AbsRel
+Table S5 reports AbsRel for the crop results in Tab. 2. Figure S2 reports AbsRel for the same-canvas controls in Fig. 3 (bottom).
+Table S6 reports AbsRel for guided selection and both direct rescaling strategies in Tab. S2.
+C.4.1. Reference-Bank Composition
+Table S5. Reference-bank composition evaluated with AbsRel. We evaluate 2,635 non-DIODE crops. Outpaint uses seed 0. Gray
+denotes Query-only; green and red mark lower and higher AbsRel relative to Query-only, respectively, with darker shades indicating
+larger changes. Pale blue and yellow mark marginal reductions and increases of at most 0.01. Bold marks the lowest AbsRel within
+each model and camera setting.
+AbsRel↓
+w/o query intrinsics
+w/ query intrinsics
+Model
+Query-only Outpaint
+Mixed Cross-dataset Fixed DIODE Query-only Outpaint
+Mixed Cross-dataset Fixed DIODE
+MoGe-3 (ViT-G)
+0.2336
+0.2303 0.2059
+0.2136
+0.2116
+0.2377
+0.2308 0.1941
+0.1994
+0.1957
+Depth Anything 3
+0.2194
+0.1997 0.1692
+0.1848
+0.1869
+0.2039
+0.1672 0.1446
+0.1563
+0.1570
+MoGe-2
+0.2024
+0.1977 0.1775
+0.1843
+0.1825
+0.1914
+0.1806 0.1499
+0.1577
+0.1572
+UniK3D (ViT-L)
+0.1953
+0.2043 0.1845
+0.1982
+0.1968
+0.1901
+0.2026 0.1563
+0.1925
+0.1898
+Depth Pro
+0.2220
+0.3137 0.2800
+0.3014
+0.3011
+0.1947
+0.1975 0.1698
+0.1707
+0.1687
+UniDepth V2
+0.2150
+0.2253 0.2011
+0.2176
+0.2185
+0.2034
+0.2228 0.1664
+0.2085
+0.2129
+C.4.2. Context Content and Candidate Potential
+MoGe-3
+DA3
+MoGe-2 UniK3D
+Depth
+Pro
+UniDepth
+V2
+−0.1
+−0.01
+0
+0.01
+0.1
+1
+∆AbsRel vs. Query-only (↓)
+(a) w/o query intrinsics
+MoGe-3
+DA3
+MoGe-2 UniK3D
+Depth
+Pro
+UniDepth
+V2
+−0.1
+−0.01
+0
+0.01
+0.1
+1
+(b) w/ query intrinsics
+White padding
+Reflection padding
+Edge replication
+Outpainting (seed 0)
+Best-of-3 (oracle)
+Real context
+Figure S2. Context content and candidate potential (AbsRel). Bars show changes from Query-only; negative is better. Blue, red, and gray
+denote white padding, reflection padding, and edge replication; green, purple, and orange denote fixed outpainting (seed 0), the Best-of-3
+oracle (chosen by δ1), and real context. Panels (a)/(b) use unknown/known query intrinsics and symmetric-log y-axes.
+18
+
+
+C.4.3. Selection versus Direct Rescaling
+Table S6. Guided selection versus direct rescaling under AbsRel. All entries report AbsRel↓. Both panels use the same 2,635 non-DIODE
+queries. In (a), gray denotes Query-only. Green and red indicate decreases and increases relative to Query-only, with darker shades indicating
+larger changes. Pale blue and yellow mark decreases and increases of at most 0.01, respectively. Bold and underlining mark the lower and
+higher AbsRel between the two strategies within each model, reference bank, and camera setting.
+(a) Guided selection and direct rescaling of Query-only predictions
+Without query intrinsics
+With query intrinsics
+Model
+Query-
+only
+Guided selection
+Direct rescaling
+Query-
+only
+Guided selection
+Direct rescaling
+Mixed
+Cross-
+dataset
+Fixed
+DIODE Mixed
+Cross-
+dataset
+Fixed
+DIODE
+Mixed
+Cross-
+dataset
+Fixed
+DIODE Mixed
+Cross-
+dataset
+Fixed
+DIODE
+MoGe-3 (ViT-G)
+0.2336
+0.2059
+0.2136
+0.2116
+0.2031
+0.2734
+0.2910
+0.2377
+0.1941
+0.1994
+0.1957
+0.1578
+0.2089
+0.2151
+Depth Anything 3
+0.2194
+0.1692
+0.1848
+0.1869
+0.2309
+0.2509
+0.2896
+0.2039
+0.1446
+0.1563
+0.1570
+0.1378
+0.1951
+0.2159
+MoGe-2
+0.2024
+0.1775
+0.1843
+0.1825
+0.1883
+0.2506
+0.2588
+0.1914
+0.1499
+0.1577
+0.1572
+0.1519
+0.2134
+0.2130
+UniK3D (ViT-L)
+0.1953
+0.1845
+0.1982
+0.1968
+0.1554
+0.2653
+0.2873
+0.1901
+0.1563
+0.1925
+0.1898
+0.1344
+0.2607
+0.2857
+Depth Pro
+0.2220
+0.2800
+0.3014
+0.3011
+0.2216
+0.3646
+0.3035
+0.1947
+0.1698
+0.1707
+0.1687
+0.1767
+0.4112
+0.2875
+UniDepth V2
+0.2150
+0.2011
+0.2176
+0.2185
+0.1623
+0.2865
+0.3252
+0.2034
+0.1664
+0.2085
+0.2129
+0.1379
+0.2838
+0.3215
+(b) Direct rescaling of seed-0 outpainted predictions
+Without query intrinsics
+With query intrinsics
+Model
+Mixed
+Cross-dataset
+Fixed DIODE
+Mixed
+Cross-dataset
+Fixed DIODE
+MoGe-3 (ViT-G)
+0.1789
+0.2351
+0.2433
+0.1591
+0.2126
+0.2166
+Depth Anything 3
+0.1763
+0.2046
+0.2398
+0.1343
+0.1870
+0.2082
+MoGe-2
+0.1809
+0.2307
+0.2248
+0.1555
+0.2158
+0.2131
+UniK3D (ViT-L)
+0.1585
+0.2770
+0.3035
+0.1723
+0.2754
+0.3013
+Depth Pro
+0.2835
+0.5303
+0.3798
+0.1915
+0.4122
+0.2903
+UniDepth V2
+0.1635
+0.3048
+0.3446
+0.1643
+0.3137
+0.3451
+C.5. Depth Pro’s Sensitivity to FOV Changes
+Depth Pro [4] uses a multiscale ViT encoder and a dense decoder to predict canonical inverse depth ˆC. Its field-of-view (FOV)
+head combines features from a separate image encoder and the depth network to estimate the horizontal FOV ˆθ. When the
+query focal length is unavailable, Depth Pro converts this angle into a pixel focal length ˆfx and uses it to recover metric depth.
+For an input of width W, with numerical clipping omitted,
+ˆfx =
+W
+2 tan(ˆθ/2)
+,
+ˆZ(p) =
+ˆfx
+W ˆC(p)
+=
+1
+2 tan(ˆθ/2) ˆC(p)
+.
+For a fixed inverse-depth map, underestimating the FOV scales all depths up, and overestimating it scales them down.
+Because all pixels share this scale factor, absolute depth is highly sensitive to the accuracy of the FOV estimate. Outpainting
+changes both the image composition and the fraction of the network input occupied by the original query. Both branches can
+respond to these changes. Without known intrinsics, the input width cancels in the depth conversion, and metric depth depends
+on how the two predictions change together.
+Table S7. Metric depth estimation with full-image queries. δ1 is reported in percent. Green, yellow-green, and red denote the best,
+second-best, and worst results within each model, camera setting, and metric; shading reflects absolute metric quality within each camera
+setting and metric. Bold and underlined entries mark the best and second-best results.
+Without query intrinsics
+With query intrinsics
+Query-only
+Outpaint (seed 0)
+Outpaint + Select
+Query-only
+Outpaint (seed 0)
+Outpaint + Select
+Model
+δ1 (%)↑AbsRel↓δ1 (%)↑AbsRel↓δ1 (%)↑AbsRel↓
+δ1 (%)↑AbsRel↓δ1 (%)↑AbsRel↓δ1 (%)↑AbsRel↓
+MoGe-3 (ViT-G)
+79.63
+0.1638
+84.77
+0.1661
+85.40
+0.1599
+84.83
+0.1630
+85.81
+0.1681
+86.53
+0.1528
+DA3
+73.06
+0.1619
+75.69
+0.1612
+78.67
+0.1491
+84.17
+0.1337
+85.21
+0.1218
+86.65
+0.1181
+MoGe-2
+78.35
+0.1570
+84.07
+0.1503
+84.64
+0.1458
+86.77
+0.1441
+87.36
+0.1408
+87.57
+0.1335
+UniK3D (ViT-L)
+80.85
+0.1621
+81.03
+0.1685
+81.58
+0.1653
+83.94
+0.1478
+82.73
+0.1571
+84.87
+0.1454
+Depth Pro
+62.09
+0.2803
+48.48
+0.3410
+49.85
+0.3313
+67.69
+0.2197
+66.59
+0.2159
+68.97
+0.2045
+UniDepth V2
+69.49
+0.2607
+71.23
+0.2436
+72.24
+0.2339
+77.37
+0.2230
+77.28
+0.2225
+79.92
+0.1947
+19
+
+
+C.6. Selector Gains across Reference Banks
+In their foreground segmentation experiments on visual in-context learning, Zhang et al. [41] trained a retriever to select
+labeled image–mask examples for each query based on how those examples affected segmentation accuracy. On Pascal,
+supervised retrieval improved mean intersection over union (mIoU) by 8.00 percentage points over random example selection.
+The same retriever still outperformed random selection on MSCOCO, but the gap narrowed to 3.17 points.
+In ContextDepth, a reference image paired with ground-truth depth plays a similar role. Whether the model overestimates or
+underestimates depth on that image guides the choice of outpainting for the query. Table S8 uses the same 2,635 non-DIODE
+cropped queries as Tab. 2. We fix three candidates per query and vary only the reference bank. The mixed bank allows retrieval
+from the query dataset but excludes images from the same scene or capture group. With this bank, selection raises δ1 and
+lowers AbsRel relative to a single outpainting (seed 0) in all 12 model and camera settings. The mean gain in δ1 is 2.62
+percentage points. When all references come from other datasets, AbsRel still falls in all 12 settings, but the mean gain in δ1
+shrinks to 0.03 points. Some settings show a drop in δ1, usually less than one percentage point. As in visual ICL, cross-domain
+references can still help, but a bank that includes in-domain examples gives more consistent gains.
+Table S8. Selector gains over fixed outpainting (seed 0) on cropped queries. Entries report selected scores minus seed-0 scores; ∆δ1 is
+measured in percentage points (pp). Green and red denote gains and losses, with darker shades indicating larger changes. Pale blue and
+yellow mark gains and losses of at most 1 pp in δ1 or 0.01 in AbsRel, respectively. Mean is the unweighted average across the twelve
+model–camera settings.
+Without query intrinsics
+With query intrinsics
+Mixed
+Cross-dataset
+Mixed
+Cross-dataset
+Model
+∆δ1 (pp)↑
+∆AbsRel↓
+∆δ1 (pp)↑
+∆AbsRel↓
+∆δ1 (pp)↑
+∆AbsRel↓
+∆δ1 (pp)↑
+∆AbsRel↓
+MoGe-3 (ViT-G)
++2.49
+−0.0244
++0.53
+−0.0167
++2.70
+−0.0367
++1.64
+−0.0314
+DA3
++6.17
+−0.0305
++1.85
+−0.0149
++2.31
+−0.0226
+−0.55
+−0.0109
+MoGe-2
++1.27
+−0.0202
+−0.39
+−0.0133
++0.80
+−0.0306
+−0.44
+−0.0229
+UniK3D (ViT-L)
++1.74
+−0.0199
+−0.90
+−0.0062
++2.36
+−0.0463
+−2.07
+−0.0101
+Depth Pro
++2.69
+−0.0337
+−1.08
+−0.0123
++2.77
+−0.0276
++3.57
+−0.0268
+UniDepth V2
++2.45
+−0.0242
+−0.29
+−0.0078
++3.74
+−0.0564
+−1.50
+−0.0143
+Mean
+Mixed (both settings)
+Cross-dataset (both settings)
++2.62
+−0.0311
++0.03
+−0.0156
+C.7. Ablation of Selector Components
+With the candidate pool fixed, camera matching raises δ1 and lowers AbsRel for all six models relative to random selection.
+Direction filtering further lowers AbsRel for every model. Actual reference-error signs also lower AbsRel for all six compared
+with signs shuffled within each dataset (Tab. S9).
+Table S9. Selector component ablation without query intrinsics. All settings use the mixed bank and the same three-candidate pool for
+3,406 cropped queries. Camera uses camera matching; Full adds reference-error direction filtering. Actual−shuffled reports actual-sign
+scores minus their exact expectation under within-dataset sign permutations, preserving sign proportions and all other selection inputs.
+Bold/underline mark the best/second-best of the three strategies. Gray marks Random. Green/red indicate gains/losses versus Random
+(strategies) or shuffled signs (sign control); darker shades indicate larger changes. Pale blue/yellow mark gains/losses of at most 1 pp in δ1 or
+0.01 in AbsRel.
+Model
+Random
+Camera
+Full
+Actual −shuffled
+δ1 (%)↑AbsRel↓
+δ1 (%)↑AbsRel↓
+δ1 (%)↑AbsRel↓
+∆δ1 (pp)↑∆AbsRel↓
+MoGe-3 (ViT-G)
+77.25
+0.2205
+79.01
+0.2179
+78.99
+0.2038
++0.479
+−0.00295
+Depth Anything 3
+69.08
+0.1998
+73.37
+0.1875
+73.82
+0.1788
++0.453
+−0.00161
+MoGe-2
+77.14
+0.1949
+79.42
+0.1873
+78.28
+0.1814
+−0.006
+−0.00162
+UniK3D (ViT-L)
+75.27
+0.2652
+76.17
+0.2495
+76.43
+0.2315
++0.351
+−0.01136
+Depth Pro
+63.32
+0.2507
+64.94
+0.2380
+65.08
+0.2331
++0.312
+−0.00416
+UniDepth V2
+70.17
+0.2830
+71.09
+0.2789
+71.58
+0.2608
++0.288
+−0.00535
+20
+
+
+D. Qualitative Comparisons
+Figure S3 follows the setup in Fig. 4 and shows depth estimates before and after outpainting in five additional indoor and
+outdoor scenes.
+Inputs and GT
+Depth and error maps
+Point-cloud overlays
+w/o query intrinsics
+w/ query intrinsics
+DA3Nested
+MoGe-2
+MoGe-3
+DA3Metric
+MoGe-2
+MoGe-3
+DA3
+MoGe-2
+MoGe-3
+Nested / Metric
+(a) Open doorway
+Query
+GT depth
+Outpaint
+GT point cloud
+Query-only
+Seed 0
+Error
+reduction
+w/o
+intrinsics
+Query-only
+Seed 0
+w/
+intrinsics
+Query-only
+Seed 0
+(b) Brick courtyard
+Query
+GT depth
+Outpaint
+GT point cloud
+Query-only
+Seed 0
+Error
+reduction
+w/o
+intrinsics
+Query-only
+Seed 0
+w/
+intrinsics
+Query-only
+Seed 0
+(c) Ceiling light
+Query
+GT depth
+Outpaint
+GT point cloud
+Query-only
+Seed 0
+Error
+reduction
+w/o
+intrinsics
+Query-only
+Seed 0
+w/
+intrinsics
+Query-only
+Seed 0
+(d) Wooden door
+Query
+GT depth
+Outpaint
+GT point cloud
+Query-only
+Seed 0
+Error
+reduction
+w/o
+intrinsics
+Query-only
+Seed 0
+w/
+intrinsics
+Query-only
+Seed 0
+(e) Wall corner
+Query
+GT depth
+Outpaint
+GT point cloud
+Query-only
+Seed 0
+Error
+reduction
+w/o
+intrinsics
+Query-only
+Seed 0
+w/
+intrinsics
+Query-only
+Seed 0
+Depth
+Near
+Far
+Error reduction
++0.20
++0.05
+0
+-0.05
+-0.20
+Point cloud
+GT, same viewpoint
+Figure S3. Additional qualitative comparisons across five scenes. Each row presents one scene. Left: query RGB, GT depth, seed-0
+outpainting, and GT point cloud; dashed boxes mark the query ROI. Middle: Query-only depth, seed-0 depth, and error reduction, with
+columns grouped by query-intrinsic availability. Right: point clouds in three model columns; upper/lower groups compare Query-only and
+seed 0 without/with query intrinsics. Depth colors run from red (near) to purple (far). Green/pink indicate lower/higher per-pixel AbsRel.
+Light gray point clouds show GT overlaid from the same viewpoint.
+21
+
+
+E. Failure Case Analysis
+Visually plausible outpaintings can suggest a scale inconsistent with the actual scene, so visual quality alone is an unreliable
+guide to their usefulness for metric depth estimation. Figure S4 shows examples of these failures.
+Query-only
+Real context
+Seed 0
+Seed 1
+Seed 2
+(a) Three seeds, three scales
+Depth from
+DA3Nested
+GT depth
+1.0 m
+7.4 m
+×0.49
+δ1 0.00  AbsRel 0.50 ×1.07
+δ1 1.00  AbsRel 0.06 ×1.98
+δ1 0.00  AbsRel 0.99 ×0.83
+δ1 1.00  AbsRel 0.17 ×0.64
+δ1 0.00  AbsRel 0.36
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+0.5×
+1×
+2×
+Median scale
+pred / GT
+(b) The real context is not the best context
+Depth from
+DA3Nested
+GT depth
+5.8 m
+37.1 m
+×0.36
+δ1 0.00  AbsRel 0.64 ×0.57
+δ1 0.00  AbsRel 0.43 ×0.90
+δ1 1.00  AbsRel 0.10 ×0.68
+δ1 0.00  AbsRel 0.32 ×0.77
+δ1 0.00  AbsRel 0.23
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+0.5×
+1×
+2×
+Median scale
+pred / GT
+(c) The real context breaks a correct query-only estimate
+Depth from
+Depth Pro
+GT depth
+2.2 m
+21.0 m
+×0.87
+δ1 1.00  AbsRel 0.11 ×0.47
+δ1 0.00  AbsRel 0.52 ×0.62
+δ1 0.00  AbsRel 0.37 ×0.61
+δ1 0.00  AbsRel 0.38 ×0.69
+δ1 0.03  AbsRel 0.30
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+DA3
+MoGe-2
+DPro
+UniD
+0.5×
+1×
+2×
+Median scale
+pred / GT
+Figure S4. Context-induced scale failures and counterintuitive cases. Columns compare Query-only, real context, and seeds 0/1/2 from
+left to right. RGB inputs appear above the corresponding ROI depth predictions, with GT depth on the left. Dashed boxes mark the fixed
+query ROI; all metrics use its valid pixels. Predictions and GT share a depth color scale in meters within each case. The × value is the
+median predicted-to-GT depth ratio, with 1× indicating scale agreement; δ1 is reported as a fraction in [0, 1]. Bottom strips show median
+scale ratios for four models: colored markers correspond to the labeled models, with stems extending from 1× to each ratio. The pale green
+band marks [0.8, 1.25]; triangles indicate values beyond the axis range. DA3, DPro, and UniD denote Depth Anything 3 (Nested), Depth
+Pro, and UniDepth V2; bold labels identify the displayed depth model. All results are without query intrinsics.
+22
+
+
+F. Context Expansion with Depth Pro 2
+Depth Pro 2-H+ [11] surpasses Depth Pro in absolute depth accuracy across all four Query-only settings (δ1, Tabs. 1 and S10).
+Both models convert normalized inverse depth to metric depth using focal length (Sec. C.5). Each input uses its own focal
+estimate unless calibration is supplied. We therefore expect full-image outpainting to remain sensitive to the camera setting.
+On crops, ContextDepth raises δ1 by 13.41 points with estimated intrinsics and 2.46 with known intrinsics. On full images
+with estimated intrinsics, selection recovers part of the drop from a single outpainting (79.83% to 82.82%) but falls short of
+Query-only (84.01%). The final change goes from −1.19 points with estimated intrinsics to +1.07 with known intrinsics, as
+in Depth Pro (−12.24 and +1.28). This supports our finding that FOV sensitivity can limit gains on full images (Sec. 4.2.3).
+Table S10. Depth Pro 2-H+ on 3,406 queries. Outpaint uses seed 0 and extends crops by 25% per side and full images by 10%. Colors
+follow Tab. S3, with darker shades for larger changes from Query-only (gray). Bold marks the best result within each setting. δ1 uses all
+valid ground-truth pixels. AbsRel requires finite, positive predictions for the query and all three candidates in both camera settings, excluding
+0.023% of crop pixels and 0.008% of full-image pixels with valid ground truth. All images are retained.
+Without GT camera
+With GT camera
+Crop
+Full image
+Crop
+Full image
+Metric
+Query-only
+Outpaint
+Outpaint
++ Select
+Query-only
+Outpaint
+Outpaint
++ Select
+Query-only
+Outpaint
+Outpaint
++ Select
+Query-only
+Outpaint
+Outpaint
++ Select
+δ1 (%) ↑
+62.80
+71.49
+76.21
+84.01
+79.83
+82.82
+84.08
+85.59
+86.54
+90.89
+91.39
+91.96
+AbsRel ↓
+0.2089
+0.2141
+0.1894
+0.1386
+0.1839
+0.1508
+0.1391
+0.1349
+0.1283
+0.1121
+0.1257
+0.1043
+23
