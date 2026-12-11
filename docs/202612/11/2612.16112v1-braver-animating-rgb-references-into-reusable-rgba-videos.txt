@@ -1,0 +1,1703 @@
+Preprint.
+BRAVER: ANIMATING RGB REFERENCES INTO
+REUSABLE RGBA VIDEOS
+Mingwei Li1,2
+Shuning Chang2
+Yi Yang1
+1Zhejiang University
+2ByteDance Inc.
+Project page: https://longxiang-ai.github.io/BRAVER
+Prompt: A voxel campfire over four crossed wooden logs.
+3D voxel game style, glowing blocks and sharp edges.
+Flames rise and flicker as small sparks drift upward.
+Transparent background.
+Prompt: A copper-colored dragonfly on a reed.
+Realistic macro photography, transparent wing membranes.
+Gently flaps its wings, turns its head, and raises its tail.
+Transparent background.
+RGB reference
+Ours
+Wan + SAM2Matting
+Wan + MatAnyone2
+Composite
+Alpha
+Composite
+Alpha
+Wan-Alpha
+Ours
+Figure 1: Text- and RGB-guided RGBA video generation. Left: a text-generated voxel campfire
+compared with Wan-Alpha. Right: the intended asset includes the dragonfly, reeds, and fine stems;
+the RGB-generation-plus-matting baselines produce inaccurate alpha mattes for the translucent wings.
+Selected frames show checkerboard composites above their corresponding alpha mattes. Translated,
+abbreviated prompts color-code subject, style, motion, and canvas. (§ 3.1)
+ABSTRACT
+Creating reusable RGBA animations from RGB references requires preserving
+the intended foreground and its transparency while separating it from the sur-
+rounding background. We introduce BRAVER, to our knowledge the first unified
+framework for text-conditioned RGBA generation, RGB-image-guided animation,
+and foreground extraction from RGB videos without input mattes. We propose
+region-aware alpha supervision that combines opaque-core gradient regulariza-
+tion with Fine-grained Alpha Detail Enhancement (FADE) to suppress opacity
+artifacts while preserving fine boundaries and graded translucency. A pretrained
+video prior is adapted to this RGBA representation through shared adaptation and
+task modulation. Background-diverse reference training pairs composited RGB
+inputs with their original RGBA targets, encouraging foreground preservation
+across varying backgrounds without a separate output-matting stage. We curate
+ALPHAELEMENTS, with approximately 240K videos for reconstruction training
+and a 60K-pair video–text subset for conditional generation. Our VAE improves
+reconstruction PSNR over Wan-Alpha, and BRAVER leads the evaluated baselines
+on most text- and image-conditioned metrics. A direct alpha evaluation on 300 text
+prompts finds edge defects in 2.3% of its outputs, versus 20.3% for RGB generation
+followed by matting, and on 500 video cases it reduces alpha MAD by 66.9% and
+background leakage by 65.5% over the best baseline.
+1
+arXiv:2612.16112v1  [cs.CV]  10 Dec 2026
+
+
+Preprint.
+1
+INTRODUCTION
+Advances in image and video generation have opened new possibilities for creating visual effects,
+animated stickers, and other digital assets (Esser et al., 2024; Wan Team et al., 2025; Yang et al.,
+2025c; Liu et al., 2025b). For these applications, however, a visually convincing RGB video is
+not the final product. Creators need foreground animations that can be placed into different scenes
+without carrying over their original backgrounds. This requires generating both foreground color and
+a temporally coherent alpha channel, including fine boundaries and partial transparency. The goal is
+therefore to produce reusable RGBA video assets.
+Existing approaches pursue this goal through post-hoc decomposition or native RGBA generation.
+Generating RGB video and then applying matting (Yang et al., 2025b; 2026a; Shen et al., 2026)
+adds a separate inference stage; methods that require a user-supplied mask also introduce manual
+preparation. Automatic mask initialization reduces this burden, while recovering translucent structures
+and foreground colors from mixed RGB pixels remains challenging. Native RGBA generation (Wang
+et al., 2025a; Chen et al., 2026; Dong et al., 2026a) offers a direct alternative, learning foreground
+appearance and transparency together without a separate matting stage. These advances establish a
+foundation for transparent-asset creation. For reusable assets, an important remaining goal is reliable
+local opacity: maintaining opaque interiors, preserving graded translucency, and keeping empty
+regions clear throughout the animation.
+Reusable assets should also preserve the creator’s visual intent. Creative work often begins with a
+reference image or an existing clip, which conveys appearance and motion without translating every
+detail into text. An RGB image serves as an appearance anchor for animation, whether drawn from
+existing material or produced by an image generator (Podell et al., 2024; Esser et al., 2024). An
+RGB video instead provides a foreground sequence to extract as RGBA while preserving its observed
+motion and temporal alignment. Text specifies content and guides generation, complementing these
+visual inputs. Visual-reference extensions have been explored in transparent-video generation (Wang
+et al., 2025a; Chen et al., 2026). Building on this progress, we seek a single RGBA generator that
+accepts text, RGB images, or RGB videos, without requiring users to prepare an alpha matte for
+visual inputs.
+Reusing an asset across scenes requires preserving its foreground color and opacity structure when
+the background changes. This is particularly challenging at fine boundaries and in translucent regions,
+where visible RGB colors combine contributions from both the subject and its surroundings. Visual
+references thus contain both the appearance and motion to preserve and the background to leave
+behind. The RGBA representation must retain this opacity structure, while visual conditioning must
+preserve foreground evidence without copying the background. Together, these requirements support
+preserving the intended asset independently of its reference background.
+We introduce BRAVER, a unified model for text-, image-, and video-conditioned RGBA generation,
+denoted T2RGBA, I2RGBA, and V2RGBA. BRAVER combines a pretrained video prior (Wan Team
+et al., 2025) with a compact RGBA autoencoder. Its reconstruction objective is supplemented by
+opaque-core supervision and Fine-grained Alpha Detail Enhancement (FADE), which supervises
+boundary and translucent regions. We first adapt the video prior to text-conditioned RGBA generation,
+then introduce image and video inputs through shared adaptation and task modulation. Images guide
+appearance during animation; videos guide aligned foreground extraction. For visual-conditioning
+training, we composite training assets over varied backgrounds while keeping the original RGBA
+videos as targets. We call this strategy Decoupling Background from Asset References (DEBAR).
+Supervision identifies the asset to recover from each composite. The resulting framework accepts
+ordinary RGB references without an input matte or a separate output-matting stage.
+To support this learning, we curate ALPHAELEMENTS, a collection of Internet-sourced RGBA
+video assets spanning animated stickers, motion graphics, and visual effects. Its reconstruction
+training set contains approximately 240K videos, with a prompt-qualified generation training subset
+of approximately 60K video–text pairs. These data support learning both transparency reconstruction
+and conditional generation. BRAVER’s VAE improves alpha and premultiplied-RGB reconstruction
+PSNR by 0.905 and 1.386 dB, respectively, over Wan-Alpha (Dong et al., 2026a). BRAVER leads the
+evaluated baselines on four of five text-conditioned metrics and all three image-conditioned metrics.
+On 500 V2RGBA cases, it reduces alpha MAD by 66.9% and background leakage by 65.5% relative
+to the best baseline for each metric. These results demonstrate gains in both generation quality and
+2
+
+
+Preprint.
+cross-background compositing fidelity. Because generated assets have no unique ground-truth alpha,
+we also evaluate alpha directly for five defect types; on 300 text prompts, BRAVER’s edge defect rate
+is 2.3%, versus 20.3% for RGB generation followed by matting. Joint training matches or improves
+each task over its single-task counterpart.
+Our contributions can be summarized as follows:
+1. Transparency-aware RGBA reconstruction. We introduce region-aware alpha supervision
+that combines opaque-core gradient regularization with FADE to suppress opacity arti-
+facts and preserve fine transparency details, improving both alpha and premultiplied-RGB
+reconstruction.
+2. Unified, matte-free RGBA generation. To our knowledge, we present the first uni-
+fied framework for text-to-RGBA generation, RGB-image-guided animation, and RGB-
+video foreground extraction without input mattes. Through DEBAR, we learn foreground-
+preserving conditioning across varying reference backgrounds.
+3. Dataset and performance. We curate ALPHAELEMENTS, comprising approximately 240K
+RGBA videos and a 60K-pair video–text subset. BRAVER outperforms most baselines on
+reconstruction, generation, and compositing metrics, and on a direct five-dimensional alpha
+defect evaluation.
+2
+RELATED WORK
+Table 1: Supported tasks and input
+requirements. All methods output RGBA video
+without an input matte; rows follow publication
+year and include task-specific variants. ✓:
+reported; —: not reported; Ann.: announced but
+unreleased; RGBA: requires an RGBA image as
+input. †: code not publicly released. (§ 2)
+Condition
+Method
+Text
+RGB
+image
+RGB
+video
+TransPixeler
+(2025a)
+✓
+Ann.
+—
+LayerFlow
+(2025)
+✓
+—
+✓
+TransAnimate†
+(2026)
+✓
+✓
+—
+Wan-Alpha
+(2026a)
+✓
+Ann.
+—
+Wan-Alpha++
+(2026b)
+✓
+RGBA
+—
+BRAVER
+✓
+✓
+✓
+Native transparent and layered generation.
+Transparent image generation uses latent off-
+sets (Zhang & Agrawala, 2024), alpha-aware
+autoencoding (Wang et al., 2025b), training-
+free sampling (Quattrini et al., 2025; Morita
+et al., 2025), and layered synthesis or decom-
+position supported by dedicated datasets (Zhang
+et al., 2023; Huang et al., 2024a; Tudosiu et al.,
+2024; Pu et al., 2025; Chen et al., 2025; Huang
+et al., 2025; 2026; Kang et al., 2025; Yang et al.,
+2025a; Yin et al., 2026). For video, TransPixeler
+pairs RGB and alpha tokens (Wang et al., 2025a),
+while TransAnimate extends LayerDiffuse with
+AnimateDiff motion modules (Chen et al., 2026;
+Guo et al., 2024). Other approaches learn na-
+tive RGBA video representations (Dong et al.,
+2026a; Li et al., 2025; Bai et al., 2025; Zhang
+et al., 2025; Ji et al., 2025) or generate multi-
+ple layers (Li et al., 2026b; Han et al., 2026).
+Visual-effect generators instead produce flattened RGB clips (Liu et al., 2025b; Mao et al., 2026;
+Li et al., 2026a). BRAVER uses one compact RGBA target sequence; Table 1 compares supported
+inputs.
+RGB-conditioned transparent video. TransPixeler describes an I2V extension with optional alpha
+input, but its official I2V weights remain unreleased (Wang et al., 2025a); TransAnimate uses
+RGB-only SparseCtrl signals (Chen et al., 2026). TransText animates glyph references with binary
+structural guidance (Zhang et al., 2026). Concurrent work targets game assets (Li et al., 2026e).
+Wan-Alpha++ extends Wan-Alpha (Dong et al., 2026a) to image-conditioned generation, animating a
+user-provided RGBA image with a separate image-to-video backbone (Dong et al., 2026b); BRAVER
+instead takes an ordinary RGB reference, with no alpha channel, and serves text, image, and video
+conditions with one model. RGB sticker animation lacks alpha output (Yan et al., 2024; Sinha et al.,
+2024; Yuan et al., 2025b;c). BRAVER addresses background ambiguity in ordinary RGB references
+by training on background-composited conditions paired with the original RGBA assets.
+Reference-conditioned video, insertion, and matting.
+Video models condition on a key
+frame (Blattmann et al., 2023; Xing et al., 2024; Yang et al., 2025c; Wan Team et al., 2025), subject
+identity (Yuan et al., 2025a; Liu et al., 2025a; Jiang et al., 2025; Fei et al., 2025; Hu et al., 2025; Deng
+3
+
+
+Preprint.
+RGBA Video
+Hard Render
+Random color
+VAE
+Encoder
+VAE
+Encoder
+Latent
+Fusion
+Module
+RGBA Latent
+VAE
+Decoder
+VAE
+Decoder
+RGB LoRA
+Alpha LoRA
+Trainable
+Frozen
+(a)  Reconstruction Supervision
+Hard Render
+Soft Composite
+Alpha
+(b)  Region-Wise Alpha Supervision
+Opaque core
+Boundary
+Translucent
+V
+Rh
+¯Vrgb
+α
+u
+ˆF (RGB)
+ˆα
+ˆV ↔V
+d( ˆCh, Ch)
+d( ˆCs, Cs)
+d(ˆα, α)
+d(X, Y ) = λrLrec(X, Y ) + λpLperc(X, Y ) + λsLSobel(X, Y )
+Lo = 1
+2
+∑
+d∈{x,y}⟨ρ(∇d ˆα −∇dα)⟩Rdo
+Lb = ⟨ρ(ˆα −α)⟩Rb
++ 1
+2
+∑
+d∈{x,y}⟨ρ(∇d ˆα −∇dα)⟩Rd
+b
+Ltr = ⟨ρ(ˆα −α)⟩Rs
+Figure 2: RGBA VAE training. Our RGBA VAE separately encodes RGB and alpha with a shared
+frozen encoder. A trainable latent-fusion block combines their features into a compact RGBA latent,
+from which trainable decoder adapters reconstruct foreground color and transparency. Panel (a)
+illustrates paired reconstruction comparisons: Ch and Cs denote hard-rendered and soft-composited
+RGB; hats denote predictions. All three comparisons illustrate the same translucent-wing crop.
+The comparison d combines reconstruction, perceptual, and Sobel terms with symbolic weights.
+Regional supervision compares alpha values and spatial gradients on ground-truth masks. F denotes
+foreground RGB. (§ 3.2)
+et al., 2026), or insert subjects into a target scene (Tu et al., 2025; Zhuang et al., 2025; Yang et al.,
+2026b; Kara et al., 2026). Image generators further support instance-level attribute control (Zhou
+et al., 2025) and simultaneous alignment with text and spatial conditions (Zhou et al., 2026). Such
+RGB outputs require decomposition for transparent reuse. Building on alpha compositing (Porter
+& Duff, 1984; Smith & Blinn, 1996), image matting uses trimaps or priors (Chuang et al., 2001;
+Levin et al., 2008; Xu et al., 2017), clean backgrounds (Sengupta et al., 2020), or trimap-free and
+promptable models (Ke et al., 2022; Yao et al., 2024; Li et al., 2024). Video matting estimates
+temporally coherent alpha (Lin et al., 2021; 2022; Yang et al., 2025b; 2026a; Ge et al., 2025; Lim
+et al., 2026; Shen et al., 2026); omnimatte decomposition also recovers object effects (Lu et al.,
+2021; Kasten et al., 2021; Lin et al., 2023; Lee et al., 2025; Samuel et al., 2025; Hu et al., 2026).
+Generative priors also support surface-normal estimation for transparent objects (Li et al., 2026c;d).
+Generation followed by matting must recover both foreground color and alpha from mixed RGB
+pixels. BRAVER predicts them jointly under RGBA supervision, including translucent regions and
+fine boundaries.
+3
+METHOD
+3.1
+TASK FORMULATION
+Input and output. Let c be a text specification for the animation and τ the task. The visual condition
+x is absent for T2RGBA, an ordinary RGB image for I2RGBA, or an RGB video for V2RGBA. All
+tasks predict the same output:
+y = (F, α) ∼pθ(y | c, x, τ),
+(1)
+where F is straight foreground RGB and α is alpha. Visual inputs contain their original backgrounds
+and require no user-provided matte. Images constrain appearance; videos additionally provide
+temporal evidence. The video-conditioned training task is aligned RGB-to-RGBA conversion of the
+foreground sequence.
+4
+
+
+Preprint.
+Mask
+RGB Latent
+RGBA Latent
+DiT Tokens
+Unconditioned
+Trainable
+Frozen
+Subject:
+A butterfly resting on a flower.
+Style:
+Photorealistic, translucent lace-like wings.
+Motion:
+Gradually takes flight.
+Canvas:
+Transparent background.
+Text Encoder
+Timestep
+T2RGBA
+No Reference
+I2RGBA
+RGB Image
+First Frame Known
+V2RGBA
+RGB Video
+All Frames Known
+Mask
+RGB Latent
+4 Ch
+16 Ch
+Noisy RGBA Latent
+16 Ch
+W
+H
+T
+Concat
+PatchEmbed
+DiT Tokens
+Shared
+Wan DiT
+Shared DoRA
+Task Embedding
+Input Modulation
+Iterative
+Denoising
+Clean RGBA Latent
+RGB
+Alpha
+RGB VAE
+Encoder
+RGB VAE
+Encoder
+RGBA VAE
+Decoder
+t
+mτ
+rτ
+zt
+hτ
+vθ
+eτ
+ˆz0
+ˆF
+ˆα
+Figure 3: Unified text-, image-, and video-conditioned RGBA generation. Ordinary RGB ref-
+erences enter without prior matting. Temporal masks mark no reference, a known first frame, or a
+known clip. Shared PatchEmbed and task modulation feed the Wan DiT; iterative denoising and
+the RGBA VAE decoder produce foreground and alpha videos (Eqs. 4–6). PatchEmbed is par-
+tially trainable: its condition projection is trained, while its noisy-latent projection remains frozen.
+Reference-background construction is shown separately in Figure 4. (§ 3.3)
+3.2
+RGBA AUTOENCODER
+The RGBA autoencoder defines the representation used by the video generator. Following Wan-
+Alpha (Dong et al., 2026a), it encodes foreground RGB and alpha into one 16-channel latent at each
+spatiotemporal location (Figure 2). We retain this architecture and train it with reconstruction and
+region-wise alpha supervision.
+The frozen encoder is shared across RGB and alpha calls; we train the latent-fusion module and
+decoder adapters. The base objective Lbase combines reconstruction, perceptual, and Sobel losses on
+hard-rendered RGB, soft-composited RGB, and alpha.
+Region-wise alpha supervision. We distinguish opaque interiors Ro, boundary bands Rb, and
+intrinsically translucent regions Rs using ground-truth alpha. Let e = ˆα −α and let ⟨ρ(e)⟩R denote
+the region-normalized Charbonnier error averaged over samples. In opaque interiors, we penalize
+spatial-gradient errors to suppress spurious alpha texture:
+Lo = 1
+2
+∑︂
+d∈{x,y}
+⟨ρ(∇de)⟩Rdo,
+(2)
+where ∇d is a spatial finite difference and Rd
+o contains edges whose two endpoints lie in the opaque
+core. Alpha values remain supervised by Lbase.
+Fine-grained alpha detail enhancement. FADE complements opaque-core supervision with bound-
+ary and translucent terms:
+LFADE = λb⟨ρ(e)⟩Rb + λb
+2
+∑︂
+d∈{x,y}
+⟨ρ(∇de)⟩Rd
+b + λtr⟨ρ(e)⟩Rs.
+(3)
+Here Rd
+b contains edges with at least one endpoint in the boundary band. The boundary terms
+supervise opacity and transition slopes, while the translucent term supervises intermediate alpha
+values. The complete VAE objective is Lbase + λoLo + LFADE. The coefficients λo, λb, and λtr
+weight opaque-core, boundary, and translucent supervision, respectively.
+Latent representation for generation. The encoder and fusion module together define ERGBA and
+produce the raw latent u = ERGBA(y). For DiT training, the target is z0 = N(u), where N applies
+the backbone’s channel-wise latent normalization. This compact representation carries foreground
+and alpha jointly and is patchified as one video sequence. The autoencoder is trained before DiT
+adaptation and remains frozen within each DiT training stage.
+5
+
+
+Preprint.
+3.3
+UNIFIED CONDITIONAL DIFFUSION TRANSFORMER
+With the RGBA representation fixed, we adapt the pretrained Wan DiT to predict its denoising
+velocity under text, image, or video conditioning (Figure 3).
+Noisy RGBA input. Flow matching (Lipman et al., 2023; Liu et al., 2023) interpolates between the
+clean target z0 and a sampled noise tensor ϵ as zt = (1 −t)z0 + tϵ. The DiT predicts the velocity
+v⋆= ϵ −z0 from zt and the task conditions.
+Condition construction. All tasks use the same 36-channel input projection. A frozen RGB
+VAE encoder ERGB constructs a 16-channel reference latent rτ; a four-channel temporal mask mτ
+identifies known positions. T2RGBA sets both to zero. For I2RGBA, the RGB reference occupies
+the first frame of an otherwise zero-filled pixel-space clip, which is then encoded; the temporal mask
+marks only that frame as known. V2RGBA encodes the complete reference clip and marks all frames
+as known. The mask represents temporal availability, not foreground segmentation. The projection of
+the concatenated 36-channel input is implemented as
+hτ = Pn(zt) + Pc([mτ, rτ]),
+(4)
+where Pn is the frozen noisy-latent projection and Pc is the trainable condition projection.
+Task modulation and shared adaptation. A learned task embedding eτ modulates the resulting
+tokens (Input FiLM):
+h′
+τ = hτ + sτ ⊙LN(hτ) + bτ,
+(sτ, bτ) = Wineτ.
+(5)
+A second projection WAdaLNeτ adds task-dependent residuals to the timestep modulation supplied
+to the DiT blocks. With the frozen text encoder Etext, the velocity is
+vθ(zt, t, c, x, τ) = DiTθ0,∆(h′
+τ, Etext(c), t; eτ).
+(6)
+The shared Wan DiT (Wan Team et al., 2025; Peebles & Xie, 2023; Chang et al., 2025) provides
+the video prior. The backbone weights θ0 remain frozen during joint adaptation. All three tasks
+update the same DoRA (Liu et al., 2024) parameters ∆, condition projection, and task-modulation
+parameters, following parameter-efficient post-training (Hu et al., 2022).
+3.4
+TRAINING
+The VAE supplies fixed RGBA targets for DiT adaptation. We construct RGB references from these
+targets for visual conditioning, then train the generator in two stages.
+Black
+White / gray
+Solid color
+Static scene
+Dynamic scene
+Figure 4: DEBAR backgrounds.
+One asset on varied backgrounds; a
+pan illustrates motion. (§ 3.4)
+Background-augmented references. DEBAR (DEcoupling
+Background from Asset References) constructs RGB conditions
+by compositing training assets over diverse backgrounds, fol-
+lowing compositing-based augmentation (Dwibedi et al., 2017;
+Ghiasi et al., 2021). For foreground Fr, alpha αr, and back-
+ground B, the linear-light composite is
+xB = αr ⊙Fr + (1 −αr) ⊙B.
+(7)
+I2RGBA uses the first frame of the selected window; V2RGBA
+uses the aligned clip. Backgrounds include solid colors, static
+natural scenes, and temporally coherent natural videos (Fig-
+ure 4). In every case the target remains the original RGBA asset:
+background variation affects the condition, not the desired out-
+put. The resulting RGB reference supplies x to the condition encoder, while the original RGBA clip
+supplies z0 for denoising supervision.
+Two-stage adaptation. We first adapt the pretrained Wan T2V model to RGBA targets using DoRA
+and text-only flow matching. Merging these updates into the backbone establishes a frozen RGBA
+video prior for the second stage. We then introduce fresh DoRA, the visual condition projection, and
+task modulation for joint T2RGBA, I2RGBA, and V2RGBA training. The condition projection is
+initialized from Wan’s I2V model; the noisy-latent projection retains the merged first-stage weights.
+Training objective. During joint adaptation, training alternates among the three tasks, which share
+the flow-matching objective
+LFM = E
+[︁
+w(t)∥vθ(zt, t, c, x, τ) −(ϵ −z0)∥2
+2
+]︁
+.
+(8)
+6
+
+
+Preprint.
+Table 2: VAE reconstruction evaluation. Alpha
+and premultiplied-RGB reconstruction on about
+3K validation clips, with a FADE ablation.
+PSNR in dB; best in bold. (§ 4.2)
+Table 3: Text-to-RGBA evaluation. 100 text
+prompts, white-background composites. Seed2.1
+Pro rates alignment and naturalness (1–5);
+VBench gives the rest. (§ 4.2)
+Method
+PSNR ↑
+SSIM ↑
+LPIPS ↓
+Alpha
+Wan-Alpha
+39.043
+0.99585
+0.00885
+BRAVER w/o FADE
+39.545
+0.99599
+0.00792
+BRAVER
+39.948
+0.99668
+0.00585
+Premultiplied RGB
+Wan-Alpha
+35.557
+0.97787
+0.01655
+BRAVER w/o FADE
+35.692
+0.97923
+0.01542
+BRAVER
+36.943
+0.98132
+0.01252
+Method
+Align.
+↑
+Aesth.
+↑
+Natur.
+↑
+Smooth.
+↑
+Flicker
+↑
+Wan2.1 + MatAnyone
+4.20
+0.5701
+4.82
+0.9900
+0.9874
+Wan-Alpha
+3.90
+0.5817
+4.85
+0.9930
+0.9914
+LayerFlow
+2.73
+0.4558
+2.97
+0.9666
+0.9647
+TransPixeler
+2.77
+0.4039
+3.66
+0.9830
+0.9809
+BRAVER
+4.25
+0.5969
+4.87
+0.9928
+0.9919
+Table 4: Matte-free image-to-RGBA. VBench
+scores on 100 RGB references; Ref.: I2V subject
+consistency. Baselines use automatic first-frame
+masks. (§ 4.2)
+Table 5: DiT design ablation. Simple
+backgrounds use solid colors. Ref. as in Table 4;
+α MAD (×103) uses the original 100-clip
+V2RGBA set. (§ 4.2)
+Method
+Aesth. ↑Smooth. ↑
+Ref. ↑
+RGB generation + matting
+Wan2.1-I2V + SAM2Matting
+(2025; 2026)
+0.6004
+0.9887
+0.8312
+Wan2.1-I2V + MatAnyone
+(2025; 2025b)
+0.6025
+0.9885
+0.8398
+Wan2.1-I2V + MatAnyone 2
+(2025; 2026a)
+0.6060
+0.9887
+0.8385
+Native RGBA generation
+BRAVER
+0.6266
+0.9948
+0.8560
+Variant
+T2RGBA
+Aesth. ↑
+I2RGBA
+Ref. ↑
+V2RGBA
+α MAD ↓
+Simple backgrounds
+0.5790
+0.8528
+322.251
+w/o task modulation
+0.5811
+0.8550
+41.524
+BRAVER
+0.5969
+0.8560
+31.531
+Text-only steps additionally regularize the prediction toward the frozen first-stage model, which
+serves as a teacher evaluated with the same noisy latent, text, and timestep:
+LDiT = LFM + 0.25 1[τ = T2RGBA]∥vθ −sg(vteacher)∥2
+2.
+(9)
+I2RGBA and V2RGBA use flow matching alone. Joint training uses AdamW with learning rate 10−4
+and weight decay 0.01 (10−5 for the condition and Input FiLM projections), sampling T2RGBA,
+I2RGBA, and V2RGBA at a ratio of 10:45:45.
+Inference. Given text and an optional RGB reference, the sampler integrates the predicted velocity
+from standard Gaussian noise to ˆz0. After inverse latent normalization, the frozen decoder produces
+(ˆF, ˆα) = DRGBA(N −1(ˆz0)). An external T2I model can supply the image reference without joint
+training.
+4
+EXPERIMENTS
+4.1
+SETUP
+Data and experimental settings. Training draws on VideoMatting108 (Zhang et al., 2021), Deep
+Video Matting (DVM) (Sun et al., 2021), and VideoMatte240K (Lin et al., 2021), together with
+web-collected sticker, visual-effect, and game assets curated as ALPHAELEMENTS, with asset-level
+deduplication and identity-level splits. The VAE trains its latent-fusion module and rank-128 decoder
+adapters; DiT adaptation uses rank-32 DoRA for T2RGBA, followed by fresh shared rank-64 DoRA
+for joint training with clips of at most 49 frames. Matched DiT ablations fix the RGBA VAE, while
+external generators retain their native codecs and checkpoints. Our evaluation suite covers VAE
+reconstruction and text-, image-, and video-to-RGBA generation. It comprises approximately 3K
+RGBA clips for VAE reconstruction, 100 text prompts, 100 generated RGB references with animation
+prompts, and 500 video-to-RGBA cases (250 stickers and 250 effects). Text-to-RGBA is additionally
+evaluated on an expanded set of 300 prompts and on a separate random set of 100 prompts sampled
+with three seeds. Image-to-RGBA evaluation supplies no ground-truth input mattes; baseline pipelines
+estimate their own masks when needed. Unless noted, BRAVER samples 49 frames at 640 × 640
+with the LightX2V four-step acceleration LoRA (LightX2V Contributors, 2025), UniPC, CFG 1, and
+shift 5.
+7
+
+
+Preprint.
+Prompt: A white robot in 3D cartoon toy sticker style jumps,
+spreads its arms, and lands. Transparent background.
+LayerFlow
+TransPixeler
+Wan-Alpha
+BRAVER
+Prompt: A lemon-yellow scooter in flat cartoon sticker style
+glides to the center, wheels turning. Transparent background.
+Opacity leakage
+Unwanted reflection
+Figure 5: Qualitative T2RGBA comparison. LayerFlow, TransPixeler, Wan-Alpha, and BRAVER
+generate a jumping cartoon toy robot and a gliding scooter in cartoon style from corresponding
+method-adapted prompts. Red boxes mark the robot’s eye regions across all methods and unwanted
+floor reflections in Wan-Alpha’s scooter results, where extraneous scene content is encoded in the
+generated alpha. Wan-Alpha exhibits opacity leakage in the eye regions, illustrating the local-opacity
+issue discussed in Section 1. (§ 4.3)
+Metrics. VAE reconstruction uses PSNR, SSIM (Wang et al., 2004), and LPIPS (Zhang et al., 2018)
+separately on alpha and premultiplied RGB. Text-to-RGBA evaluation follows the five dimensions of
+Wan-Alpha (Dong et al., 2026a): text alignment, aesthetic quality, naturalness, motion smoothness,
+and temporal flickering. VBench (Huang et al., 2024b) provides the aesthetic, smoothness, and
+flickering scores; Seed2.1 Pro rates subject/style alignment and naturalness from 1 to 5 under a
+shared rubric. T2RGBA and I2RGBA scores use white-background composites, following the Wan-
+Alpha protocol so that scores remain comparable with that baseline. I2RGBA additionally reports
+VBench-I2V subject consistency. Blinded human judgments assess overall visual quality and alpha
+cleanliness. Reconstruction scores apply only where spatially and temporally aligned ground truth
+exists, not to unconstrained future frames. Scores are averaged over frames within each video, and
+videos contribute equally to each mean.
+Alpha defect evaluation. A white composite can hide dirty alpha, but free generation has no unique
+per-pixel ground truth, so reference-based errors such as alpha MAD are undefined for T2RGBA
+and I2RGBA. We therefore score alpha directly in five dimensions: abnormal transparency (holes
+in regions that should be opaque), structural defects, background residue, edge defects (halos and
+aliasing in the boundary band), and temporal flicker. A vision–language judge (GPT-6.1-sol) receives
+the alpha, replicated to three channels and placed side by side with the RGB foreground, together
+with the task prompt, and scores each dimension from 1 to 5, where 5 is defect-free; a score below 3
+counts as a defect. The same model, prompt, rubric, and threshold apply to every method and task.
+We report the percentage of outputs with a defect in each dimension, and an overall alpha-quality
+score in [0, 1] derived from the same judgments.
+Video-to-RGBA metrics. With ground truth available, V2RGBA reports alpha MAD, MSE, gradient
+(GRAD), and connectivity (CONN) errors (×103) and the temporal error DTSSD, using the evaluation
+code of MatAnyone (Yang et al., 2025b). To measure reuse, each output is composited over black,
+white, colored, and natural backgrounds. Composite PSNR is computed on the full frame. Background
+leakage is the RGB MAE (×103) between the composite and the background inside the ground-truth
+transparent region (α⋆< 0.01), and halo is the RGB MAE against the ground-truth composite inside
+the boundary band (0.01 ≤α⋆≤0.99, dilated by 3 pixels); both are macro-averaged over the four
+backgrounds. Foreground fidelity compares the premultiplied foreground with ground truth by PSNR,
+SSIM, and LPIPS, and decontamination measures premultiplied-foreground, white-recomposite, and
+colored-recomposite MAE inside the same dilated band. All regions are defined by ground-truth
+alpha and shared across methods. BRAVER uses its generated foreground color. Alpha-only baselines
+8
+
+
+Preprint.
+Table 6: Video-to-RGBA evaluation on 500 cases. (a) Alpha reconstruction. (b) Compositing PSNR
+across four background types, background leakage, and halo scores. (c) Foreground fidelity and
+decontamination; MAE is RGB ×103. PSNR is in dB; arrows indicate better performance. (§ 4.2)
+(a) Alpha reconstruction
+Method
+MAD ↓
+MSE ↓
+GRAD ↓
+CONN ↓
+DTSSD ↓
+MatAnyone
+(2025b)
+106.436
+90.037
+12.215
+44.490
+4.010
+MatAnyone 2
+(2026a)
+97.344
+81.635
+9.725
+40.605
+3.534
+SAM2Matting
+(2026)
+83.738
+65.374
+13.896
+34.376
+4.996
+VideoMaMa
+(2026)
+106.723
+86.424
+11.667
+44.209
+3.843
+BRAVER
+27.677
+13.980
+7.338
+10.218
+3.806
+(b) Multi-background compositing
+PSNR (dB)
+Method
+Black ↑
+White ↑
+Colored ↑
+Natural ↑
+Leakage ↓
+Halo ↓
+MatAnyone
+(2025b)
+30.16
+29.23
+29.30
+40.56
+17.82
+91.71
+MatAnyone 2
+(2026a)
+31.73
+30.88
+30.97
+43.61
+18.31
+80.45
+SAM2Matting
+(2026)
+29.40
+29.46
+28.85
+34.87
+8.30
+85.35
+VideoMaMa
+(2026)
+28.98
+28.55
+28.34
+38.94
+16.88
+100.74
+BRAVER
+31.83
+31.73
+31.01
+42.03
+2.86
+54.11
+(c) Foreground fidelity and decontamination
+Premultiplied foreground
+Semi-transparent band MAE ↓
+Method
+PSNR ↑
+SSIM ↑
+LPIPS ↓
+Premult.
+White
+Colored
+MatAnyone
+(2025b)
+30.83
+0.8685
+0.1523
+104.43
+118.87
+104.28
+MatAnyone 2
+(2026a)
+32.75
+0.8771
+0.1331
+89.12
+108.70
+92.30
+SAM2Matting
+(2026)
+30.21
+0.8682
+0.1654
+91.75
+98.30
+88.07
+VideoMaMa
+(2026)
+29.53
+0.8511
+0.1733
+118.03
+122.31
+111.36
+BRAVER
+32.86
+0.9217
+0.0694
+55.82
+63.84
+57.24
+use the input RGB as foreground for compositing and are decontaminated with the known source
+background for the foreground metrics.
+4.2
+QUANTITATIVE RESULTS
+VAE reconstruction evaluation. On approximately 3K validation videos, the complete BRAVER
+VAE improves all six metrics over Wan-Alpha (Dong et al., 2026a), gaining 0.905 dB alpha PSNR
+and 1.386 dB premultiplied-RGB PSNR (Table 2). Removing FADE worsens all six metrics, reducing
+alpha and premultiplied-RGB PSNR by 0.403 and 1.251 dB, respectively. All variants use identical
+evaluation clips and preprocessing with native encode/decode conventions; the validation clips are
+disjoint from training by asset and parent identifiers.
+Text-to-RGBA evaluation. Table 3 compares Wan-Alpha (Dong et al., 2026a), LayerFlow (Ji
+et al., 2025), the released CogVideoX-5B (Yang et al., 2025c) TransPixeler (Wang et al., 2025a),
+and Wan2.1-T2V (Wan Team et al., 2025) + MatAnyone (Yang et al., 2025b) with automatic mask
+initialization. Under method-specific settings, BRAVER leads on the 100 prompts in alignment,
+aesthetics, naturalness, and anti-flickering. These scores measure composites, not alpha quality; alpha
+is evaluated directly in Tables 7 and 8. On the expanded 300-prompt set (Table 7a), BRAVER leads
+Wan-Alpha and Wan2.1-T2V + MatAnyone on all five quality scores and has the lowest rate in every
+alpha defect dimension. The largest gaps over Wan2.1-T2V + MatAnyone are in edge defects (2.3%
+versus 20.3%) and structural defects (0.7% versus 12.0%). Across three seeds on a separate set of
+100 prompts (Table 7b), BRAVER again leads every score and seed variation is small.
+Matte-free image-to-RGBA. On 100 shared RGB references and motion prompts, BRAVER out-
+performs Wan2.1-I2V (Wan Team et al., 2025) followed by SAM2Matting (Shen et al., 2026),
+MatAnyone (Yang et al., 2025b), or MatAnyone 2 (Yang et al., 2026a) across all three metrics (Ta-
+ble 4). Baselines use automatic BiRefNet first-frame masks and generated RGB as foreground color.
+9
+
+
+Preprint.
+Table 7: Expanded and repeated text-to-RGBA evaluation. (a) 300 prompts, one seed: quality
+scores and alpha defect rates (%). (b) A separate random set of 100 prompts sampled with three
+seeds; mean ± standard deviation across seeds. α-Q is the judge’s overall alpha-quality score in [0, 1].
+These prompt sets differ from that of Table 3, so scores are not compared across tables. (§ 4.2)
+(a) 300 prompts
+Quality ↑
+Alpha defect rate (%) ↓
+Method
+Aesth.
+Imaging
+Align.
+Natur.
+α-Q
+Abn. transp.
+Struct.
+Bg. res.
+Edge
+Flicker
+Wan2.1-T2V + MatAnyone
+0.5497
+0.5532
+4.03
+4.49
+0.9146
+8.7
+12.0
+11.3
+20.3
+3.3
+Wan-Alpha
+0.5420
+0.5162
+3.43
+4.32
+0.9787
+4.7
+1.0
+5.0
+6.3
+2.7
+BRAVER
+0.5844
+0.5783
+4.26
+4.70
+0.9913
+1.0
+0.7
+1.7
+2.3
+0.3
+(b) 100 prompts × 3 seeds
+Method
+Aesth. ↑
+Imaging ↑
+Align. ↑
+Natur. ↑
+α-Q ↑
+Wan2.1-T2V + MatAnyone
+0.5411 ± 0.0014
+0.5462 ± 0.0060
+3.92 ± 0.08
+4.34 ± 0.01
+0.9167 ± 0.0090
+Wan-Alpha
+0.5430 ± 0.0019
+0.4968 ± 0.0023
+3.26 ± 0.07
+4.37 ± 0.08
+0.9781 ± 0.0052
+BRAVER
+0.5983 ± 0.0023
+0.5594 ± 0.0039
+4.17 ± 0.09
+4.67 ± 0.08
+0.9915 ± 0.0051
+(a) I2RGBA
+(b) V2RGBA
+Prompt: A blue-white comet with a golden dust tail;
+cinematic celestial VFX; drifts as particles fade.
+RGB reference
+Wan2.1-I2V +
+SAM2Matting
+BRAVER
+Prompt: A cartoon pencil and a writing board;
+flat cartoon icon; writes "x+y=z" on the board.
+RGB video
+MatAnyone 2
+BRAVER
+Prompt: A blue-violet branching electric arc;
+cinematic energy VFX; branches flicker with sparks.
+RGB reference
+Wan2.1-I2V +
+SAM2Matting
+BRAVER
+Prompt: A white single-line heart with an arrow;
+minimal line art; draws itself from an empty canvas.
+RGB video
+MatAnyone 2
+BRAVER
+Figure 6: Qualitative I2RGBA and V2RGBA comparisons. (a) RGB-reference animation with
+Wan2.1-I2V + SAM2Matting and BRAVER. (b) Video-conditioned extraction of a pencil sticker and
+a drawn heart arrow. The shown MatAnyone 2 results omit much of the pencil asset and segments of
+the arrow. Matting baselines are initialized with a ground-truth first-frame mask. (§ 4.3)
+The Ref. score includes the reference background. Wan2.1-I2V-14B-480P samples with 40-step
+UniPC, CFG 5, and shift 3; BRAVER uses four-step sampling.
+Video-to-RGBA evaluation. The 500 cases consist of 250 sticker and 250 effect clips. BRAVER
+achieves the lowest alpha MAD, MSE, GRAD, and CONN (Table 6). It also achieves the highest
+compositing PSNR on black, white, and colored backgrounds and the lowest background leakage
+and halo scores. MatAnyone 2 leads on natural-background PSNR and DTSSD. BRAVER needs no
+first-frame mask, whereas the matting baselines receive one derived from ground truth. Its DTSSD
+(3.806) is second to MatAnyone 2 (3.534); on the 250 effect clips it is 4.175, versus 4.098 for
+VideoMaMa. With its native foreground color, BRAVER also obtains the highest premultiplied-
+foreground PSNR and SSIM, the lowest LPIPS (0.0694), and the lowest decontamination errors
+(Table 6c), even though the baselines are decontaminated with the known source background. Its
+white- and colored-recomposite errors exceed its premultiplied-foreground error by only 14.4% and
+2.5%.
+Alpha defect evaluation. Table 8 applies the defect evaluation of Section 4.1 to the 100 T2RGBA
+prompts, the 100 I2RGBA references, and the 500 V2RGBA clips. On T2RGBA, BRAVER has
+the lowest or tied-lowest rate in all five dimensions; LayerFlow’s alpha shows background residue
+on every prompt. On I2RGBA, BRAVER is lowest in four of five dimensions, the exception being
+10
+
+
+Preprint.
+Table 8: Alpha defect rates (%). Share of
+outputs scored below 3 (of 5) by the judge of
+Section 4.1 for abnormal transparency (Abn.),
+structural defects (Struct.), background residue
+(Bg.), edge defects, and temporal flicker. Best in
+bold. (§ 4.2)
+Table 9: Joint versus single-task training.
+Single-task models train on one task only, under
+the same data and optimization budget as
+BRAVER. Alpha errors are ×103; Subj./Ref.:
+subject consistency across frames and with the
+reference. Best in bold. (§ 4.2)
+Method
+Abn. ↓Struct. ↓Bg. ↓Edge ↓Flicker ↓
+(a) T2RGBA, 100 prompts
+Wan2.1 + MatAnyone
+8
+18
+12
+20
+1
+Wan-Alpha
+11
+1
+1
+2
+1
+LayerFlow
+76
+31
+100
+10
+22
+TransPixeler
+3
+5
+7
+33
+1
+BRAVER
+3
+1
+1
+1
+0
+(b) I2RGBA, 100 references
+Wan2.1 + SAM2Matting
+24
+18
+4
+4
+14
+Wan2.1 + MatAnyone
+18
+33
+8
+4
+1
+Wan2.1 + MatAnyone 2
+20
+12
+14
+3
+2
+BRAVER
+5
+3
+3
+1
+2
+(c) V2RGBA, 500 clips
+MatAnyone
+19.8
+19.2
+16.4
+15.2
+4.0
+MatAnyone 2
+17.2
+20.0
+20.4
+11.0
+7.2
+SAM2Matting
+5.4
+13.2
+6.8
+6.4
+3.8
+VideoMaMa
+2.0
+7.8
+9.0
+2.8
+2.6
+BRAVER
+1.0
+5.2
+6.2
+1.4
+2.2
+(a) T2RGBA
+Align. ↑
+Aesth. ↑
+Natur. ↑Smooth. ↑Flicker ↑
+T2RGBA only
+4.04
+0.5697
+4.72
+0.9932
+0.9920
+BRAVER
+4.25
+0.5969
+4.87
+0.9928
+0.9919
+(b) I2RGBA
+Aesth. ↑Imaging ↑
+Subj. ↑
+Ref. ↑
+I2RGBA only
+0.6176
+0.5739
+0.9665
+0.8525
+BRAVER
+0.6266
+0.5784
+0.9811
+0.8560
+(c) V2RGBA
+MAD ↓
+MSE ↓
+GRAD ↓CONN ↓DTSSD ↓
+V2RGBA only 36.859
+21.703
+11.363
+14.007
+5.043
+BRAVER
+27.677
+13.980
+7.338
+10.218
+3.806
+temporal flicker (2% versus 1% for Wan2.1-I2V + MatAnyone). The largest gaps are in abnormal
+transparency (5% versus 20–24% for the MatAnyone 2 and SAM2Matting pipelines) and structural
+defects (3% versus 18% and 33% for the SAM2Matting and MatAnyone pipelines). On V2RGBA,
+BRAVER is lowest in all five dimensions; edge defects fall to 1.4% from 6.4–15.2% for MatAnyone,
+MatAnyone 2, and SAM2Matting. The margins over SAM2Matting in background residue (6.2%
+versus 6.8%) and over VideoMaMa in edge defects (1.4% versus 2.8%) are small.
+Design ablation. Removing task
+modulation disables both Input FiLM and
+task-dependent AdaLN (Table 5).
+Solid-background-only training yields poor
+foreground separation on varied
+backgrounds, with V2RGBA alpha MAD
+of 322.251 versus 31.531 for BRAVER on
+the original 100-clip V2RGBA set.
+Human preference. We recruited 43
+participants to compare anonymized,
+left/right-randomized video pairs for
+overall visual quality and alpha cleanliness.
+Figure 7 summarizes 215 comparisons per
+baseline across five baselines: Wan-Alpha,
+LayerFlow, TransPixeler, Wan2.1 +
+MatAnyone, and Wan2.1 + SAM2Matting.
+Baseline better
+Same
+Ours better
+Overall visual
+quality
+Alpha
+cleanliness
+Text-conditioned: direct RGBA generation
+Text-conditioned: RGB generation + matting
+Image-conditioned: RGB generation + matting
+Wan-Alpha
+LayerFlow
+TransPixeler
+Wan2.1 + MatAnyone
+Wan2.1 + SAM2Matting
+67.9%
+72.1%
+87.0%
+91.6%
+92.6%
+95.8%
+63.7%
+71.2%
+78.1%
+87.9%
+Figure 7: GSB user preference.
+Good/same/bad
+judgments from 43 participants; 215 comparisons
+per baseline. Labels show the percentage preferring
+ours. (§ 4.2)
+Joint versus single-task training. We train T2RGBA-only, I2RGBA-only, and V2RGBA-only
+counterparts under the same budget (Table 9). Joint training improves text alignment, aesthetic
+quality, and naturalness on T2RGBA (4.25/0.5969/4.87 versus 4.04/0.5697/4.72), with smoothness
+and flicker within 0.0004 of the single-task model, and improves all four I2RGBA scores. For
+V2RGBA, starting from the jointly trained model lowers all five alpha errors relative to V2RGBA-
+only training, reducing MAD from 36.859 to 27.677; the gain holds on both stickers (10.685 to 5.667)
+and effects (63.033 to 49.687).
+Teacher regularization and pre-adaptation. The w/o-teacher variant shares BRAVER’s T2RGBA
+pre-adapted base, isolating teacher regularization; the w/o-pre-adaptation variant also disables the
+11
+
+
+Preprint.
+Table 10: Teacher regularization and T2RGBA pre-adaptation. w/o teacher shares BRAVER’s
+pre-adapted base; w/o pre-adaptation also disables the teacher. (a) Generation quality; Ref. as in
+Table 9. (b) V2RGBA alpha errors (×103); the BRAVER row is that of Table 6. (§ 4.2)
+(a) Generation quality
+T2RGBA ↑
+I2RGBA ↑
+Variant
+Teacher
+Pre-adapt.
+Aesth.
+Imaging
+Align.
+Natur.
+Ref.
+Aesth.
+Imaging
+w/o teacher
+–
+✓
+0.5864
+0.5377
+4.20
+4.66
+0.8525
+0.6145
+0.5647
+w/o pre-adaptation
+–
+–
+0.5898
+0.5702
+4.14
+4.78
+0.8555
+0.6215
+0.5684
+BRAVER
+✓
+✓
+0.5969
+0.5917
+4.25
+4.87
+0.8560
+0.6266
+0.5784
+(b) V2RGBA alpha errors
+Variant
+MAD ↓
+MSE ↓
+GRAD ↓
+CONN ↓
+DTSSD ↓
+w/o teacher
+27.831
+14.395
+7.693
+10.428
+3.939
+w/o pre-adaptation
+29.406
+20.854
+14.152
+13.447
+6.512
+BRAVER
+27.677
+13.980
+7.338
+10.218
+3.806
+teacher, so comparing it with w/o teacher isolates pre-adaptation (Table 10). Teacher regularization
+improves all seven quality scores, for example T2RGBA imaging quality from 0.5377 to 0.5917, and
+all five alpha errors. With the teacher disabled in both variants, pre-adaptation raises text alignment
+(4.20 versus 4.14) and improves alpha (MAD 27.831 versus 29.406), while the other quality scores
+decrease; T2RGBA imaging quality drops from 0.5702 to 0.5377. Teacher regularization thus mainly
+preserves generation quality, and pre-adaptation mainly benefits text alignment and alpha; the full
+model is best on every metric.
+4.3
+QUALITATIVE RESULTS
+Qualitative comparisons. Figures 5 and 6 compare checkerboard composites and alpha across
+sampled frames for text-, image-, and video-conditioned generation.
+Generation from T2I references. The 100 generated RGB references in Table 4 cover characters,
+products, decorative elements, fine structures, and translucent effects. Animating these GPT-image-
+2.5 (OpenAI, 2026) outputs with BRAVER evaluates the text-to-image-to-RGBA workflow without
+input mattes.
+(a) Bubbles
+RGB input
+SAM3 +
+SAM2Matting
+Comp.
+Alpha
+Frame 1
+Comp.
+Alpha
+Frame 17
+Comp.
+Alpha
+Frame 33
+Comp.
+Alpha
+Frame 49
+BRAVER
+(b) Gauze
+RGB input
+SAM3 +
+SAM2Matting
+Comp.
+Alpha
+Comp.
+Alpha
+Comp.
+Alpha
+Comp.
+Alpha
+BRAVER
+Figure 8: V2RGBA on translucent bubbles and gauze. Each case shows a representative RGB
+input at left and four output frames, with checkerboard composites and alpha side by side. Compared
+with SAM3 + SAM2Matting, BRAVER retains more graded transparency within the bubbles and
+gauze folds. (§ 4.3)
+12
+
+
+Preprint.
+Video-to-RGBA comparison. We compare BRAVER with MatAnyone 2 (Yang et al., 2026a),
+MatAnyone (Yang et al., 2025b), SAM2Matting (Shen et al., 2026), and VideoMaMa (Lim et al.,
+2026). All methods receive the same composited RGB videos; BRAVER additionally uses text,
+while the matting baselines use a first-frame binary mask defined by ground-truth alpha greater than
+1/255. Figure 6(b) shows a pencil sticker and a progressively drawn heart arrow, comparing the
+recovered foreground structure across frames. Figure 8 further compares bubbles and gauze with
+SAM3 + SAM2Matting. BRAVER preserves graded alpha within these translucent structures, while
+the baseline produces largely opaque regions.
+5
+CONCLUSION
+We presented BRAVER, a unified framework that creates reusable RGBA animations from text,
+RGB images, or RGB videos without input mattes or a separate matting stage. Region-aware alpha
+supervision, shared adaptation of a pretrained video prior, and background-diverse reference training
+let a single model handle all three tasks, and joint training benefits each of them. On text prompts,
+BRAVER produces edge defects in 2.3% of outputs versus 20.3% for RGB generation followed by
+matting; on video inputs, it reduces alpha MAD by 66.9% relative to the best baseline. Cluttered
+references, severe occlusion, and refraction still cause alpha errors. Our quantitative V2RGBA
+evaluation relies on synthetic composites, and the defect rates on a single automated judge. Future
+work includes finer foreground control, longer animations, and multiple interacting layers.
+REFERENCES
+Jingqi Bai, Jingkai Zhou, Benzhi Wang, Weihua Chen, Yang Yang, Zhen Lei, and Fan Wang. Layer-
+Animate for transparent video generation. In IEEE International Conference on Acoustics, Speech
+and Signal Processing (ICASSP), pp. 1–5, 2025. doi: 10.1109/ICASSP49660.2025.10887999.
+Andreas Blattmann, Tim Dockhorn, Sumith Kulal, Daniel Mendelevitch, Maciej Kilian, Dominik
+Lorenz, Yam Levi, Zion English, Vikram Voleti, Adam Letts, Varun Jampani, and Robin Rombach.
+Stable video diffusion: Scaling latent video diffusion models to large datasets. arXiv preprint
+arXiv:2311.15127, 2023. doi: 10.48550/arXiv.2311.15127.
+Shuning Chang, Pichao Wang, Jiasheng Tang, Fan Wang, and Yi Yang. SparseDiT: Token sparsifica-
+tion for efficient diffusion transformer. In Advances in Neural Information Processing Systems
+(NeurIPS), volume 38, 2025. doi: 10.52202/085713-3060.
+Junwen Chen, Heyang Jiang, Yanbin Wang, Keming Wu, Ji Li, Chao Zhang, Keiji Yanai, Dong Chen,
+and Yuhui Yuan. PrismLayers: Open data for high-quality multi-layer transparent image generative
+models. arXiv preprint arXiv:2505.22523, 2025.
+Xuewei Chen, Zhimin Chen, and Yiren Song. TransAnimate: Taming layer diffusion to generate
+RGBA video. In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)
+Workshops, pp. 6083–6092, 2026.
+Yung-Yu Chuang, Brian Curless, David H. Salesin, and Richard Szeliski. A Bayesian approach
+to digital matting. In IEEE Conference on Computer Vision and Pattern Recognition (CVPR),
+volume 2, pp. II–264–II–271, 2001. doi: 10.1109/CVPR.2001.990970.
+Yufan Deng, Yuanyang Yin, Xun Guo, Yizhi Wang, Zhiyuan Fang, Shenghai Yuan, Yiding Yang,
+Angtian Wang, Bo Liu, Haibin Huang, and Chongyang Ma. MAGREF: Masked guidance for
+any-reference video generation with subject disentanglement. In International Conference on
+Learning Representations (ICLR), pp. 1–32, 2026.
+Haotian Dong, Wenjing Wang, Chen Li, Jing Lyu, and Di Lin. Video generation with stable
+transparency via shiftable RGB-A distribution learner. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pp. 1885–1894, 2026a.
+Haotian Dong, Xin Wang, Wenjing Wang, Chen Li, Jing Lyu, Yan Tina Luximon, Ping Li, Wanchao
+Su, Ke Xu, and Di Lin. Wan-Alpha++: Animating a single RGBA asset into controllable transparent
+video effects. arXiv preprint arXiv:2610.26189, 2026b.
+13
+
+
+Preprint.
+Debidatta Dwibedi, Ishan Misra, and Martial Hebert. Cut, paste and learn: Surprisingly easy synthesis
+for instance detection. In IEEE International Conference on Computer Vision (ICCV), 2017. doi:
+10.1109/ICCV.2017.146.
+Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas Müller, Harry Saini, Yam
+Levi, Dominik Lorenz, Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn, Zion English,
+and Robin Rombach. Scaling rectified flow transformers for high-resolution image synthesis. In
+International Conference on Machine Learning (ICML), volume 235 of Proceedings of Machine
+Learning Research, pp. 12606–12633. PMLR, 2024.
+Zhengcong Fei, Debang Li, Di Qiu, Jiahua Wang, Yikun Dou, Rui Wang, Jingtao Xu, Mingyuan
+Fan, Guibin Chen, Yang Li, and Yahui Zhou. SkyReels-A2: Compose anything in video diffusion
+transformers. arXiv preprint arXiv:2504.02436, 2025.
+Yongtao Ge, Kangyang Xie, Guangkai Xu, Li Ke, Mingyu Liu, Longtao Huang, Hui Xue, Hao Chen,
+and Chunhua Shen. Generative video matting. In ACM SIGGRAPH Conference Papers, pp. 1–10,
+2025. doi: 10.1145/3721238.3730642.
+Golnaz Ghiasi, Yin Cui, Aravind Srinivas, Rui Qian, Tsung-Yi Lin, Ekin D. Cubuk, Quoc V. Le, and
+Barret Zoph. Simple copy-paste is a strong data augmentation method for instance segmentation.
+In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2021. doi:
+10.1109/CVPR46437.2021.00294.
+Yuwei Guo, Ceyuan Yang, Anyi Rao, Zhengyang Liang, Yaohui Wang, Yu Qiao, Maneesh Agrawala,
+Dahua Lin, and Bo Dai. AnimateDiff: Animate your personalized text-to-image diffusion models
+without specific tuning. In International Conference on Learning Representations (ICLR), 2024.
+Kyujin Han, Seungjoo Shin, and Sunghyun Cho. Explicit layer modeling for video object insertion
+and layer decomposition. arXiv preprint arXiv:2607.25802, 2026.
+Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+and Weizhu Chen. LoRA: Low-rank adaptation of large language models. In International
+Conference on Learning Representations (ICLR), 2022.
+Teng Hu, Zhentao Yu, Zhengguang Zhou, Sen Liang, Yuan Zhou, Qin Lin, and Qinglin Lu. Hun-
+yuanCustom: A multimodal-driven architecture for customized video generation. arXiv preprint
+arXiv:2505.04512, 2025.
+Yihan Hu, Xuelin Chen, and Xiaodong Cun. EasyOmnimatte: Taming pretrained inpainting diffusion
+models for end-to-end video layered decomposition. In IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pp. 43341–43351, 2026.
+Dingbang Huang, Wenbo Li, Yifei Zhao, Xinyu Pan, Yanhong Zeng, and Bo Dai. PSDiffusion:
+Harmonized multi-layer image generation via layout and appearance alignment. In IEEE/CVF
+Winter Conference on Applications of Computer Vision (WACV), pp. 3233–3242, 2026. doi:
+10.1109/WACV61042.2026.00316.
+Junjia Huang, Pengxiang Yan, Jinhang Cai, Jiyang Liu, Zhao Wang, Yitong Wang, Xinglong Wu,
+and Guanbin Li. DreamLayer: Simultaneous multi-layer generation via diffusion model. In
+IEEE/CVF International Conference on Computer Vision (ICCV), pp. 3357–3366, 2025. doi:
+10.1109/ICCV51701.2025.00321.
+Runhui Huang, Kaixin Cai, Jianhua Han, Xiaodan Liang, Renjing Pei, Guansong Lu, Songcen
+Xu, Wei Zhang, and Hang Xu. LayerDiff: Exploring text-guided multi-layered composable
+image synthesis via layer-collaborative diffusion model. In European Conference on Computer
+Vision (ECCV), volume 15134 of Lecture Notes in Computer Science, pp. 144–160, 2024a. doi:
+10.1007/978-3-031-73116-7_9.
+Ziqi Huang, Yinan He, Jiashuo Yu, Fan Zhang, Chenyang Si, Yuming Jiang, Yuanhan Zhang, Tianxing
+Wu, Qingyang Jin, Nattapol Chanpaisit, Yaohui Wang, Xinyuan Chen, Limin Wang, Dahua Lin,
+Yu Qiao, and Ziwei Liu. VBench: Comprehensive benchmark suite for video generative models.
+In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pp. 21807–21818,
+2024b. doi: 10.1109/CVPR52733.2024.02060.
+14
+
+
+Preprint.
+Sihui Ji, Hao Luo, Xi Chen, Yuanpeng Tu, Yiyang Wang, and Hengshuang Zhao. LayerFlow: A
+unified model for layer-aware video generation. In ACM SIGGRAPH Conference Papers, pp. 1–10,
+2025. doi: 10.1145/3721238.3730662.
+Zeyinzi Jiang, Zhen Han, Chaojie Mao, Jingfeng Zhang, Yulin Pan, and Yu Liu. VACE: All-in-one
+video creation and editing. In IEEE/CVF International Conference on Computer Vision (ICCV),
+pp. 17191–17202, 2025. doi: 10.1109/ICCV51701.2025.01597.
+Kyoungkook Kang, Gyujin Sim, Geonung Kim, Donguk Kim, Seungho Nam, and Sunghyun Cho.
+LayeringDiff: Layered image synthesis via generation, then disassembly with generative knowl-
+edge. arXiv preprint arXiv:2501.01197, 2025.
+Ozgur Kara, Yujia Chen, Ming-Hsuan Yang, James M. Rehg, Wen-Sheng Chu, and Du Tran. Layer-
+aware video composition via split-then-merge. In European Conference on Computer Vision
+(ECCV), volume 17028 of Lecture Notes in Computer Science, pp. 110–130, 2026. doi: 10.1007/
+978-3-032-37624-4_7.
+Yoni Kasten, Dolev Ofri, Oliver Wang, and Tali Dekel. Layered neural atlases for consistent video
+editing. ACM Transactions on Graphics, 40(6), 2021. doi: 10.1145/3478513.3480546.
+Zhanghan Ke, Jiayu Sun, Kaican Li, Qiong Yan, and Rynson W. H. Lau. MODNet: Real-time trimap-
+free portrait matting via objective decomposition. In AAAI Conference on Artificial Intelligence
+(AAAI), volume 36, pp. 1140–1147, 2022. doi: 10.1609/aaai.v36i1.19999.
+Yao-Chih Lee, Erika Lu, Sarah Rumbley, Michal Geyer, Jia-Bin Huang, Tali Dekel, and Forrester
+Cole. Generative omnimatte: Learning to decompose video into layers. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pp. 12522–12532, 2025. doi: 10.1109/
+CVPR52734.2025.01168.
+Anat Levin, Dani Lischinski, and Yair Weiss. A closed-form solution to natural image matting.
+IEEE Transactions on Pattern Analysis and Machine Intelligence, 30(2):228–242, 2008. doi:
+10.1109/TPAMI.2007.1177.
+Baolu Li, Yiming Zhang, Qinghe Wang, Liqian Ma, Xiaoyu Shi, Xintao Wang, Pengfei Wan, Zhenfei
+Yin, Yunzhi Zhuge, Huchuan Lu, and Xu Jia. VFXMaster: Unlocking dynamic visual effect
+generation via in-context learning. In ACM SIGGRAPH Conference Papers, pp. 1–9. ACM, 2026a.
+doi: 10.1145/3799902.3811208.
+Guangzhao Li, Kangrui Cen, Baixuan Zhao, Yi Xin, Siqi Luo, Guangtao Zhai, Lei Zhang, and
+Xiaohong Liu. LayerT2V: A unified multi-layer video generation framework. In International
+Conference on Machine Learning (ICML), 2026b. URL https://layert2v.github.io/.
+Jiachen Li, Jitesh Jain, and Humphrey Shi.
+Matting anything.
+In IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR) Workshops, pp. 1775–1785, 2024.
+doi:
+10.1109/CVPRW63382.2024.00184.
+Menghao Li, Zhenghao Zhang, Junchao Liao, Long Qin, and Weizhi Wang.
+TransVDM:
+Motion-constrained video diffusion model for transparent video synthesis. In IEEE Interna-
+tional Conference on Acoustics, Speech and Signal Processing (ICASSP), pp. 1–5, 2025. doi:
+10.1109/ICASSP49660.2025.10889873.
+Mingwei Li, Hehe Fan, and Yi Yang. TransNormal: Dense visual semantics for diffusion-based
+transparent object normal estimation. arXiv preprint arXiv:2602.00839, 2026c. doi: 10.48550/
+arXiv.2602.00839.
+Mingwei Li, Yi Yang, and Hehe Fan. TransNormal-2: Geometry-grounded rectified flow with
+edge-aware decoding for precise normal estimation. arXiv preprint arXiv:2609.06665, 2026d. doi:
+10.48550/arXiv.2609.06665.
+Zhe Li, Honghao Qiao, Zhixin Xu, Qijie Wang, Bo Peng, and Dawei Li. Alpha as an efficiency signal:
+Visibility-routed RGBA image-to-video generation. arXiv preprint arXiv:2608.09355, 2026e.
+LightX2V Contributors. LightX2V: Light video generation inference framework, 2025.
+15
+
+
+Preprint.
+Sangbeom Lim, Seoung Wug Oh, Jiahui Huang, Heeji Yoon, Seungryong Kim, and Joon-Young
+Lee. VideoMaMa: Mask-guided video matting via generative prior. In IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pp. 3845–3855, 2026.
+Geng Lin, Chen Gao, Jia-Bin Huang, Changil Kim, Yipeng Wang, Matthias Zwicker, and Ayush Saraf.
+OmnimatteRF: Robust omnimatte with 3D background modeling. In IEEE/CVF International
+Conference on Computer Vision (ICCV), pp. 23471–23480, 2023.
+Shanchuan Lin, Andrey Ryabtsev, Soumyadip Sengupta, Brian L. Curless, Steven M. Seitz, and
+Ira Kemelmacher-Shlizerman. Real-time high-resolution background matting. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition (CVPR), 2021. doi: 10.1109/CVPR46437.
+2021.00865.
+Shanchuan Lin, Linjie Yang, Imran Saleemi, and Soumyadip Sengupta. Robust high-resolution video
+matting with temporal guidance. In IEEE/CVF Winter Conference on Applications of Computer
+Vision (WACV), 2022. doi: 10.1109/WACV51458.2022.00319.
+Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching
+for generative modeling. In International Conference on Learning Representations (ICLR), 2023.
+Lijie Liu, Tianxiang Ma, Bingchuan Li, Zhuowei Chen, Jiawei Liu, Gen Li, Siyu Zhou, Qian He,
+and Xinglong Wu. Phantom: Subject-consistent video generation via cross-modal alignment. In
+IEEE/CVF International Conference on Computer Vision (ICCV), pp. 14951–14961, 2025a. doi:
+10.1109/ICCV51701.2025.01387.
+Shih-Yang Liu, Chien-Yi Wang, Hongxu Yin, Pavlo Molchanov, Yu-Chiang Frank Wang, Kwang-Ting
+Cheng, and Min-Hung Chen. DoRA: Weight-decomposed low-rank adaptation. In International
+Conference on Machine Learning (ICML), volume 235 of Proceedings of Machine Learning
+Research, pp. 32100–32121. PMLR, 2024.
+Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and
+transfer data with rectified flow. In International Conference on Learning Representations (ICLR),
+2023.
+Xinyu Liu, Ailing Zeng, Wei Xue, Harry Yang, Wenhan Luo, Qifeng Liu, and Yike Guo. VFX
+creator: Animated visual effect generation with controllable diffusion transformer. arXiv preprint
+arXiv:2502.05979, 2025b.
+Erika Lu, Forrester Cole, Tali Dekel, Andrew Zisserman, William T. Freeman, and Michael Rubinstein.
+Omnimatte: Associating objects and their effects in video. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2021. doi: 10.1109/CVPR46437.2021.00448.
+Fangyuan Mao, Aiming Hao, Jintao Chen, Dongxia Liu, Xiaokun Feng, Jiashu Zhu, Meiqi Wu,
+Chubin Chen, Jiahong Wu, and Xiangxiang Chu. Omni-Effects: Unified and spatially-controllable
+visual effects generation. In AAAI Conference on Artificial Intelligence (AAAI), volume 40, pp.
+7927–7935, 2026. doi: 10.1609/aaai.v40i10.37737.
+Ryugo Morita, Stanislav Frolov, Brian Bernhard Moser, Takahiro Shirakawa, Ko Watanabe, Andreas
+Dengel, and Jinjia Zhou. TKG-DM: Training-free chroma key content generation diffusion model.
+In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pp. 13031–13040,
+2025. doi: 10.1109/CVPR52734.2025.01216.
+OpenAI. Introducing ChatGPT Images 2.5, September 2026. URL https://openai.com/
+index/introducing-chatgpt-images-2-5/.
+William Peebles and Saining Xie. Scalable diffusion models with transformers. In IEEE/CVF
+International Conference on Computer Vision (ICCV), pp. 4195–4205, 2023.
+Dustin Podell, Zion English, Kyle Lacey, Andreas Blattmann, Tim Dockhorn, Jonas Müller, Joe
+Penna, and Robin Rombach. SDXL: Improving latent diffusion models for high-resolution image
+synthesis. In International Conference on Learning Representations (ICLR), 2024.
+Thomas Porter and Tom Duff. Compositing digital images. In Proceedings of ACM SIGGRAPH, pp.
+253–259, 1984. doi: 10.1145/800031.808606.
+16
+
+
+Preprint.
+Yifan Pu, Yiming Zhao, Zhicong Tang, Ruihong Yin, Haoxing Ye, Yuhui Yuan, Dong Chen, Jianmin
+Bao, Sirui Zhang, Yanbin Wang, Lin Liang, Lijuan Wang, Ji Li, Xiu Li, Zhouhui Lian, Gao Huang,
+and Baining Guo. ART: Anonymous region transformer for variable multi-layer transparent image
+generation. In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pp.
+7952–7962, 2025. doi: 10.1109/CVPR52734.2025.00745.
+Fabio Quattrini, Vittorio Pippi, Silvia Cascianelli, and Rita Cucchiara. Alfie: Democratising RGBA
+image generation with no $$$. In European Conference on Computer Vision (ECCV) Workshops,
+volume 15627 of Lecture Notes in Computer Science, pp. 38–55. Springer, 2025. doi: 10.1007/
+978-3-031-92808-6_3.
+Dvir Samuel, Matan Levy, Nir Darshan, Gal Chechik, and Rami Ben-Ari. OmnimatteZero: Fast
+training-free omnimatte with pre-trained video diffusion models. In ACM SIGGRAPH Asia
+Conference Papers, pp. 1–11, 2025. doi: 10.1145/3757377.3763917.
+Soumyadip Sengupta, Vivek Jayaram, Brian Curless, Steven M. Seitz, and Ira Kemelmacher-
+Shlizerman. Background matting: The world is your green screen. In IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2020. doi: 10.1109/CVPR42600.2020.00236.
+Ruiqi Shen, Guangquan Jie, Chang Liu, and Henghui Ding. SAM2Matting: Generalized image and
+video matting. In European Conference on Computer Vision (ECCV), pp. 295–313, 2026. doi:
+10.1007/978-3-032-37132-4_17.
+Animesh Sinha, Bo Sun, Anmol Kalia, Arantxa Casanova, Elliot Blanchard, David Yan, Winnie
+Zhang, Tony Nelli, Jiahui Chen, Hardik Shah, Licheng Yu, Mitesh Kumar Singh, Ankit Ramchan-
+dani, Maziar Sanjabi, Sonal Gupta, Amy Bearman, and Dhruv Mahajan. Text-to-sticker: Style
+tailoring latent diffusion models for human expression. In European Conference on Computer
+Vision (ECCV), volume 15128 of Lecture Notes in Computer Science, pp. 36–52. Springer Nature
+Switzerland, 2024. doi: 10.1007/978-3-031-72897-6_3.
+Alvy Ray Smith and James F. Blinn. Blue screen matting. In Proceedings of ACM SIGGRAPH, pp.
+259–268, 1996. doi: 10.1145/237170.237263.
+Yanan Sun, Guanzhi Wang, Qiao Gu, Chi-Keung Tang, and Yu-Wing Tai. Deep video matting via
+spatio-temporal alignment and aggregation. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pp. 6975–6984, 2021. doi: 10.1109/CVPR46437.2021.00690.
+Yuanpeng Tu, Hao Luo, Xi Chen, Sihui Ji, Xiang Bai, and Hengshuang Zhao. VideoAnydoor:
+High-fidelity video object insertion with precise motion control. In ACM SIGGRAPH Conference
+Papers, pp. 1–11. ACM, 2025. doi: 10.1145/3721238.3730647.
+Petru-Daniel Tudosiu, Yongxin Yang, Shifeng Zhang, Fei Chen, Steven McDonagh, Gerasimos
+Lampouras, Ignacio Iacobacci, and Sarah Parisot. MULAN: A multi layer annotated dataset for
+controllable text-to-image generation. In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pp. 22413–22422, 2024. doi: 10.1109/CVPR52733.2024.02115.
+Wan Team, Ang Wang, Baole Ai, Bin Wen, Chaojie Mao, Chen-Wei Xie, Di Chen, Feiwu Yu,
+Haiming Zhao, Jianxiao Yang, Jianyuan Zeng, Jiayu Wang, Jingfeng Zhang, Jingren Zhou, Jinkai
+Wang, Jixuan Chen, Kai Zhu, Kang Zhao, Keyu Yan, Lianghua Huang, Mengyang Feng, Ningyi
+Zhang, Pandeng Li, Pingyu Wu, Ruihang Chu, Ruili Feng, Shiwei Zhang, Siyang Sun, Tao Fang,
+Tianxing Wang, Tianyi Gui, Tingyu Weng, Tong Shen, Wei Lin, Wei Wang, Wei Wang, Wenmeng
+Zhou, Wente Wang, Wenting Shen, Wenyuan Yu, Xianzhong Shi, Xiaoming Huang, Xin Xu, Yan
+Kou, Yangyu Lv, Yifei Li, Yijing Liu, Yiming Wang, Yingya Zhang, Yitong Huang, Yong Li, You
+Wu, Yu Liu, Yulin Pan, Yun Zheng, Yuntao Hong, Yupeng Shi, Yutong Feng, Zeyinzi Jiang, Zhen
+Han, Zhi-Fan Wu, and Ziyu Liu. Wan: Open and advanced large-scale video generative models.
+arXiv preprint arXiv:2503.20314, 2025. doi: 10.48550/arXiv.2503.20314.
+Luozhou Wang, Yijun Li, Zhifei Chen, Jui-Hsien Wang, Zhifei Zhang, He Zhang, Zhe Lin, and Ying-
+Cong Chen. TransPixeler: Advancing text-to-video generation with transparency. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition (CVPR), pp. 18229–18239, 2025a. doi:
+10.1109/CVPR52734.2025.01699.
+17
+
+
+Preprint.
+Zhou Wang, Alan C. Bovik, Hamid R. Sheikh, and Eero P. Simoncelli. Image quality assessment:
+From error visibility to structural similarity. IEEE Transactions on Image Processing, 13(4):
+600–612, 2004. doi: 10.1109/TIP.2003.819861.
+Zile Wang, Hao Yu, Jiabo Zhan, and Chun Yuan.
+AlphaVAE: Unified end-to-end RGBA im-
+age reconstruction and generation with alpha-aware representation learning.
+arXiv preprint
+arXiv:2507.09308, 2025b.
+Jinbo Xing, Menghan Xia, Yong Zhang, Haoxin Chen, Wangbo Yu, Hanyuan Liu, Gongye Liu,
+Xintao Wang, Ying Shan, and Tien-Tsin Wong. DynamiCrafter: Animating open-domain images
+with video diffusion priors. In European Conference on Computer Vision (ECCV), volume 15104
+of Lecture Notes in Computer Science, pp. 399–417, 2024. doi: 10.1007/978-3-031-72952-2_23.
+Ning Xu, Brian Price, Scott Cohen, and Thomas Huang. Deep image matting. In IEEE Conference
+on Computer Vision and Pattern Recognition (CVPR), 2017. doi: 10.1109/CVPR.2017.41.
+David Yan, Winnie Zhang, Luxin Zhang, Anmol Kalia, Dingkang Wang, Ankit Ramchandani, Miao
+Liu, Albert Pumarola, Edgar Schoenfeld, Elliot Blanchard, Krishna Narni, Yaqiao Luo, Lawrence
+Chen, Guan Pang, Ali Thabet, Peter Vajda, Amy Bearman, and Licheng Yu. Animated stickers:
+Bringing stickers to life with video diffusion. arXiv preprint arXiv:2402.06088, 2024.
+Jinrui Yang, Qing Liu, Yijun Li, Soo Ye Kim, Daniil Pakhomov, Mengwei Ren, Jianming Zhang,
+Zhe Lin, Cihang Xie, and Yuyin Zhou. Generative image layer decomposition with visual effects.
+In IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pp. 7643–7653,
+2025a. doi: 10.1109/CVPR52734.2025.00716.
+Peiqing Yang, Shangchen Zhou, Jixin Zhao, Qingyi Tao, and Chen Change Loy. MatAnyone: Stable
+video matting with consistent memory propagation. In IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pp. 7299–7308, 2025b. doi: 10.1109/CVPR52734.2025.00684.
+Peiqing Yang, Shangchen Zhou, Kai Hao, and Qingyi Tao. MatAnyone 2: Scaling video matting via
+a learned quality evaluator. In IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pp. 37476–37485, 2026a.
+Shuzhou Yang, Xiaoyu Li, Xiaodong Cun, Guangzhi Wang, Lingen Li, Ying Shan, and Jian Zhang.
+GenCompositor: Generative video compositing with diffusion transformer. In International
+Conference on Learning Representations (ICLR), pp. 65477–65501, 2026b.
+Zhuoyi Yang, Jiayan Teng, Wendi Zheng, Ming Ding, Shiyu Huang, Jiazheng Xu, Yuanming Yang,
+Wenyi Hong, Xiaohan Zhang, Guanyu Feng, Da Yin, Yuxuan Zhang, Weihan Wang, Yean Cheng,
+Bin Xu, Xiaotao Gu, Yuxiao Dong, and Jie Tang. CogVideoX: Text-to-video diffusion models with
+an expert transformer. In International Conference on Learning Representations (ICLR), 2025c.
+Jingfeng Yao, Xinggang Wang, Shusheng Yang, and Baoyuan Wang. ViTMatte: Boosting image
+matting with pre-trained plain vision transformers. Information Fusion, 103:102091, 2024. doi:
+10.1016/j.inffus.2023.102091.
+Shengming Yin, Zekai Zhang, Zecheng Tang, Kaiyuan Gao, Xiao Xu, Kun Yan, Jiahao Li, Yilei
+Chen, Yuxiang Chen, Heung-Yeung Shum, Lionel M. Ni, Junyang Lin, and Chenfei Wu. Qwen-
+Image-Layered: Towards inherent editability via layer decomposition. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pp. 16196–16205, 2026.
+Shenghai Yuan, Jinfa Huang, Xianyi He, Yunyang Ge, Yujun Shi, Liuhan Chen, Jiebo Luo, and
+Li Yuan. Identity-preserving text-to-video generation by frequency decomposition. In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition (CVPR), pp. 12978–12988, 2025a. doi:
+10.1109/CVPR52734.2025.01211.
+Zhiqiang Yuan, Jiapei Zhang, Ying Deng, Yeshuang Zhu, Jie Zhou, and Jinchao Zhang. VSD2M:
+Large-scale vision-language sticker dataset for multi-frame animated sticker generation. In IEEE
+International Conference on Multimedia and Expo (ICME), pp. 1–6, 2025b.
+doi: 10.1109/
+ICME59968.2025.11209368.
+18
+
+
+Preprint.
+Zhiqiang Yuan, Ting Zhang, Peixiang Luo, Ying Deng, Jiapei Zhang, Zexi Jia, Jinchao Zhang, and Jie
+Zhou. RDTF: Resource-efficient dual-mask training framework for multi-frame animated sticker
+generation. arXiv preprint arXiv:2503.17735, 2025c.
+Fei Zhang, Zijian Zhou, Bohao Tang, Sen He, Hang Li, Zhe Wang, Soubhik Sanyal, Pengfei
+Liu, Viktar Atliha, Tao Xiang, Mengmeng Xu, and Semih Günel. TransText: Alpha-as-RGB
+representation for transparent text animation. In ACM International Conference on Multimedia
+(MM), 2026.
+Lvmin Zhang and Maneesh Agrawala. Transparent image layer diffusion using latent transparency.
+ACM Transactions on Graphics, 43(4):100:1–100:15, 2024. doi: 10.1145/3658150.
+Richard Zhang, Phillip Isola, Alexei A. Efros, Eli Shechtman, and Oliver Wang. The unreasonable
+effectiveness of deep features as a perceptual metric. In IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pp. 586–595, 2018. doi: 10.1109/CVPR.2018.00068.
+Ting Zhang, Zhiqiang Yuan, Yeshuang Zhu, Jie Zhou, and Jinchao Zhang.
+ILDiff: Generate
+transparent animated stickers by implicit layout distillation. In IEEE International Conference on
+Acoustics, Speech and Signal Processing (ICASSP), pp. 1–5, 2025. doi: 10.1109/ICASSP49660.
+2025.10888420.
+Xinyang Zhang, Wentian Zhao, Xin Lu, and Jeff Chien. Text2Layer: Layered image generation using
+latent diffusion model. arXiv preprint arXiv:2307.09781, 2023.
+Yunke Zhang, Chi Wang, Miaomiao Cui, Peiran Ren, Xuansong Xie, Xian-sheng Hua, Hujun Bao,
+Qixing Huang, and Weiwei Xu. Attention-guided temporally coherent video object matting. In
+ACM International Conference on Multimedia (MM), pp. 5128–5137, 2021. doi: 10.1145/3474085.
+3475623.
+Dewei Zhou, Mingwei Li, Zongxin Yang, and Yi Yang. DreamRenderer: Taming multi-instance
+attribute control in large-scale text-to-image models. In IEEE/CVF International Conference on
+Computer Vision (ICCV), 2025.
+Dewei Zhou, Mingwei Li, Zongxin Yang, Yu Lu, Yunqiu Xu, Zhizhong Wang, Zeyi Huang, and
+Yi Yang. BideDPO: Conditional image generation with simultaneous text and condition alignment.
+In International Conference on Learning Representations (ICLR), 2026.
+Shaobin Zhuang, Zhipeng Huang, Binxin Yang, Ying Zhang, Fangyikang Wang, Canmiao Fu, Chong
+Sun, Zheng-Jun Zha, Chen Li, and Yali Wang. Get in video: Add anything you want to the video.
+arXiv preprint arXiv:2503.06268, 2025.
+19

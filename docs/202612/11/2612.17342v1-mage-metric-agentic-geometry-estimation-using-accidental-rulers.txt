@@ -1,0 +1,3799 @@
+MAGE: Metric Agentic Geometry Estimation using Accidental Rulers
+Guangzhao He1,2
+Linyi Jin1
+Pratul P. Srinivasan1
+Hadar Averbuch-Elor2
+Wei-Chiu Ma2
+George Kopanas1
+Noah Snavely1
+Aleksander Hoły´nski1
+Jonathan T. Barron1
+Philipp Henzler1
+Dor Verbin1
+1Google DeepMind
+2Cornell University
+https://guangzhaohe.com/mage
+mutcd.fhwa.dot.gov
+ONE WAY sign
+width 0.91 m
+height 0.30 m
+mutcd.fhwa.dot.gov
+traffic drum
+width 0.46 m
+mutcd.fhwa.dot.gov
+barricade
+height 0.91 m
+nyc.gov
+This building can be identified as the Armed Forces
+Recruiting Station on the Times Square median at 43rd St.
+The 1999 opening release: the station is "encircled by two
+neon 35-foot American flags".
+LED flags replaced them on the same facades in 2011
+with no new size published, so 35 ft is approximate.
+recruiting station flag
+width 10.7 m
+investor.conedison.com
+This is a manhole cover in Times Square, and city covers come
+in a standard size.
+A release about a special Times Square cover says it is the size
+of "a standard 32-inch diameter manhole cover".
+manhole cover
+width 0.81 m
+ledsmagazine.com
+This sign has been rebuilt several times.
+The photo is from Dec 2012: before the 2017 robotic
+3D sign. The red swoosh matches the 2004
+Daktronics can display.
+That display is 44 by 65 ft. It is taller than wide in
+the photo, so 65 ft is the height.
+Coca-Cola sign
+width 13.4 m
+height 19.8 m
+en.wikipedia.org
+pedestrians
+height 1.75 / 1.61 m
+Figure 1. Accidental rulers. Real-world captured images often contain objects whose size follows a specific distribution which can be
+retrieved from the Internet. We use such objects and their distributions as accidental rulers to ground scene geometry in metric scale. Here,
+we show a point cloud and identify a rich set of objects which can serve as accidental rulers. The boxes show object images and size
+information automatically retrieved from different websites using a pipeline based on vision-language models.
+Abstract
+Modern geometry estimation models can reliably recover
+relative scene geometry from an image or video, but often
+struggle to accurately estimate its metric scale. Learning
+to estimate scale accurately requires large amounts of real-
+world data, which are difficult to collect outside of controlled
+indoor environments or driving vehicles. As a result, current
+metric depth estimators rely heavily on synthetic datasets or
+narrow sensor domains, causing severe generalization er-
+rors when applied to arbitrary and unconstrained real-world
+inputs. In this work, we unlock vast quantities of in-the-wild
+supervision by leveraging accidental rulers—objects present
+in images and videos, whose physical dimensions are known
+or can be found on the Internet. To utilize these cues, we
+introduce an agentic pipeline that automatically identifies
+these rulers, retrieves their physical size distributions, and
+uses them as scale references to convert relative geometry
+into accurate metric depth. Using this pipeline, we curate a
+diverse metric depth dataset of 100K frames derived from 2.3
+million video clips, and use it to train a monocular metric
+depth model. Our model outperforms existing state-of-the-
+art baselines, reducing average absolute relative error by
+24.2% on standard metric depth benchmarks across a varied
+collection of indoor and outdoor datasets, demonstrating
+that our agentic data curation pipeline offers a highly effec-
+1
+arXiv:2612.17342v1  [cs.CV]  10 Dec 2026
+
+
+tive approach to obtaining scalable 3D vision training data
+grounded in real-world metric scale.
+1. Introduction
+Recovering 3D geometry at true metric scale from visual
+input remains a long-standing challenge in computer vision,
+with broad applications in robotics [19, 51], spatial under-
+standing [9, 12], and visual generation [47, 107]. Multi-view
+reconstruction methods [34, 45, 61, 76] can recover accu-
+rate relative 3D structure, but perspective camera projection
+leaves global scale inherently ambiguous without calibrated
+stereo baselines [75] or auxiliary sensors [5].
+Recent learning-based models [3, 42, 46, 65, 105] have
+made substantial progress in estimating metric scene geom-
+etry, but their scale predictions remain brittle when tested
+outside their training domains and they often fail to gener-
+alize to diverse scenes. This fundamental limitation stems
+from the nature of scale ambiguity: while geometric con-
+straints such as parallelism, orthogonality, and vanishing
+lines [28] provide strong cues for relative geometry, opti-
+cal cues cannot reveal whether a scene spans millimeters or
+kilometers. Scale can only be disambiguated from images
+and videos by considering their semantics, which can be
+resolved, for example, by knowledge of the sizes of objects
+in the scene.
+Supervising this semantic scale is severely bottlenecked
+by existing data. While synthetic datasets [14, 72, 94, 113]
+provide accurate geometric supervision, models trained on
+them struggle to generalize to real data due to severe domain
+gaps. Conversely, capturing real-world metric depth requires
+specialized, expensive sensor rigs (such as LiDAR scan-
+ners or RGB-D cameras) [1, 85, 103], restricting existing
+datasets to narrow domains like autonomous driving [21, 83]
+or indoor scenes [11, 79]. Existing Internet videos, on the
+other hand, offer boundlessly scalable and diverse real-world
+imagery, but they typically lack metric-scale labels.
+In this work, we unlock large-scale metric supervision
+from in-the-wild Internet videos by using incidental physi-
+cal objects already present in captured scenes as measure-
+ments of metric scale. Our key insight is that unconstrained
+video footage is densely populated with recognizable ob-
+jects whose physical dimensions are standardized or well-
+documented. For example, a particular laptop model has
+known dimensions searchable on manufacturer catalogs,
+while an adult person’s height follows a well-documented
+population distribution. Because these objects incidentally
+provide the missing metric reference for the entire scene, we
+name them accidental rulers.
+Leveraging accidental rulers at scale, however, requires
+solving a highly non-trivial problem: objects must be reliably
+detected and segmented, their image dimensions labeled,
+their metric sizes retrieved from the Internet, and a single
+consistent metric scale estimated across the entire scene. To
+this end, we design an agentic pipeline to discover appropri-
+ate objects in images and find their size distributions on the
+Internet to construct a posterior distribution over possible
+scene scales. We then solve for the maximum a posteriori
+estimate for the metric scale of each scene.
+We combine this pipeline with multi-view relative geom-
+etry and camera foundation models, processing 2.3 million
+candidate unlabeled videos. We enforce geometric consis-
+tency and scale-uncertainty filtering to curate RulerDepth-
+100K, a dataset of 100K high-quality images with metric
+depth annotations.
+Finally, we train an amortized feed-
+forward monocular metric depth model, MAGE, on this
+dataset. Efficiently processing a single RGB image without
+relying on agents or web access, our model significantly
+outperforms all state-of-the-art metric depth estimators on
+average across seven real-world datasets.
+Our main contributions are:
+1. Accidental rulers and agentic pipeline: We introduce a
+scalable agentic pipeline that identifies accidental rulers,
+retrieves their real-world size distributions, and infers a
+consistent scene scale via maximum a posteriori estima-
+tion.
+2. RulerDepth-100K dataset: We curate a large-scale,
+highly diverse dataset of 100K real-world images with ac-
+curate metric depth annotations, filtered from 2.3 million
+candidate unlabeled videos.
+3. State-of-the-art amortized depth model: We train an
+efficient monocular metric depth model that distills the
+agentic supervision into a feed-forward model, outper-
+forming existing state-of-the-art baselines on average
+across diverse indoor and outdoor metric depth bench-
+marks.
+2. Related work
+Data-driven depth estimation.
+Early supervised meth-
+ods learned to predict depth from monocular image cues
+and their spatial relationships [74].
+Convolutional net-
+works later learned to combine global depth prediction with
+local refinement [16].
+To generalize beyond individual
+training domains, MiDaS enables training across datasets
+with incompatible depth annotations through scale and
+shift invariant supervision [70, 71], while Depth Anything
+and Depth Anything V2 further expand training through
+pseudo labeling [99, 100].
+To predict depth at metric
+scale, methods use metric prediction heads [2], explicitly
+account for camera variation [33, 63, 65], or extend rel-
+ative point map prediction [91, 93] with a separate scale
+estimate [92]. Alongside scale recovery, recent methods
+improve geometric detail through high resolution process-
+ing, sparse 3D refinement, and implicit depth representa-
+tions [3, 42, 105]. More recently, methods adapt pretrained
+generative models for more generalizable depth estima-
+2
+
+
+tion [20, 24, 26, 39, 52, 89]. Beyond single images, Depth
+Anything 3 and VGGT jointly predict geometry and cam-
+eras from multiple views [40, 46, 86, 87]. ZipMap scales
+reconstruction through test time training [36], and Metri-
+cAnything scales metric depth supervision across heteroge-
+neous sources [98]. Despite strong relative geometry pre-
+dictions, accurate metric scale estimation remains challeng-
+ing, mostly due to limited real-world metric supervision.
+We address this data bottleneck by introducing an agen-
+tic pipeline to extract metric supervision from in-the-wild
+videos, curating a metric depth dataset and training a model
+that substantially outperforms existing methods in metric
+depth estimation.
+Size distributions and physical cues.
+Beyond learned
+metric depth estimation directly from available metric
+datasets, many works have explored using size distribu-
+tions and physical cues for scene measurements. Crim-
+inisi et al. [10] combine vanishing geometry with refer-
+ence measurements to predict unknown object dimensions.
+Other work uses object and human priors for camera es-
+timation [54, 67, 114], object recognition [31, 44], metric
+scale recovery [18, 30, 80, 82, 101, 112], as well as scene
+geometry, occlusion, and lighting [35, 56, 95, 106, 110].
+Object dimensions are also used to assign metric scale to
+3D model datasets [73, 78] and reconstructed objects and
+scenes [53, 68, 111].
+To further create metric datasets,
+Stereo4D [37] uses an assumed stereo baseline to recon-
+struct Internet stereo fisheye videos, while MetricScenes [97]
+uses georeferenced images to assign metric scale to Inter-
+net photo reconstructions. However, these pipelines require
+stereo videos or georeferenced images, restricting the data
+they can label. In contrast, we use an agentic pipeline to
+discover accidental rulers in in-the-wild videos, enabling
+robust and accurate metric depth labeling at scale.
+Agentic visual reasoning.
+Recent advances in vision-
+language models significantly improve their ability to reason
+about visual content. Enhancing these models with external
+tools further expands their capabilities by grounding their rea-
+soning with efficient and reliable visual tools [25, 84, 102].
+For spatial reasoning, agents use 3D tools to understand
+scenes and significantly improve performance across gen-
+eral tasks [9, 12, 96, 109].
+More recently, agents also
+demonstrate strong capabilities in reconstructing and re-
+fining 3D scenes through reasoning, coding, and iterative
+feedback [29, 104]. Our specialized agent combines visual
+reasoning, search grounding, and iterative feedback to ro-
+bustly identify accidental rulers and gather physical size
+distributions for accurate scale estimation.
+3. Accidental rulers
+Consider a scene with an accurate relative depth map ob-
+tained by an existing foundation model. Unlike classical
+monocular depth estimators that predict disparity up to an
+unknown affine ambiguity (scale and shift), modern feed-
+forward models [86, 87] predict pixel-aligned 3D geometry
+that is accurate up to an unknown global scale factor with
+no depth shift. Our goal in this work is therefore to estimate
+a global metric scale factor s > 0 which, when multiplied
+by the relative depth, yields accurate metric depth. Because
+scale is strictly positive and multiplicative, we formulate the
+problem in log-space, and estimate θ = log s.
+Assume that the scene contains N objects with unknown
+metric sizes X = {x1, . . . , xN}, and observed relative sizes
+Y = {y1, . . . , yN} derived from the (relative) depth map.
+Under the assumption that the relative depth is accurate up
+to the global scale factor s, the metric and relative sizes
+of every object are related by xi = syi, or in log-space,
+log xi = θ + log yi.
+Although the exact metric sizes are unknown, our method
+uses a vision-language model to estimate a log-size distribu-
+tion qi(log xi) for each object’s metric size xi ∈X.
+Assuming that object sizes are conditionally independent
+given the log-scale θ, the likelihood of observing relative size
+yi is p(log yi | θ) = qi(θ + log yi). Using Bayes’ theorem,
+we can write the posterior distribution:
+p(θ | Y) = 1
+Z p0(θ)
+N
+∏︂
+i=1
+qi(θ + log yi),
+(1)
+where p0(θ) is a prior over θ and Z is a normalization con-
+stant.
+Our goal is to find the maximum a posteriori (MAP)
+estimate of θ defined as:
+θ∗= arg max
+θ
+(︄
+log p0(θ) +
+N
+∑︂
+i=1
+log qi(θ + log yi)
+)︄
+, (2)
+and we set the optimal scale to s∗= exp(θ∗).
+3.1. Family of size distributions
+We use a vision-language model (VLM) to obtain the distri-
+bution of each object size qi(log xi), used for defining the
+posterior distribution and the estimator in Eq. (2). The family
+of distributions must represent three distinct scenarios.
+Objects with known sizes.
+First, an observed object can
+have a known metric size, e.g., a computer monitor or a mo-
+tor vehicle of known model. For this type of object we model
+its log-size log xi using a narrow location-scale Student’s
+t-distribution (in log-space):
+log xi ∼ℓst(log Li, λ2
+0, ν0),
+(3)
+where the log-size of the object, log Li, is the mean of the
+distribution, and ν0 and λ0 are the fixed degrees of freedom
+and scale parameter, respectively.
+3
+
+
+Input
+Relative
+Depth
+Model
+Relative Depth
+Relative Depth
+Measure Relative Size
+1
+2
+3
+4
+1 dishwasher width
+y1 = 0.244
+2 switch plate width
+y2 = 0.046
+3 person height
+y3 = 0.655
+4 stand mixer height
+y4 = 0.160
+Search for Metric Size Distributions
+kitchenaid.com
+ℓst(log 𝐿1, 𝜆0
+2, 𝜈0)
+x1 = 60.6 ± 0.5 cm
+kyleswitchplates.com
+ℓst(log 𝐿2, 𝜆0
+2, 𝜈0)
+x2 ∈ {11.6, 14.0} cm
+cdc.gov
+𝒩(log 𝐿3, 𝜎3
+2)
+x3 = 161.3 ± 7.6 cm
+abt.com and 2 more listings
+ℓst(𝜇4, 𝜆4
+2, 𝜈4)
+x4 = 41.8 ± 1.9 cm
+Estimate Scale 𝑠∗
+1
+Known Size
+Known Size
+𝑠
+2
+Known Size (2 Possibilities)
+Known Size (2 Possibilities) 𝑠
+3
+Known Distribution
+Known Distribution
+𝑠
+4
+Sample-Based Distribution
+Sample-Based Distribution
+𝑠
+𝑝0(log 𝑠) ∏𝑖 𝑞𝑖(log 𝑠 + log 𝑦𝑖)
+MAP
+𝑠
+𝑠∗ = 2.5
+ = 2.5
+60.8 cm
+11.6 cm
+163.6 cm
+39.9 cm
+Output
+Relative Depth × 𝑠∗ =
+Metric Depth
+Metric Depth
+Figure 2. Overview of the agentic metric scale estimation pipeline. Given an input image or video, we first estimate relative depth and
+camera intrinsics. A VLM agent then identifies candidate accidental rulers (Sec. 4.1) and verifies their 2D endpoints, unprojecting them to
+measure relative 3D sizes yi (Sec. 4.2). Another VLM agent retrieves the corresponding real-world size xi distributions from the Internet
+(Sec. 4.3). Finally, we combine the relative sizes and their metric size distributions to obtain a maximum a posteriori scale s∗(Sec. 4.4),
+which we use for converting estimated relative geometry into metric scale.
+In cases where the object has a handful of potential sizes,
+e.g., a laptop model which comes in a few possible sizes, we
+use a mixture of location-scale Student’s t-distributions with
+equal mixture coefficients.
+Objects with known distributions.
+Second, an object may
+not have an exact known size, but instead follow a known
+distribution, e.g., a person’s height, a hat, or a piece of fruit.
+The size of each of these types of objects follows a certain
+distribution, and we assume that our vision-language model
+can find it online. For this type of object we model its size
+as a log-normal distribution:
+log xi ∼N(log Li, σ2
+i ),
+(4)
+where log Li and σ2
+i are the mean and variance of the log-
+size log xi, provided by the VLM.
+Objects with sample-based distributions.
+Third, an ob-
+ject may have neither a known size nor a known distribution
+of sizes, but the VLM can find other objects on the Internet
+which belong to the same class. For example, the distribution
+of coffee table lengths may be impossible to obtain directly,
+but the VLM can find Mi examples of coffee tables and
+their sizes, which we can use to construct a sample-based
+distribution. From the Mi sample sizes, L(1)
+i , . . . , L(Mi)
+i
+, we
+construct a Student’s t-distribution (in log-space), represent-
+ing the posterior predictive distribution of the object’s metric
+size [55]. We follow their formulation and set:
+log xi ∼ℓst(µi, λ2
+i , νi),
+µi = 1
+Mi
+Mi
+∑︂
+j=1
+log L(j)
+i ,
+νi = Mi −1,
+λ2
+i =
+Mi + 1
+Mi(Mi −1)
+Mi
+∑︂
+j=1
+(︂
+log L(j)
+i
+−µi
+)︂2
+.
+(5)
+As the sample size Mi grows, the degrees of freedom νi
+increase and the heavy tails tighten towards a Gaussian,
+capturing the reduction in uncertainty in the distribution.
+4. Scale estimation pipeline
+To accurately recover the metric scale s∗= exp(θ∗) (defined
+in Eq. (2)) from observed images or videos, we leverage ac-
+cidental rulers, which are objects that are naturally present
+in the scene. Our goal is to create a pipeline that automati-
+cally detects such objects, retrieves their size distributions
+q1(log x1), . . . , qN(log xN), estimates their relative 3D di-
+mensions y1, . . . , yN, and solves for θ∗. Since we would
+like to have a general system that works for a large col-
+lection of object types, we rely on vision-language models
+(VLMs) with access to the Internet to construct the posterior
+distribution, and then we find the optimal log-scale θ∗.
+In this section, we describe every stage of our pipeline.
+First, we use the VLM to identify candidate objects which
+could have informative sizes (Sec. 4.1). Then for each can-
+didate object, we use the VLM to label its size yi using the
+relative depth map (Sec. 4.2). We then use the VLM to re-
+trieve a metric size distribution qi(log xi) from the Internet
+(Sec. 4.3). Finally, we use the MAP estimator from Sec. 3 to
+obtain the optimal scale s∗which can be used to convert the
+4
+
+
+relative depth to metric depth (Sec. 4.4). An overview of the
+system is shown in Fig. 2.
+4.1. Identifying candidate accidental rulers
+At this stage our goal is to identify candidate accidental
+rulers. First, a VLM inspects the image (or for a video every
+one of its frames) to propose object categories that could
+plausibly provide information about metric scale, i.e., objects
+that could belong to one of the families of size distributions
+in Sec. 3.1. We require that each of these objects has at
+least one fully visible dimension (e.g., one visible side of a
+box-shaped object whose size is known). Each suggested
+object category is supplied as a text prompt to SAM 3 [6],
+which returns a bounding box for the object, as well as a
+segmentation mask and confidence score to be used in later
+parts of the pipeline.
+Next, every instance is independently verified by another
+VLM: it first receives the object category and the full image
+with a tight bounding box overlaid around the instance. The
+VLM then assigns the object a name and a detailed text
+description, and confirms that there exists at least one fully
+visible, unoccluded dimension.
+For a video or multi-frame sequence, we would like to
+associate observations of the same object across all frames
+to obtain a more stable estimate of its relative size and avoid
+the inefficiency caused by labeling the same object multiple
+times. To do this, we use a dense feature matcher [15] to
+estimate dense correspondence for every pair of input frames.
+For each such pair of frames, we warp the object’s mask from
+one frame to the other, and compute the pairwise intersection
+over union (IoU). We then find a one-to-one instance assign-
+ment using Hungarian matching [43], discarding matches
+with IoU smaller than 0.3. Finally, we group the pairwise
+matches obtained by this process into full multi-frame object
+tracks, one for each object.
+4.2. Measuring relative sizes
+After identifying the candidate objects, we measure their rel-
+ative sizes y1, . . . , yN from relative scene geometry. Given
+an input image or video, we estimate relative depth and cam-
+era intrinsics using a custom geometry estimation pipeline
+(see full description in the supplementary material), and we
+label the endpoints of each object, use their depth to unpro-
+ject them to their respective 3D points Ystart and Yend and
+obtain the relative size of the object yi = ∥Ystart −Yend∥2.
+Labeling an object’s 2D endpoints is a surprisingly com-
+plex task. This is because the endpoints depend on the
+semantics of the object, its shape, and the 3D geometry of
+the scene. We therefore use a VLM for this task as well.
+However, due to image tokenization, current VLMs struggle
+with fine-grained spatial precision, so simply asking a VLM
+to label the endpoint pixels often fails (see Fig. 3).
+We therefore simplify the task by providing candi-
+Input
+Naïve Approach
+Candidate Selection
+Desk Length
+Start [298, 345], End [670, 268]
+2
+4
+5
+6
+7
+8
+9
+11
+12
+13
+14
+10
+1
+3
+Start 1, End 3
+Figure 3. Labeling dimension endpoints. Directly asking a VLM
+to predict the 2D coordinates corresponding to the endpoints of an
+object often fails (middle). We instead sample numbered candidate
+points from the SAM 3 contour (see Sec. 4.2) and ask the VLM to
+select two endpoints (right). In this example, the selected points
+are 1 and 3, which match the desk’s length.
+date points and asking the VLM to select two of them.
+Specifically, we use the binary mask obtained by SAM 3
+(see Sec. 4.1), extract its boundary contour to sample a dis-
+crete set of candidate keypoints using Harris corners [27]
+(uniformly filling gaps between corners), and render their
+indices on the prompt image. The VLM is then used to select
+the indices of the endpoints. See Fig. 3 for an example of
+this process and the supplementary material for more details.
+To further reduce labeling errors, we introduce two verifi-
+cation steps. First, we prompt the VLM to inspect the end-
+points reprojected across multiple camera viewpoints, and
+verify that they are on the boundaries of the object. Second,
+when multiple dimensions are labeled on the same object,
+we verify that the annotated axes are mutually orthogonal in
+3D. See the supplementary material for details. Dimensions
+that pass all checks are used as accidental rulers.
+4.3. Retrieving size distributions
+After measuring the relative size yi of each object dimension,
+our goal is to retrieve the distribution of the object’s metric
+size qi(log xi) from the Internet, using a VLM.
+For efficiency, we operate on a single frame, so in the case
+of video data, we first select the frame in which the object
+is clearest and largest (measured using an image Laplacian
+and the number of pixels in the segmentation mask).
+Given the single extracted image, the VLM is asked to
+use both its prior knowledge and Internet search access to
+classify each object into one of the three distribution types
+from Sec. 3.1. If the VLM determines that an object has
+known metric size or distribution, it retrieves the appropriate
+distribution parameters. For sample-based distributions, we
+use a reverse image search tool to retrieve up to 20 candidate
+URLs containing similar objects. We use a VLM to examine
+each candidate independently, determine whether it depicts a
+comparable object, and if so, retrieve its physical dimensions
+for estimating the distribution parameters.
+5
+
+
+Input
+Scale Branch
+Metric Points
+ViT-L
+Scale
+Head
+s
+Relative Depth
+Model
+Geometry Branch
+Geometry Branch
+Relative Depth
+Camera Intrinsics
+2.10 m
+0.79 m
+Figure 4. Overview of MAGE. Given an input image, a pretrained
+depth model [42] provides relative 3D points, while a separate scale
+branch predicts a metric scale s. We train only the scale backbone
+using RulerDepth-100K, keeping the relative depth model frozen.
+During training, we supervise the predicted scale using scale labels
+from our agentic pipeline. This allows the model to learn metric
+scale from our labels while entirely preserving the base model’s
+relative geometry. During inference, we multiply the relative points
+by the predicted scale to obtain metric points.
+4.4. Metric scale estimation
+After obtaining the relative sizes y1, . . . , yN, and the distri-
+butions q1(log x1), . . . , qN(log xN), we estimate the scene
+scale s∗following the formulation in Sec. 3.
+We obtain the MAP estimator in Eq. (2) by maximizing
+the posterior distribution using RANSAC [17], in order to
+reject inconsistent measurements. We find that using an
+uninformative uniform prior for p0(θ) works best so we set
+it to a constant in all of our experiments. Since the combined
+objective involves Student’s t distributions, it has no closed-
+form solution, so we find the solution using grid search. For
+objects with multiple size variants, we consider each one
+as a separate proposal and rely on RANSAC to select the
+correct size and reject the others.
+After the optimal scale s∗is obtained, it is multiplied by
+the relative depth to obtain metric depth.
+5. Amortized metric depth estimation
+We use our agentic metric depth estimation pipeline to create
+a real-world metric depth dataset from Internet images and
+videos, and use it to train a metric depth estimator.
+5.1. Dataset
+Our goal is to create a high-quality real-world dataset with
+accurate metric depth.
+We process 2.3 million videos
+and multi-view images from a diverse collection of indoor
+and outdoor footage originating from five datasets: EPIC-
+KITCHENS [13], HD-EPIC [62], Ego-Exo4D [23], DL3DV-
+10K [48], and SpatialVID [88]. We use a custom geometry
+estimation pipeline combining VGGT-Ω[87] and MoGe-
+3 [42] (see supplementary material for full details). Through-
+out the agentic pipeline, we use Gemini 3.5 Flash [22] to
+balance visual reasoning capabilities with inference cost, and
+leverage Google Search and Google Images as search tools.
+For each video, we first use CropFormer’s segmenta-
+tion [69] to select a target frame which contains the most
+distinct objects. This process prevents using overly blurry,
+uniform, or uninformative frames. We then extract a tempo-
+ral window around the chosen frame to recover clean relative
+depth, pruning scenes with severe geometric disagreement.
+Finally, we apply our pipeline to the target frame for all input
+videos to obtain metric depth. We also compute the vari-
+ance of log s = θ under the posterior distribution p(θ | Y),
+which we use as a measure of data quality: our dataset,
+RulerDepth-100K, comprises the 100K images whose vari-
+ance values are the lowest.
+5.2. Amortized depth estimation
+We use our new RulerDepth-100K data to train an amortized
+metric depth estimator, MAGE (Metric Agentic Geometry
+Estimation), illustrated in Fig. 4. We build on MoGe-3 [42],
+which predicts relative geometry and scale from a shared
+DINOv2 ViT-L backbone; we copy its pretrained backbone
+to form a separate scale branch. During inference, just like
+MoGe-3, we multiply the relative points by the predicted
+scale to produce metric points.
+During training, we freeze the original geometry branch
+and train only the scale branch with AdamW [50]. To ac-
+count for potential errors in the pipeline’s estimated scale,
+we use a weighted L2 loss:
+L = 1
+M
+M
+∑︂
+i=1
+sg(wi) (log si −log s∗
+i )2 ,
+(6)
+where sg(·) denotes the stop-gradient operator, and:
+wi = wmin + (1 −wmin) exp
+(︃
+−(log si −log s∗
+i )2
+2τ 2
+)︃
+. (7)
+We set wmin = 0.32 and τ = 0.22. This dampens the gra-
+dient contribution of examples with large scale discrepancies,
+preventing outliers from destabilizing training.
+6. Experiments
+We evaluate our work in two ways. First, in Sec. 6.1 we
+evaluate the performance of our amortized monocular depth
+model against state-of-the-art baselines on public bench-
+marks, showing that training MAGE on RulerDepth-100K
+significantly improves metric depth accuracy compared with
+state-of-the-art models. In the supplementary material, we
+also show how the model’s performance scales with the
+amount of training data.
+Second, in Sec. 6.2 we evaluate the accuracy of the agen-
+tic pipeline that created the training data, showing that it
+achieves state-of-the-art metric depth estimation on both
+monocular images and videos. We also perform ablation
+studies to motivate the design of our agentic pipeline.
+6
+
+
+Table 1. Amortized monocular metric depth estimation across seven datasets. All models predict depth from a single image without
+ground-truth intrinsics. We report AbsRel (↓) and δ1 (↑) in percent, with the “Average” column showing unweighted means across all
+datasets. We mark the best and second best in each column. Darker green shading indicates better scores.
+Method
+Average
+Bonn [60]
+NYUv2 [79]
+KITTI [21]
+ETH3D [77]
+DIODE [85]
+iBims-1 [41]
+HAMMER [38]
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+ZoeDepth [2]
+35.54
+57.61
+12.72
+92.48
+10.97
+91.92
+16.99
+85.39
+57.14
+33.72
+39.31
+29.31
+17.42
+67.22
+94.27
+3.23
+Depth Pro [3]
+23.92
+62.70
+7.88
+93.70
+10.69
+91.87
+23.50
+38.33
+38.47
+32.83
+31.93
+37.67
+15.87
+81.46
+39.08
+63.01
+UniDepthV1 [63]
+22.09
+69.21
+6.41
+97.42
+7.60
+97.56
+4.68
+98.41
+56.90
+14.88
+17.13
+71.85
+23.77
+57.60
+38.18
+46.75
+UniDepthV2 [65]
+19.49
+77.69
+6.19
+97.67
+10.21
+93.49
+9.15
+91.50
+20.72
+69.53
+42.97
+51.72
+9.01
+93.15
+38.16
+46.80
+Depth Anything 3 [46]
+15.55
+73.93
+7.20
+97.25
+7.75
+94.36
+30.10
+20.14
+14.94
+79.64
+18.98
+64.25
+10.75
+87.01
+19.10
+74.87
+UniK3D [64]
+14.78
+84.86
+11.24
+96.78
+9.88
+92.82
+9.55
+95.77
+14.88
+83.72
+18.06
+73.03
+9.34
+93.57
+30.53
+58.31
+MoGe-3 [42]
+14.70
+77.18
+9.38
+93.91
+6.90
+96.69
+19.71
+55.28
+10.05
+88.16
+16.97
+68.40
+15.10
+76.98
+24.79
+60.81
+MoGe-2 [92]
+14.36
+79.83
+8.79
+94.54
+6.89
+96.74
+17.56
+64.85
+9.98
+88.85
+16.72
+67.89
+14.52
+80.59
+26.02
+65.34
+MAGE (Ours)
+10.88
+88.40
+6.17
+97.92
+8.36
+95.48
+9.22
+91.63
+8.84
+94.55
+14.41
+77.59
+12.30
+87.91
+16.89
+73.72
+GT
+1.77 m
+Ours
+1.73 m (−2%)
+MoGe-2 1.66 m (−6%)
+DA3
+1.60 m (−10%)
+UniK3D 1.64 m (−7%)
+GT
+0.74 m
+Ours
+0.77 m (+3%)
+MoGe-2 0.84 m (+13%)
+DA3
+0.92 m (+23%)
+UniK3D 1.33 m (+79%)
+GT
+2.59 m
+Ours
+2.81 m (+8%)
+MoGe-2 3.05 m (+18%)
+DA3
+2.26 m (−13%)
+UniK3D 3.24 m (+25%)
+Figure 5. Qualitative comparison of metric geometry. We com-
+pare metric reconstructions from MAGE and three baselines on
+indoor and outdoor evaluation images. We mark a measured ob-
+ject on each point cloud and report its estimated and ground truth
+length in meters. Signed relative errors are shown as percentages
+in parentheses. Across these examples, MAGE predicts metric
+distances closest to the ground truth, while baseline methods under-
+or overestimate the underlying scene scale.
+Throughout the paper, we report standard depth predic-
+tion metrics: absolute relative error (AbsRel) and threshold
+accuracy (δ1) with a threshold of 1.25. Metrics are only
+computed on pixels with valid ground truth and averaged
+over images within each dataset.
+6.1. MAGE
+Evaluation settings.
+We evaluate real-world monocu-
+lar metric depth performance on seven captured datasets:
+Bonn [60], NYUv2 [79], KITTI [21], ETH3D [77],
+DIODE [85], iBims-1 [41], and HAMMER [38], cov-
+ering diverse indoor and outdoor scenes.
+We compare
+MAGE with ZoeDepth [2], Depth Pro [3], UniDepthV1 [63],
+UniDepthV2 [65], Depth Anything 3 [46], UniK3D [64],
+MoGe-2 [92], and MoGe-3 [42] on the same evaluation im-
+ages. Each model predicts metric depth from a single RGB
+image without ground truth camera intrinsics.
+Quantitative evaluation.
+We report the quantitative re-
+sults across all datasets and models in Tab. 1. The table
+shows that MAGE significantly improves metric prediction
+accuracy (24.2% lower average absolute relative error com-
+AbsRel (%) ↓
+10
+11
+12
+13
+14
+15
+1K
+10K
+Retained Images
+100K
+10.88
+MoGe-3
+δ1 (%) ↑
+75
+80
+85
+90
+1K
+10K
+Retained Images
+100K
+88.40
+MoGe-3
+Figure 6. Tradeoff between dataset size and quality. We pick the
+M retained images with lowest posterior variance of scale and use
+them to train MAGE. The quality of the data decreases as its size
+grows, but the model’s generalization capabilities improve. We find
+that the optimal size in our experiments is around 100K examples.
+pared with the best existing model, and 26.0% better than
+MoGe-3), achieving state-of-the-art performance.
+Qualitative evaluation.
+Fig. 5 shows a comparison of met-
+ric 3D points from MAGE and prior work on images from
+the evaluation datasets. We label 3D distances between the
+same pairs of image points to compare the predicted object
+scale with ground truth measurements. MAGE predicts dis-
+tances closer to the ground truth across diverse indoor and
+outdoor examples, where baseline methods fail to produce
+accurate scene scales.
+Tradeoff between dataset size and quality.
+RulerDepth-
+100K contains the 100K images with the lowest posterior
+scale variance selected from the 461K examples successfully
+labeled by our pipeline across 2.3 million processed candi-
+dates. The choice of dataset size presents a clear tradeoff:
+more images improve the generalization of the method, but
+the larger the dataset, the lower its average quality.
+We validate the choice of training MAGE on 100K ex-
+amples by training our model (with the same initialization
+and training) on the M lowest variance images, where M is
+between 1K and 461K. Fig. 6 shows that using 100K images
+achieves the best average metrics among the dataset sizes.
+7
+
+
+AbsRel (%) ↓
+4
+6
+8
+10
+12
+14
+0
+15
+30
+% Samples Accepted
+MoGe-2
+δ1 (%) ↑
+85
+90
+95
+100
+0
+15
+30
+% Samples Accepted
+UniK3D
+Figure 7. Higher variance samples reduce mean accuracy. Vary-
+ing the posterior scale variance threshold controls the tradeoff
+between the fraction of cases being accepted and metric accuracy
+(here averaged across the seven benchmarks). As the variance
+threshold is relaxed to include samples with higher variance, the
+mean accuracy decreases. Dashed curves show the best baselines
+(MoGe-2, UniK3D) evaluated on identical accepted subsets.
+6.2. Agent pipeline
+Evaluation settings.
+We evaluate the quality of the agentic
+pipeline using the same evaluation datasets as the amortized
+model in Sec. 6.1.
+We additionally sample 111 real-world captured image
+sequences from Bonn [60], HAMMER [38], KITTI [21],
+ScanNetv2 [11], and TUM [81]. We use ten frames per
+sequence (1,110 frames in total) as input to the agent and all
+baselines. We compare our pipeline with VeloDepth [66],
+Video Depth Anything [7], Depth Anything 3 (DA3) [46],
+CUT3R [90], TTT3R [8], MapAnything [40], Mem3R [49],
+and ViPE [34] on the same evaluation data.
+Accuracy vs. variance threshold.
+In addition to the op-
+timal scale s∗, our pipeline produces the posterior scale
+variance, which provides a principled measure of scale un-
+certainty. By sweeping a threshold on this variance, we
+selectively retain scenes with low uncertainty. In Fig. 7, we
+plot the fraction of accepted images against metric depth
+accuracy across the seven monocular datasets.
+At strict thresholds (low posterior variance), the agent
+achieves an extremely low ∼4% absolute relative error and
+near-100% δ1 accuracy. As the threshold is relaxed, the
+metrics gradually transition toward the full dataset average,
+confirming that our posterior scale variance is aligned with
+accuracy. Notably, when the strongest baselines (MoGe-2
+and UniK3D) are evaluated on the same accepted subsets at
+each threshold, their performance weakly correlates with the
+threshold, demonstrating that the posterior scale variance is
+a good measure of physical scale grounding quality obtained
+from accidental rulers, which only our method uses.
+Quantitative evaluation.
+We report monocular results
+in Tab. 2 and sequence results in Tab. 3. We report results
+on both the accepted subsets (7.1% for monocular data and
+18% for videos) and the full evaluation datasets. For cases
+not accepted by the agent we fall back to using MoGe-2 for
+Table 2. Agentic monocular metric depth evaluation. We com-
+pare our agent pipeline with monocular metric depth models on the
+seven datasets in Tab. 1. Accepted cases evaluates all methods on
+the same 291 images (7.1%) accepted by our pipeline. All cases
+evaluates on all images. General Harness denotes Codex [57] with
+Gemini 3.5 Flash. We mark the best and second best in each col-
+umn. Darker green shading indicates better scores.
+Method
+Accepted cases
+All cases
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+ZoeDepth [2]
+40.13
+57.98
+35.54
+57.61
+Depth Pro [3]
+18.18
+66.03
+23.92
+62.70
+UniDepthV1 [63]
+17.56
+74.00
+22.09
+69.21
+Depth Anything 3 [46]
+12.10
+82.63
+15.55
+73.93
+MoGe-3 [42]
+12.10
+85.53
+14.70
+77.18
+UniDepthV2 [65]
+11.68
+87.44
+19.49
+77.69
+UniK3D [64]
+11.28
+91.08
+14.78
+84.86
+MoGe-2 [92]
+11.13
+85.82
+14.36
+79.83
+General Harness [57]
+12.53
+81.08
+21.34
+64.71
+Ours
+6.60
+96.67
+13.93
+80.90
+Table 3. Agentic video metric depth evaluation. We compare our
+agent pipeline with video metric depth models on 111 clips from
+five datasets (10 frames each, not providing intrinsics). Accepted
+cases evaluates all methods on the same 20 clips accepted by our
+agent (18% acceptance rate). All cases evaluates the results on all
+videos. We mark the best and second best in each column. Darker
+green shading indicates better scores.
+Method
+Accepted cases
+All cases
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+MapAnything [40]
+28.54
+60.17
+38.35
+59.84
+ViPE [34]
+28.25
+56.58
+21.81
+65.57
+Video Depth Anything [7]
+27.20
+59.14
+28.90
+53.63
+VeloDepth [66]
+17.34
+66.48
+18.21
+71.31
+TTT3R [8]
+17.31
+69.79
+15.66
+77.17
+CUT3R [90]
+16.97
+69.81
+15.35
+77.98
+Mem3R [49]
+16.19
+72.56
+14.63
+79.24
+Depth Anything 3 [46]
+11.25
+73.20
+11.70
+77.38
+Ours
+6.03
+98.20
+8.67
+90.29
+monocular depth, and DA3 for videos.
+The agent substantially improves accuracy on accepted
+cases for both monocular metric depth and for sequence
+data, despite estimating only a single scale per sequence. It
+also achieves state-of-the-art accuracy across the full evalu-
+ation sets, providing a small improvement due to the strict
+acceptance criterion.
+Agent pipeline ablation.
+To verify the effectiveness of our
+pipeline design, we compare it with a general off-the-shelf
+agent Codex [57] using Gemini 3.5 Flash [22] as an agent
+baseline. We provide a single prompt instructing the agent to
+identify candidate objects, measure their relative dimensions,
+and retrieve online size evidence to estimate metric scale.
+Since the baseline returns an estimate for every case accepted
+by our pipeline, we report its results on accepted cases as
+8
+
+
+well as the full evaluation set. Tab. 2 shows that the general
+harness performs substantially worse than our pipeline. See
+additional ablations in the supplementary material.
+7. Conclusion
+We presented an agentic pipeline that recovers metric scale
+using accidental rulers in images and videos. By extract-
+ing relative 3D object dimensions and grounding them in
+real-world physical size distributions retrieved online, our
+pipeline obtains accurate metric depth. Using this pipeline,
+we curated RulerDepth-100K and used it to train MAGE,
+an amortized monocular metric depth estimator. Extensive
+experiments show that MAGE significantly outperforms ex-
+isting methods across seven public metric depth benchmarks
+on average. We also show that the agent pipeline produces
+accurate metric scale by evaluating it directly. More broadly,
+these results demonstrate a promising direction: using vision-
+language models as autonomous data engines can overcome
+the long-standing scarcity of real-world 3D supervision.
+Acknowledgments
+We thank Hadi Alzayer, Kyle Genova, Bharath Raj Nagoor
+Kani, Janne Kontkanen, Andrew Liu, Benlin Liu, Alexander
+Raistrick, Stanislaw Szymanowicz, Jeff Tan, and Haochen
+Wang for helpful discussions and feedback.
+References
+[1] Gilad Baruch, Zhuoyuan Chen, Afshin Dehghan, Tal Dimry,
+Yuri Feigin, Peter Fu, Thomas Gebauer, Brandon Joffe,
+Daniel Kurz, Arik Schwartz, and Elad Shulman. ARK-
+itScenes: A diverse real-world dataset for 3D indoor scene
+understanding using mobile RGB-D data. In NeurIPS, 2021.
+2
+[2] Shariq Farooq Bhat, Reiner Birkl, Diana Wofk, Peter Wonka,
+and Matthias Müller. ZoeDepth: Zero-shot transfer by com-
+bining relative and metric depth. arXiv:2302.12288, 2023.
+2, 7, 8, 19, 20
+[3] Aleksei Bochkovskii, Amaël Delaunoy, Hugo Germain, Mar-
+cel Santos, Yichao Zhou, Stephan R. Richter, and Vladlen
+Koltun. Depth Pro: Sharp monocular metric depth in less
+than a second. In ICLR, 2025. 2, 7, 8, 19, 20
+[4] Daniel J. Butler, Jonas Wulff, Garrett B. Stanley, and
+Michael J. Black. A naturalistic open source movie for
+optical flow evaluation. In ECCV, 2012. 18
+[5] Carlos Campos, Richard Elvira, Juan J. Gómez Rodríguez,
+José M. M. Montiel, and Juan D. Tardós. ORB-SLAM3: An
+accurate open-source library for visual, visual–inertial, and
+multimap SLAM. IEEE Transactions on Robotics, 2021. 2
+[6] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris Coll-Vinent, Chai-
+tanya Ryali, Kalyan Vasudev Alwala, Haitham Khedr, An-
+drew Huang, Jie Lei, Tengyu Ma, Baishan Guo, Arpit
+Kalla, Markus Marks, Joseph Greer, Meng Wang, Peize Sun,
+Roman Rädle, Triantafyllos Afouras, Effrosyni Mavroudi,
+Katherine Xu, Tsung-Han Wu, Yu Zhou, Liliane Momeni,
+Rishi Hazra, Shuangrui Ding, Sagar Vaze, Francois Porcher,
+Feng Li, Siyuan Li, Aishwarya Kamath, Ho Kei Cheng, Pi-
+otr Dollar, Nikhila Ravi, Kate Saenko, Pengchuan Zhang,
+and Christoph Feichtenhofer. SAM 3: Segment anything
+with concepts. In ICLR, 2026. 5, 14
+[7] Sili Chen, Hengkai Guo, Shengnan Zhu, Feihu Zhang, Zi-
+long Huang, Jiashi Feng, and Bingyi Kang. Video Depth
+Anything: Consistent depth estimation for super-long videos.
+In CVPR, 2025. 8, 20
+[8] Xingyu Chen, Yue Chen, Yuliang Xiu, Andreas Geiger, and
+Anpei Chen. TTT3R: 3D reconstruction as test-time training.
+In ICLR, 2026. 8, 20
+[9] Seokju Cho, Ryo Hachiuma, Abhishek Badki, Hang Su,
+Byung-Kwan Lee, Chan Hee Song, Sifei Liu, Subhashree
+Radhakrishnan, Seungryong Kim, Yu-Chiang Frank Wang,
+and Min-Hung Chen. SpatialClaw: Rethinking action in-
+terface for agentic spatial reasoning. In NeurIPS, 2026. 2,
+3
+[10] Antonio Criminisi, Ian D. Reid, and Andrew Zisserman.
+Single view metrology. International Journal of Computer
+Vision, 2000. 3
+[11] Angela Dai, Angel X. Chang, Manolis Savva, Maciej Hal-
+ber, Thomas Funkhouser, and Matthias Nießner. ScanNet:
+Richly-annotated 3D reconstructions of indoor scenes. In
+CVPR, 2017. 2, 8, 18
+[12] Yalun Dai, Hao Li, Shulin Tian, Runmao Yao, Yuhao Dong,
+Fangzhou Hong, Zhaoxi Chen, Fangfu Liu, Tao Wang, Kim-
+Hui Yap, and Ziwei Liu. S-Agent: Spatial tool-use elicits
+reasoning for spatial intelligence. arXiv:2606.20515, 2026.
+2, 3
+[13] Dima Damen, Hazel Doughty, Giovanni Maria Farinella,
+Antonino Furnari, Evangelos Kazakos, Jian Ma, Davide
+Moltisanti, Jonathan Munro, Toby Perrett, Will Price, and
+Michael Wray. Rescaling egocentric vision: Collection,
+pipeline and challenges for EPIC-KITCHENS-100. Interna-
+tional Journal of Computer Vision, 2022. 6, 16
+[14] Matt Deitke, Dustin Schwenk, Jordi Salvador, Luca Weihs,
+Oscar Michel, Eli VanderBilt, Ludwig Schmidt, Kiana
+Ehsani, Aniruddha Kembhavi, and Ali Farhadi. Objaverse:
+A universe of annotated 3D objects. In CVPR, 2023. 2
+[15] Johan Edstedt, David Nordström, Yushan Zhang, Georg Bök-
+man, Jonathan Astermark, Viktor Larsson, Anders Heyden,
+Fredrik Kahl, Mårten Wadenbäck, and Michael Felsberg.
+RoMa V2: Harder better faster denser feature matching. In
+ECCV, 2026. 5, 14
+[16] David Eigen, Christian Puhrsch, and Rob Fergus. Depth
+map prediction from a single image using a multi-scale deep
+network. In NeurIPS, 2014. 2
+[17] Martin A. Fischler and Robert C. Bolles. Random sample
+consensus: A paradigm for model fitting with applications to
+image analysis and automated cartography. Communications
+of the ACM, 1981. 6, 16
+[18] Duncan Frost, Victor Prisacariu, and David Murray. Re-
+covering stable scale in monocular SLAM using object-
+supplemented bundle adjustment. IEEE Transactions on
+Robotics, 2018. 3
+9
+
+
+[19] Letian Fu, Justin Yu, Karim El-Refai, Ethan Kou, Haoru
+Xue, Huang Huang, Wenli Xiao, Fei-Fei Li, Guanya Shi,
+Jiajun Wu, S. Sastry, Yuke Zhu, Ken Goldberg, and Jim
+Fan. CaP-X: A framework for benchmarking and improving
+coding agents for robot manipulation. In ICML, 2026. 2
+[20] Valentin Gabeur, Shangbang Long, Songyou Peng, Paul
+Voigtlaender, Shuyang Sun, Yanan Bao, Karen Truong,
+Zhicheng Wang, Wenlei Zhou, Jonathan T. Barron, Kyle
+Genova, Nithish Kannen,
+Sherry Ben, Yandong Li,
+Mandy Guo, Suhas Yogin, Yiming Gu, Huizhong Chen,
+Oliver Wang, Saining Xie, Howard Zhou, Kaiming He,
+Thomas Funkhouser, Jean-Baptiste Alayrac, and Radu
+Soricut. Image generators are generalist vision learners.
+arXiv:2604.20329, 2026. 3
+[21] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we
+ready for autonomous driving? the KITTI vision benchmark
+suite. In CVPR, 2012. 2, 7, 8, 18
+[22] Google DeepMind. Gemini 3.5 Flash, 2026. 6, 8, 17
+[23] Kristen Grauman, Andrew Westbury, Lorenzo Torresani,
+Kris Kitani, Jitendra Malik, Triantafyllos Afouras, Kumar
+Ashutosh, Vijay Baiyya, Siddhant Bansal, Bikram Boote,
+Eugene Byrne, Zach Chavis, Joya Chen, Feng Cheng, Fu-
+Jen Chu, Sean Crane, Avijit Dasgupta, Jing Dong, Maria
+Escobar, Cristhian Forigua, Abrham Gebreselasie, Sanjay
+Haresh, Jing Huang, Md Mohaiminul Islam, Suyog Jain,
+Rawal Khirodkar, Devansh Kukreja, Kevin J Liang, Jia-Wei
+Liu, Sagnik Majumder, Yongsen Mao, Miguel Martin, Ef-
+frosyni Mavroudi, Tushar Nagarajan, Francesco Ragusa,
+Santhosh Kumar Ramakrishnan, Luigi Seminara, Arjun So-
+mayazulu, Yale Song, Shan Su, Zihui Xue, Edward Zhang,
+Jinxu Zhang, Angela Castillo, Changan Chen, Xinzhu Fu,
+Ryosuke Furuta, Cristina González, Prince Gupta, Jiabo Hu,
+Yifei Huang, Yiming Huang, Weslie Khoo, Anush Kumar,
+Robert Kuo, Sach Lakhavani, Miao Liu, Mi Luo, Zhengyi
+Luo, Brighid Meredith, Austin Miller, Oluwatumininu Ogun-
+tola, Xiaqing Pan, Penny Peng, Shraman Pramanick, Merey
+Ramazanova, Fiona Ryan, Wei Shan, Kiran Somasundaram,
+Chenan Song, Audrey Southerland, Masatoshi Tateno,
+Huiyu Wang, Yuchen Wang, Takuma Yagi, Mingfei Yan,
+Xitong Yang, Zecheng Yu, Shengxin Cindy Zha, Chen Zhao,
+Ziwei Zhao, Zhifan Zhu, Jeff Zhuo, Pablo Arbeláez, Gedas
+Bertasius, Dima Damen, Jakob Engel, Giovanni Maria
+Farinella, Antonino Furnari, Bernard Ghanem, Judy Hoff-
+man, C. V. Jawahar, Richard Newcombe, Hyun Soo Park,
+James M. Rehg, Yoichi Sato, Manolis Savva, Jianbo Shi,
+Mike Zheng Shou, and Michael Wray. Ego-Exo4D: Under-
+standing skilled human activity from first- and third-person
+perspectives. In CVPR, 2024. 6, 16
+[24] Ming
+Gui,
+Johannes
+Schusterbauer,
+Ulrich
+Prestel,
+Pingchuan Ma, Dmytro Kotovenko, Olga Grebenkova, Ste-
+fan Andreas Baumann, Vincent Tao Hu, and Björn Ommer.
+DepthFM: Fast generative monocular depth estimation with
+flow matching. In AAAI, 2025. 3
+[25] Tanmay Gupta and Aniruddha Kembhavi. Visual program-
+ming: Compositional visual reasoning without training. In
+CVPR, 2023. 3
+[26] Xiaoyang Han, Jianhua Li, Kewang Deng, Zukai Chen, Xu-
+anke Shi, Sihan Wang, Boxuan Li, Linyan Wang, Siyi Xie,
+Xin You, Jinsheng Quan, Zhongang Cai, Haiwen Diao, Zi-
+wei Liu, Lei Yang, Dahua Lin, and Quan Wang. Vision as
+unified multimodal generation. arXiv:2607.06560, 2026. 3
+[27] Chris Harris and Mike Stephens. A combined corner and
+edge detector. In AVC, 1988. 5, 15
+[28] Richard Hartley and Andrew Zisserman. Multiple View
+Geometry in Computer Vision. Cambridge University Press,
+second edition, 2004. 2
+[29] Guangzhao He, Rundong Luo, Wei-Chiu Ma, and Hadar
+Averbuch-Elor.
+Thinking in Blender:
+Staged exe-
+cutable inverse graphics with vision-language models.
+arXiv:2606.02580, 2026. 3
+[30] Dorian F. Henning, Tristan Laidlow, and Stefan Leutenegger.
+BodySLAM: Joint camera localisation, mapping, and human
+motion tracking. In ECCV, 2022. 3
+[31] Derek Hoiem, Alexei A. Efros, and Martial Hebert. Putting
+objects in perspective. International Journal of Computer
+Vision, 2008. 3
+[32] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In
+ICLR, 2022. 22
+[33] Mu Hu, Wei Yin, Chi Zhang, Zhipeng Cai, Xiaoxiao Long,
+Hao Chen, Kaixuan Wang, Gang Yu, Chunhua Shen, and
+Shaojie Shen. Metric3D v2: A versatile monocular geomet-
+ric foundation model for zero-shot metric depth and surface
+normal estimation. IEEE Transactions on Pattern Analysis
+and Machine Intelligence, 2024. 2, 19
+[34] Jiahui Huang, Qunjie Zhou, Hesam Rabeti, Aleksandr Ko-
+rovko, Huan Ling, Xuanchi Ren, Tianchang Shen, Jun Gao,
+Dmitry Slepichev, Chen-Hsuan Lin, Jiawei Ren, Kevin
+Xie, Joydeep Biswas, Laura Leal-Taixe, and Sanja Fidler.
+ViPE: Video pose engine for 3D geometric perception.
+arXiv:2508.10934, 2025. 2, 8, 20
+[35] Hamid Izadinia, Qi Shan, and Steven M. Seitz. IM2CAD.
+In CVPR, 2017. 3
+[36] Haian Jin, Rundi Wu, Tianyuan Zhang, Ruiqi Gao,
+Jonathan T. Barron, Noah Snavely, and Aleksander Hoły´nski.
+ZipMap: Linear-time stateful 3d reconstruction via test-time
+training. In CVPR, 2026. 3
+[37] Linyi Jin, Richard Tucker, Zhengqi Li, David Fouhey, Noah
+Snavely, and Aleksander Hoły´nski. Stereo4D: Learning how
+things move in 3D from internet stereo videos. In CVPR,
+2025. 3
+[38] HyunJun Jung, Patrick Ruhkamp, Guangyao Zhai, Nikolas
+Brasch, Yitong Li, Yannick Verdie, Jifei Song, Yiren Zhou,
+Anil Armagan, Slobodan Ilic, Aleš Leonardis, Nassir Navab,
+and Benjamin Busam. On the importance of accurate geom-
+etry data for dense 3D vision tasks. In CVPR, 2023. 7, 8,
+18
+[39] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Met-
+zger, Rodrigo Caye Daudt, and Konrad Schindler. Repurpos-
+ing diffusion-based image generators for monocular depth
+estimation. In CVPR, 2024. 3
+[40] Nikhil Keetha, Norman Müller, Johannes Schönberger,
+Lorenzo Porzi, Yuchen Zhang, Tobias Fischer, Arno
+Knapitsch, Duncan Zauss, Ethan Weber, Nelson An-
+tunes, Jonathon Luiten, Manuel Lopez-Antequera, Samuel
+10
+
+
+Rota Bulò, Christian Richardt, Deva Ramanan, Sebastian
+Scherer, and Peter Kontschieder. MapAnything: Universal
+feed-forward metric 3D reconstruction. In 3DV, 2026. 3, 8,
+20
+[41] Tobias Koch, Lukas Liebel, Friedrich Fraundorfer, and
+Marco Körner. Evaluation of CNN-based single-image depth
+estimation methods. In ECCV Workshops, 2019. 7, 18
+[42] Lingyu Kong, Ruicheng Li, Ruicheng Wang, Sicheng Xu,
+Chengtang Yao, Jianfeng Xiang, and Jiaolong Yang. MoGe-
+3: Fine-detail monocular geometry estimation with self-
+guided sparse volumetric refinement. In NeurIPS, 2026. 2,
+6, 7, 8, 17, 19, 20, 22
+[43] Harold William Kuhn. The Hungarian method for the assign-
+ment problem. Naval Research Logistics Quarterly, 1955.
+5, 14
+[44] L’ubor Ladický, Jianbo Shi, and Marc Pollefeys. Pulling
+things out of perspective. In CVPR, 2014. 3
+[45] Zhengqi Li, Richard Tucker, Forrester Cole, Qianqian
+Wang, Linyi Jin, Vickie Ye, Angjoo Kanazawa, Aleksander
+Hoły´nski, and Noah Snavely. MegaSaM: Accurate, fast and
+robust structure and motion from casual dynamic videos. In
+CVPR, 2025. 2
+[46] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth
+Anything 3: Recovering the visual space from any views. In
+ICLR, 2026. 2, 3, 7, 8, 17, 19, 20
+[47] Kuan Heng Lin, Zhizheng Liu, Pablo Salamanca, Yash Kant,
+Ryan Burgert, Yuancheng Xu, Koichi Namekata, Yiwei
+Zhao, Bolei Zhou, Micah Goldblum, Paul Debevec, and
+Ning Yu. Vista4D: Video reshooting with 4D point clouds.
+In CVPR, 2026. 2
+[48] Lu Ling, Yichen Sheng, Zhi Tu, Wentian Zhao, Cheng Xin,
+Kun Wan, Lantao Yu, Qianyu Guo, Zixun Yu, Yawen Lu, Xu-
+anmao Li, Xingpeng Sun, Rohan Ashok, Aniruddha Mukher-
+jee, Hao Kang, Xiangrui Kong, Gang Hua, Tianyi Zhang,
+Bedrich Benes, and Aniket Bera. DL3DV-10K: A large-
+scale scene dataset for deep learning-based 3D vision. In
+CVPR, 2024. 6, 16
+[49] Changkun Liu, Jiezhi Yang, Zeman Li, Yuan Deng, Jiancong
+Guo, Binbin Xu, and Luca Ballan. Mem3R: Streaming 3D
+reconstruction with hybrid memory. In WACV, 2027. 8, 20
+[50] Ilya Loshchilov and Frank Hutter. Decoupled weight decay
+regularization. In ICLR, 2019. 6, 17
+[51] Runyu Lu, Yubo Wu, Ethan Kou, Letian Fu, Wenli Xiao,
+Ajay Mandlekar, Yinzhen Xu, Guanya Shi, Ken Goldberg,
+Ang Chen, Mosharaf Chowdhury, Yuke Zhu, Jim Fan, and
+Guanzhi Wang.
+ASPIRE: Agentic skills discovery for
+robotics. arXiv:2607.00272, 2026. 2
+[52] Gonzalo Martin Garcia, Karim Abou Zeid, Christian
+Schmidt, Daan de Geus, Alexander Hermans, and Bastian
+Leibe. Fine-tuning image-conditional diffusion models is
+easier than you think. In WACV, 2025. 3
+[53] Arsalan Mousavian, Dragomir Anguelov, John Flynn, and
+Jana Košecká. 3D bounding box estimation using deep
+learning and geometry. In CVPR, 2017. 3
+[54] Lea Müller, Hongsuk Choi, Anthony Zhang, Brent Yi, Jiten-
+dra Malik, and Angjoo Kanazawa. Reconstructing people,
+places, and cameras. In CVPR, 2025. 3
+[55] Kevin P. Murphy. Conjugate Bayesian analysis of the Gaus-
+sian distribution, 2007. 4
+[56] Yinyu Nie, Xiaoguang Han, Shihui Guo, Yujian Zheng,
+Jian Chang, and Jian Jun Zhang. Total3DUnderstanding:
+Joint layout, object pose and mesh reconstruction for indoor
+scenes from a single image. In CVPR, 2020. 3
+[57] OpenAI. Codex CLI, 2025. 8, 19
+[58] OpenAI. GPT-6 Astra System Card, 2026. 24
+[59] OpenAI. Introducing GPT-6 sol and luna, 2026. 24
+[60] Emanuele Palazzolo, Jens Behley, Philipp Lottes, Philippe
+Giguère, and Cyrill Stachniss. ReFusion: 3D reconstruction
+in dynamic environments for RGB-D cameras exploiting
+residuals. In IROS, 2019. 7, 8, 18
+[61] Linfei Pan, Dániel Baráth, Marc Pollefeys, and Jo-
+hannes Lutz Schönberger. Global structure-from-motion
+revisited. In ECCV, 2024. 2
+[62] Toby Perrett, Ahmad Darkhalil, Saptarshi Sinha, Omar
+Emara, Sam Pollard, Kranti Kumar Parida, Kaiting Liu,
+Prajwal Gatti, Siddhant Bansal, Kevin Flanagan, Jacob
+Chalk, Zhifan Zhu, Rhodri Guerrier, Fahd Abdelazim, Bin
+Zhu, Davide Moltisanti, Michael Wray, Hazel Doughty, and
+Dima Damen. HD-EPIC: A highly-detailed egocentric video
+dataset. In CVPR, 2025. 6, 16
+[63] Luigi Piccinelli, Yung-Hsu Yang, Christos Sakaridis, Mattia
+Segu, Siyuan Li, Luc Van Gool, and Fisher Yu. UniDepth:
+Universal monocular metric depth estimation. In CVPR,
+2024. 2, 7, 8, 19, 20
+[64] Luigi Piccinelli, Christos Sakaridis, Mattia Segu, Yung-
+Hsu Yang, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniK3D: Universal camera monocular 3D estimation. In
+CVPR, 2025. 7, 8, 19, 20
+[65] Luigi Piccinelli, Christos Sakaridis, Yung-Hsu Yang, Mat-
+tia Segu, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniDepthV2: Universal monocular metric depth estimation
+made simpler. IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 2026. 2, 7, 8, 19, 20
+[66] Luigi Piccinelli, Thiemo Wandel, Christos Sakaridis, Wim
+Abbeloos, and Luc Van Gool. Video depth propagation. In
+3DV, 2026. 8, 18, 20
+[67] Georgy Ponimatkin, Yann Labbé, Bryan Russell, Mathieu
+Aubry, and Josef Sivic. Focal length and object pose estima-
+tion via render and compare. In CVPR, 2022. 3
+[68] Georgy Ponimatkin, Martin Cífka, Tomáš Souˇcek, Médéric
+Fourmy, Yann Labbé, Vladimír Petrík, and Josef Sivic. 6D
+object pose tracking in internet videos for robotic manipula-
+tion. In ICLR, 2025. 3
+[69] Lu Qi, Jason Kuen, Tiancheng Shen, Jiuxiang Gu, Wenbo
+Li, Weidong Guo, Jiaya Jia, Zhe Lin, and Ming-Hsuan Yang.
+High quality entity segmentation. In ICCV, 2023. 6, 16
+[70] René Ranftl, Alexey Bochkovskiy, and Vladlen Koltun. Vi-
+sion transformers for dense prediction. In ICCV, 2021. 2
+[71] René Ranftl, Katrin Lasinger, David Hafner, Konrad
+Schindler, and Vladlen Koltun. Towards robust monocu-
+lar depth estimation: Mixing datasets for zero-shot cross-
+11
+
+
+dataset transfer. IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 2022. 2
+[72] Mike Roberts, Jason Ramapuram, Anurag Ranjan, Atulit
+Kumar, Miguel Angel Bautista, Nathan Paczan, Russ Webb,
+and Joshua M. Susskind. Hypersim: A photorealistic syn-
+thetic dataset for holistic indoor scene understanding. In
+ICCV, 2021. 2
+[73] Manolis Savva, Angel X. Chang, Gilbert Bernstein, Christo-
+pher D. Manning, and Pat Hanrahan. On being the right
+scale: Sizing large collections of 3D models. In SIGGRAPH
+Asia Workshops, 2014. 3
+[74] Ashutosh Saxena, Sung H. Chung, and Andrew Y. Ng. Learn-
+ing depth from single monocular images. In NeurIPS, 2005.
+2
+[75] Daniel Scharstein and Richard Szeliski. A taxonomy and
+evaluation of dense two-frame stereo correspondence al-
+gorithms. International journal of computer vision, 47(1),
+2002. 2
+[76] Johannes Schönberger and Jan-Michael Frahm. Structure-
+from-motion revisited. In CVPR, 2016. 2
+[77] Thomas Schöps, Johannes L. Schönberger, Silvano Gal-
+liani, Torsten Sattler, Konrad Schindler, Marc Pollefeys, and
+Andreas Geiger. A multi-view stereo benchmark with high-
+resolution images and multi-camera videos. In CVPR, 2017.
+7, 18
+[78] Lin Shao, Angel X. Chang, Hao Su, Manolis Savva, and
+Leonidas Guibas. Cross-modal attribute transfer for rescal-
+ing 3d models. In 3DV, 2017. 3
+[79] Nathan Silberman, Derek Hoiem, Pushmeet Kohli, and Rob
+Fergus. Indoor segmentation and support inference from
+RGBD images. In ECCV, 2012. 2, 7, 18
+[80] Chentao Song, He Zhang, Haolei Yuan, Haozhe Lin, Jianhua
+Tao, Hongwen Zhang, and Tao Yu. MetricHMSR: Metric
+human mesh and scene recovery from monocular images. In
+CVPR, 2026. 3
+[81] Jürgen Sturm, Nikolas Engelhard, Felix Endres, Wolfram
+Burgard, and Daniel Cremers. A benchmark for the evalua-
+tion of RGB-D SLAM systems. In IROS, 2012. 8, 18
+[82] Edgar Sucar and Jean-Bernard Hayet. Bayesian scale estima-
+tion for monocular SLAM based on generic object detection
+for correcting scale drift. In ICRA, 2018. 3
+[83] Pei Sun, Henrik Kretzschmar, Xerxes Dotiwalla, Aurélien
+Chouard, Vijaysai Patnaik, Paul Tsui, James Guo, Yin Zhou,
+Yuning Chai, Benjamin Caine, Vijay Vasudevan, Wei Han,
+Jiquan Ngiam, Hang Zhao, Aleksei Timofeev, Scott Et-
+tinger, Maxim Krivokon, Amy Gao, Aditya Joshi, Yu Zhang,
+Jonathon Shlens, Zhifeng Chen, and Dragomir Anguelov.
+Scalability in perception for autonomous driving: Waymo
+Open Dataset. In CVPR, 2020. 2
+[84] Dídac Surís, Sachit Menon, and Carl Vondrick. ViperGPT:
+Visual inference via python execution for reasoning. In
+ICCV, 2023. 3
+[85] Igor Vasiljevic, Nick Kolkin, Shanyi Zhang, Ruotian Luo,
+Haochen Wang, Falcon Z. Dai, Andrea F. Daniele, Moham-
+madreza Mostajabi, Steven Basart, Matthew R. Walter, and
+Gregory Shakhnarovich. DIODE: A dense indoor and out-
+door DEpth dataset. arXiv:1908.00463, 2019. 2, 7, 18
+[86] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. VGGT:
+Visual geometry grounded transformer. In CVPR, 2025. 3
+[87] Jianyuan Wang, Minghao Chen, Shangzhan Zhang, Nikita
+Karaev, Johannes Schönberger, Patrick Labatut, Piotr Bo-
+janowski, David Novotny, Andrea Vedaldi, and Christian
+Rupprecht. VGGT-Ω. In CVPR, 2026. 3, 6, 17
+[88] Jiahao Wang, Yufeng Yuan, Rujie Zheng, Youtian Lin, Jian
+Gao, Lin-Zhuo Chen, Yajie Bao, Chang Zeng, Yanxi Zhou,
+Xiao-Xiao Long, Hao Zhu, Zhaoxiang Zhang, Xun Cao,
+and Yao Yao. SpatialVID: A large-scale video dataset with
+spatial annotations. In CVPR, 2026. 6, 16
+[89] Letian Wang, Chuhan Zhang, Rishabh Kabra, Jasper Ui-
+jlings, Steven Waslander, Andrew Zisserman, Joao Carreira,
+Kaiming He, Misha Andriluka, Eduard Gabriel Bazavan,
+Andrei Zanfir, and Cristian Sminchisescu. Video generation
+models are general-purpose vision learners. In ECCV, 2026.
+3
+[90] Qianqian Wang,
+Yifei Zhang,
+Aleksander Hoły´nski,
+Alexei A. Efros, and Angjoo Kanazawa. Continuous 3D
+perception model with persistent state. In CVPR, 2025. 8,
+20
+[91] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang,
+Yu Deng, Xin Tong, and Jiaolong Yang. MoGe: Unlocking
+accurate monocular geometry estimation for open-domain
+images with optimal training supervision. In CVPR, 2025. 2
+[92] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. MoGe-2: Accurate monocular geometry with metric
+scale and sharp details. In NeurIPS, 2025. 2, 7, 8, 19, 20
+[93] Shuzhe Wang, Vincent Leroy, Yohann Cabon, Boris
+Chidlovskii, and Jerome Revaud. DUSt3R: Geometric 3D
+vision made easy. In CVPR, 2024. 2
+[94] Wenshan Wang, Delong Zhu, Xiangwei Wang, Yaoyu Hu,
+Yuheng Qiu, Chen Wang, Yafei Hu, Ashish Kapoor, and
+Sebastian Scherer. TartanAir: A dataset to push the limits of
+visual SLAM. In IROS, 2020. 2
+[95] Yifan Wang, Brian L. Curless, and Steven M. Seitz. People
+as scene probes. In ECCV, 2020. 3
+[96] Haoning Wu, Xiao Huang, Yaohui Chen, Ya Zhang, Yanfeng
+Wang, and Weidi Xie. SpatialScore: Towards comprehensive
+evaluation for spatial intelligence. In CVPR, 2026. 3
+[97] Yuanbo Xiangli, Hanyu Chen, Xueqing Tsang, and Noah
+Snavely. Honey, i shrunk the Arc de Triomphe! In ECCV,
+2026. 3
+[98] Jiahui Yang, Donglin Di, Xuancheng Zhang, Lei Fan,
+Jianxun Cui, Hao Li, and Baorui Ma.
+MetricAnything:
+Scaling metric depth pretraining with noisy heterogeneous
+sources. In ECCV, 2026. 3
+[99] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth anything: Unleashing
+the power of large-scale unlabeled data. In CVPR, 2024. 2
+[100] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xi-
+aogang Xu, Jiashi Feng, and Hengshuang Zhao. Depth
+anything V2. In NeurIPS, 2024. 2
+[101] Shichao Yang and Sebastian Scherer. CubeSLAM: Monocu-
+lar 3-D object SLAM. IEEE Transactions on Robotics, 2019.
+3
+12
+
+
+[102] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran,
+Karthik Narasimhan, and Yuan Cao. ReAct: Synergizing
+reasoning and acting in language models. In ICLR, 2023. 3
+[103] Chandan Yeshwanth, Yueh-Cheng Liu, Matthias Nießner,
+and Angela Dai. ScanNet++: A high-fidelity dataset of 3D
+indoor scenes. In ICCV, 2023. 2
+[104] Shaofeng Yin, Jiaxin Ge, Zora Zhiruo Wang, Chenyang
+Wang, Xiuyu Li, Michael J. Black, Trevor Darrell, Angjoo
+Kanazawa, and Haiwen Feng. Vision-as-inverse-graphics
+agent via interleaved multimodal reasoning. In ECCV, 2026.
+3
+[105] Hao Yu, Haotong Lin, Jiawei Wang, Jiaxin Li, Yida Wang,
+Xueyang Zhang, Yue Wang, Xiaowei Zhou, Ruizhen Hu,
+and Sida Peng. InfiniDepth: Arbitrary-resolution and fine-
+grained depth estimation with neural implicit fields.
+In
+CVPR, 2026. 2
+[106] Hong-Xing Yu, Samir Agarwala, Charles Herrmann,
+Richard Szeliski, Noah Snavely, Jiajun Wu, and Deqing
+Sun. Accidental light probes. In CVPR, 2023. 3
+[107] Mark Yu, Wenbo Hu, Jinbo Xing, and Ying Shan. Trajec-
+toryCrafter: Redirecting camera trajectory for monocular
+videos via diffusion models. In ICCV, 2025. 2
+[108] Zhu Yu, Jingnan Gao, Runmin Zhang, Lingteng Qiu,
+Zhengyi Zhao, Rui Peng, Yichao Yan, Kejie Qiu, Siyu Zhu,
+Zilong Dong, Si-Yuan Cao, and Hui-Liang Shen. Towards
+consistent video geometry estimation. arXiv:2605.30060,
+2026. 18
+[109] Zhihao Yuan, Jinke Ren, Chun-Mei Feng, Hengshuang Zhao,
+Shuguang Cui, and Zhen Li. Visual programming for zero-
+shot open-vocabulary 3d visual grounding. In CVPR, 2024.
+3
+[110] Jason Y. Zhang, Sam Pepose, Hanbyul Joo, Deva Ramanan,
+Jitendra Malik, and Angjoo Kanazawa.
+Perceiving 3D
+human-object spatial arrangements from a single image in
+the wild. In ECCV, 2020. 3
+[111] Songhai Zhang, Xiangli Li, Yingtian Liu, and Hongbo Fu.
+Scale-aware insertion of virtual objects in monocular videos.
+In ISMAR, 2020. 3
+[112] Yizhou Zhao, Hengwei Bian, Kaihua Chen, Pengliang Ji,
+Liao Qu, Shao-yu Lin, Weichen Yu, Haoran Li, Hao Chen,
+Jun Shen, Bhiksha Raj, and Min Xu. Metric from human:
+Zero-shot monocular metric depth estimation via test-time
+adaptation. In NeurIPS, 2024. 3
+[113] Yang Zheng, Adam W. Harley, Bokui Shen, Gordon Wet-
+zstein, and Leonidas J. Guibas. PointOdyssey: A large-scale
+synthetic dataset for long-term point tracking. In ICCV,
+2023. 2
+[114] Rui Zhu, Xingyi Yang, Yannick Hold-Geoffroy, Federico
+Perazzi, Jonathan Eisenmann, Kalyan Sunkavalli, and Man-
+mohan Chandraker. Single view metrology in the wild. In
+ECCV, 2020. 3
+13
+
+
+MAGE: Metric Agentic Geometry Estimation using Accidental Rulers
+– Supplementary Material –
+In the supplementary material, we provide implementation
+details for the agentic pipeline, our dataset RulerDepth-100K,
+and feed-forward model MAGE, together with their evalu-
+ation settings. We then report detailed benchmark results,
+additional qualitative results, agent trajectories, and abla-
+tions. Finally, we show applications of metric scale and
+discuss limitations and future work. For more results with
+interactive 3D visualizations, check out our project page at
+https://guangzhaohe.com/mage.
+Contents
+A. Additional details
+14
+A.1. Agentic pipeline . . . . . . . . . . . . . . .
+14
+A.2. RulerDepth-100K
+. . . . . . . . . . . . . .
+16
+A.3. MAGE . . . . . . . . . . . . . . . . . . . .
+17
+A.4. Agent experiment details
+. . . . . . . . . .
+17
+A.5. MAGE experiment details . . . . . . . . . .
+19
+B. Additional results and ablations
+19
+B.1. Per-dataset agent comparison
+. . . . . . . .
+19
+B.2. Additional depth and dimension labels
+. . .
+19
+B.3. Agent labeling examples . . . . . . . . . . .
+19
+B.4. Agent trajectories
+. . . . . . . . . . . . . .
+19
+B.5. Failure case . . . . . . . . . . . . . . . . . .
+19
+B.6. Agent component ablations
+. . . . . . . . .
+19
+B.7. MAGE ablations . . . . . . . . . . . . . . .
+22
+B.8. Training data scale . . . . . . . . . . . . . .
+22
+B.9. Agentic pipeline with different base models .
+24
+B.10. General harness with different base models
+24
+C. Applications
+24
+C.1. Object insertion
+. . . . . . . . . . . . . . .
+25
+C.2. Composing 3D objects in one scene . . . . .
+25
+C.3. Composing different scenes . . . . . . . . .
+26
+C.4. Consistency across images of the same object
+26
+C.5. Ambiguous sizes . . . . . . . . . . . . . . .
+27
+D. Discussion
+27
+D.1. Limitations . . . . . . . . . . . . . . . . . .
+27
+D.2. Future work
+. . . . . . . . . . . . . . . . .
+29
+A. Additional details
+A.1. Agentic pipeline
+We expand on the details of each stage of the scale estima-
+tion pipeline in Sec. 4 of the main paper, from identifying
+candidate accidental rulers, to labeling their endpoints and
+measuring their relative sizes, to retrieving their size distri-
+butions online, and finally to applying the MAP estimator to
+obtain the underlying scale.
+A.1.1. Identifying candidate accidental rulers
+Candidate object proposals and verification.
+A VLM
+first inspects the image to propose object categories with po-
+tential searchable size distributions and visible dimensions
+(Fig. S1). We pass each distinct category to SAM 3 [6] to ob-
+tain instance masks, bounding boxes, and confidence scores.
+Since SAM 3 returns every instance that matches a category,
+it can include more objects than intended. A separate VLM
+call therefore reviews each instance in the full image with
+its tight bounding box overlaid. This call returns an object
+name and a detailed description for the instance, and decides
+whether it has a measurable dimension. Different category
+prompts can also identify the same physical object. To re-
+move these duplicates, we sort the retained masks by SAM
+3 confidence and discard a mask if its IoU with an already
+retained mask is at least 0.8.
+Associating observations across frames.
+For video or
+multi-frame inputs, we associate repeated observations of
+the same object into one object track, which gives a more sta-
+ble estimate of its relative size and avoids retrieving its size
+distributions multiple times. For each pair of frames, RoMa
+V2 [15] supplies dense correspondences in both directions.
+We warp each instance mask from one frame to the other
+using these correspondences, and keep only warped pixels
+whose correspondences in the two directions agree within
+one pixel. We then compute the IoU of each warped mask
+with every instance mask in the other frame. Within each
+pair of frames, Hungarian matching [43] finds the one-to-one
+instance assignment that maximizes the total IoU, and we
+discard matches with IoU smaller than 0.3. Finally, we use
+the matches from all pairs of frames to group the instances
+into object tracks. We add matches to the tracks in decreas-
+ing order of IoU and skip any match that would place two
+instances from the same frame in one track, since an object
+appears at most once in each frame.
+A.1.2. Measuring relative sizes
+Relative geometry.
+After identifying candidate accidental
+rulers, we measure their relative sizes from relative scene
+geometry, i.e., relative depth and camera intrinsics. The
+agent only requires a relative depth map, camera intrinsics,
+and a depth validity mask that marks reliable pixels, so it
+does not depend on which model provides this geometry.
+14
+
+
+Example 1
+cabinet door
+7.5–72 in
+30 in
+Wide Size Distribution
+Visible Dimension
+Example 2
+height
+height
+length
+length
+width
+width
+car
+Size Distribution
+No Visible Dimension
+Example 3
+height
+height
+length
+length
+person
+Size Distribution
+Visible Dimension
+Figure S1. Identifying candidate accidental rulers. An object
+dimension used as an accidental ruler must be fully visible in the
+image and have a retrievable metric size distribution, so that its
+relative size can be measured from the relative depth map and used
+to connect to metric scale. In Example 1, the cabinet door height
+and width are visible, but the wide range of possible sizes makes its
+size distribution uninformative. In Example 2, the car has a known
+size, but all of its dimensions are cut off or occluded. In Example 3,
+the person’s height is fully visible, and population statistics provide
+a reliable size distribution, satisfying both requirements.
+Endpoint proposals.
+To turn endpoint labeling into a se-
+lection task, we sample candidate keypoints on the boundary
+contour of the SAM 3 mask. We detect Harris corners [27]
+on the mask and move each corner to the nearest point of
+the boundary contour. When two corners lie closer than a
+minimum spacing along the contour, we keep only the corner
+with the higher Harris score. We then fill the gaps between
+consecutive corners with uniformly spaced points, increasing
+the spacing when needed so that each object has at most 64
+candidate keypoints. Because depth is often invalid on the
+object boundary, we move each candidate keypoint to the
+nearest pixel with valid depth inside the object mask within
+five pixels, and remove it if no such pixel exists. The prompt
+shows the numbered candidate keypoints on a crop that high-
+lights the object, together with a second view of the same
+crop with the background removed. The VLM selects two
+indices separately for height, width, and length, or declines
+a dimension that is not fully visible.
+Endpoint verification.
+To further reduce labeling errors,
+we verify each selected pair of candidate keypoints before
+using it as an accidental ruler. First, the VLM inspects the
+segment drawn on the image and checks that it is fully visible
+and measures the intended dimension. We then require both
+endpoints to lie more than five pixels from the image border,
+since an endpoint at the border may mark where the frame
+cuts the object off rather than the end of the object. Next,
+we check that the segment spans the full extent of the object
+in 3D. We unproject the object mask, eroded by three pixels
+to reduce boundary depth errors, and skip this check when
+fewer than 200 of its pixels have valid depth. Let Ystart and
+Yend denote the unprojected endpoints, y = ∥Ystart −Yend∥2,
+and u = (Yend −Ystart)/y. For each object point P, its
+projection onto the segment direction must satisfy:
+−0.15y ≤(P −Ystart)⊤u ≤1.15y.
+(S1)
+When any of these checks fails, the reason is returned to
+the VLM, which can revise its selection up to five times
+per dimension. The VLM then inspects each remaining
+dimension across multiple viewpoints, as described in the
+main paper. For each dimension, it receives the object crop
+together with front, side, and oblique renders of the object
+point cloud with the segment, and verifies that the endpoints
+are on the boundaries of the object. If they are not, the
+dimension is removed. Finally, if several dimensions of an
+object pass, we require them to be mutually orthogonal in
+3D, within 25◦of 90◦. We remove conflicting dimensions,
+and the VLM decides which one to keep when the angles
+alone are ambiguous. When exactly one of three pairs is
+orthogonal, we remove the dimension outside this pair. In all
+other conflicts, the angles do not reveal which dimension is
+wrong, so the VLM sees the conflicting segments with their
+pairwise angles and keeps only one of them.
+Relative measurements.
+For each retained endpoint, we
+sample its depth at the nearest valid depth pixel and unpro-
+ject it with the input intrinsics. The distance between the
+two endpoints gives the relative dimension yi. We drop mea-
+surements whose endpoints have nonpositive or nonfinite
+depth.
+A.1.3. Retrieving size distributions
+Choosing the frame for retrieval.
+For a single image, we
+retrieve size distributions from the image itself. For video or
+multi-frame inputs, an object track contains several observa-
+tions of the same object, but we retrieve its size distributions
+only once per track for efficiency. We use the observation
+in which the object appears largest and least blurred, since
+such a view shows the most detail for identifying the ob-
+ject. For each observation, we measure the object size as the
+number of pixels in its SAM 3 mask, and the sharpness as
+the variance of the image Laplacian over these pixels, which
+is low for blurred images. To compress large differences
+between observations, we replace each measure with the
+logarithm of one plus its value and rescale it to [0, 1] across
+the observations of the track. We average the two rescaled
+values and choose the observation with the highest average
+whose mask does not touch the image border, since such a
+mask may show only part of the object. If every mask in the
+track touches the border, we do not retrieve size distributions
+for that track.
+Classifying the size distribution.
+Using the frame chosen
+above, the VLM classifies each object into one of the three
+distribution types in Sec. 3.1 of the main paper: objects
+with known sizes, objects with known distributions, and
+objects with sample-based distributions. It then retrieves the
+15
+
+
+parameters of that distribution. It sees the object crop and
+the full image, together with the object name and description
+from the identification stage. To find documented sizes, it
+uses Google Search in addition to its prior knowledge. An
+object has a known size when the VLM can identify its
+exact model, or when it is a standard item with documented
+dimensions. If the identified model comes in a handful of
+documented sizes that cannot be told apart in the image,
+such as a laptop model, the VLM returns every documented
+variant. Each variant keeps its own height, width, and length,
+so that no variant mixes dimensions from different objects.
+An object has a known distribution when a documented
+distribution applies to it, such as adult height, and the VLM
+returns its log-normal parameters, either directly or derived
+from the reported statistics. If neither applies, the object
+has a sample-based distribution, and we collect comparable
+examples with reverse image search as described next.
+Collecting examples for sample-based distributions.
+For
+an object with a sample-based distribution, we query the
+Google Images reverse image search tool with its crop and
+keep up to 20 candidate URLs. The VLM then reviews each
+candidate independently, comparing the object crop with the
+image downloaded from the candidate page. It accepts a
+candidate only if the page shows a comparable object and
+states a fixed physical size for it, so a candidate whose image
+cannot be downloaded or whose page gives no usable size
+contributes no sample. For each accepted candidate, the
+VLM returns the size of each dimension in meters together
+with the URL of the page that states it, the name of the item,
+and the original size text. We check that every returned
+number is a valid size with a source URL, and a candidate
+that fails this check contributes no sample. We collect the
+accepted sizes separately for height, width, and length, and
+fit the sample-based distribution of a dimension only when
+it has at least two samples.
+A.1.4. Estimating metric scale
+Likelihood of each measurement.
+Following Sec. 3 of
+the main paper, each relative size yi and its size distribution
+qi give the likelihood qi(θ + log yi) over the log scale θ.
+This likelihood peaks at the scale proposal ci, the location
+of qi minus log yi, i.e., ci = log Li −log yi for known sizes
+and known distributions, and ci = µi −log yi for sample-
+based distributions. Since yi is itself measured with error,
+we add a measurement noise of 0.08 in quadrature to the
+scale of every distribution. For known sizes, the retrieved
+size itself has no spread, so qi is a Student’s t-distribution
+whose scale λ0 = 0.08 is this noise, with ν0 = 4 degrees of
+freedom. Known distributions keep their log-normal form,
+and sample-based distributions keep the Student’s t form
+of Sec. 3.1 of the main paper, both widened by this noise.
+Endpoint localization adds a second error. For a segment that
+spans ℓi pixels, an error of σpx = 1 pixel at each endpoint
+changes log yi by about
+√
+2σpx/ℓi, which we also add in
+quadrature, so short segments give less precise evidence.
+Rejecting inconsistent measurements.
+As in the main
+paper, we use RANSAC [17] to reject measurements that
+disagree with the others, for example because of a wrong size
+distribution or relative measurement. RANSAC operates on
+the scale proposals ci, and each proposal in turn serves as a
+hypothesis. A proposal is an inlier when it lies within a scale
+ratio of 1.1 of the hypothesis, where the tolerance in log
+space is widened in quadrature by twice the endpoint term
+of the measurement. We keep the hypothesis with the most
+inliers, break ties by the smaller residual error, and refine
+it using its inliers. With fewer than four measurements, we
+keep all of them. For video or multi-frame inputs, the same
+dimension of an object track is often measured in several
+frames. We combine these measurements into one relative
+size ¯yi, the geometric mean of its inliers, so that repeated
+observations do not count the same size distribution several
+times.
+Numerical optimization.
+With the uniform prior used in
+the main paper, the MAP estimator reduces to maximizing
+the likelihood of the retained measurements:
+θ∗= arg max
+θ
+∑︂
+i∈I
+log ˜︁qi(θ + log ¯yi),
+(S2)
+where I indexes the retained dimensions of all object tracks
+and ˜︁qi is the size distribution widened by the measurement
+noise. Because the objective has no closed-form solution,
+we first evaluate it on a grid of 6,001 evenly spaced values
+of θ, covering scales from 10−3 to 103. We then refine the
+best grid point with golden-section search, also run gradient-
+based optimization from other promising grid points, and
+keep the solution with the highest likelihood. The final scale
+is s∗= exp(θ∗).
+Global scale without shift.
+We estimate a single global
+scale because the relative depth models we use predict 3D
+geometry that is accurate up to an unknown scale with no
+depth shift, as discussed in Sec. 3 of the main paper. Each ac-
+cidental ruler constrains only one number, the ratio between
+its metric and relative sizes, so a few rulers can determine a
+global scale but not a shift or a spatially varying correction
+reliably.
+A.2. RulerDepth-100K
+Source data.
+We construct RulerDepth-100K from five
+video and multi-view sources: EPIC-KITCHENS [13], HD-
+EPIC [62], Ego-Exo4D [23], DL3DV-10K [48], and Spa-
+tialVID [88]. After filtering, we obtain about 2.3 million
+clips. We label a single target frame of each clip to build the
+monocular dataset. We choose a target frame that contains
+many distinct objects. To find it, we sample up to 20 frames
+at half-second intervals, segment each with CropFormer [69],
+16
+
+
+and count the nonempty regions with confidence at least 0.5.
+We choose the frame with the most regions, and break ties
+in favor of the frame closest to the middle of the sampled
+frames. We then extract a temporal window around the target
+frame to recover clean relative depth, and prune scenes with
+severe geometric disagreement.
+Custom geometry estimation pipeline.
+We obtain relative
+depth and camera intrinsics with a custom geometry estima-
+tion pipeline. VGGT-Ω[87] predicts the relative depth from
+the frames of the temporal window, and Depth Anything
+3 [46] predicts the camera intrinsics. To improve the local
+shape of the VGGT-Ωdepth, we refine it with the MoGe-
+3 [42] refinement network. We first align the VGGT-Ωdepth
+to the MoGe-3 depth prediction for the same frame on pixels
+where both are valid. We then apply three refinement steps
+conditioned on MoGe-3 image features, and invert the same
+alignment to return to the VGGT-Ωdepth coordinates. We
+then filter unreliable depth to obtain the depth validity mask.
+We first discard pixels that MoGe-3 marks as invalid, with va-
+lidity probability at most 0.5. We then discard pixels whose
+depth lies more than 2.5 standard deviations from the mean
+depth of the frame. Within a 5×5 neighborhood, we discard
+pixels that differ from the local median depth by more than
+30%. To remove depth discontinuities, we discard pixels
+where the depth changes by more than 6.25% of its value
+per pixel. We also discard isolated pixels, which have fewer
+than five valid pixels in their 3 × 3 window, counting the
+pixel itself. The remaining depth is smoothed with a bilateral
+filter that uses only valid neighbors. Finally, we unproject
+the remaining pixels to 3D, discard points with depth of at
+least 120 in the units of the predicted depth, and remove sta-
+tistical outliers. A point is an outlier if its mean distance to
+its 30 nearest neighbors exceeds the average of this distance
+over all points by more than one standard deviation of this
+distance.
+Dataset curation.
+The agent produces a metric depth label
+for 460,930 of the processed target frames. We rank these
+frames by the posterior variance of the log scale and keep
+the 100,000 frames with the lowest variance as RulerDepth-
+100K. SpatialVID provides almost all frames, since it con-
+tains by far the most clips. SpatialVID itself is highly diverse,
+with in-the-wild Internet videos of many indoor and outdoor
+scenes. The data scaling experiment in Sec. B.8 samples
+subsets of the fixed RulerDepth-100K, so the label quality
+stays the same as the amount of data grows.
+Dataset examples and statistics.
+RulerDepth-100K con-
+tains 100,000 frames from 92,137 videos (Fig. S2). Spa-
+tialVID provides 99,230 of them, DL3DV-10K 338, Ego-
+Exo4D 336, HD-EPIC 82, and EPIC-KITCHENS 14. Their
+labels rely on 393,344 accidental rulers. The posterior stan-
+dard deviation of the scale has a median of 1.62% and a
+maximum of 2.02%. The rulers belong to 3,487 distinct
+object categories. Their lengths have a median of 0.36 m,
+and 98% of them lie between 5.7 cm and 4.43 m. They in-
+clude tabletop items, such as a coffee machine (0.111 m), a
+passata bottle (0.195 m), and a chef’s knife (0.330 m). They
+also include standardized fixtures, such as a 3-gang switch
+plate (0.114 m) and bricks, and street-scale objects, such as
+license plates, traffic signs, an electric bicycle (1.702 m), and
+a Toyota RAV4 SUV (4.625 m).
+A.3. MAGE
+Model architecture details.
+As described in Sec. 5.2 of
+the main paper, we initialize MAGE from the MoGe-3 ViT-L
+checkpoint and copy the pretrained DINOv2 backbone into
+a separate scale branch. Only this scale branch backbone is
+trained. The geometry branch, the refinement network, and
+the scale prediction head stay frozen, and the frozen scale
+head passes gradients back to the trained backbone. The
+scale head predicts a single scale for each image. MAGE
+therefore learns metric scale from our labels while keeping
+the relative geometry of MoGe-3 unchanged. Freezing the
+geometry isolates the effect of the scale labels, since MAGE
+and MoGe-3 then predict the same relative depth and differ
+only in their predicted scale. At inference, the predicted
+scale multiplies the relative 3D points to give metric points.
+Loss details.
+For each training image, the label scale s∗
+i
+aligns the relative point map predicted by the frozen geome-
+try branch with the metric point map labeled by the agent. To
+compute it, we align the two point maps on the valid pixels
+at 96 × 96 resolution. We train with the weighted loss of
+Sec. 5.2 of the main paper.
+Training details.
+We train the scale branch with
+AdamW [50]. We train on one node with eight B40 GPUs,
+with four images per GPU and six gradient accumulation
+steps, for an effective batch size of 192 and 1,700 optimizer
+steps with seed zero. The learning rate of 1.12 × 10−6
+warms up linearly over 95 steps, stays constant until step
+550, and then follows a cosine decay over 1,075 steps to
+2% of its peak, where it stays for the remaining 75 steps.
+We sample the training frames from SpatialVID, DL3DV-
+10K, Ego-Exo4D, HD-EPIC, and EPIC-KITCHENS with
+weights of 94.15%, 2.55%, 2.05%, 1.00%, and 0.25%. For
+augmentation, we use color jittering, JPEG compression, and
+blurring, together with random crops whose aspect ratio is
+drawn log-uniformly from [1.15, 3.45], and we use between
+3,150 and 3,600 image tokens.
+A.4. Agent experiment details
+A.4.1. Implementation details
+Settings.
+All main agent experiments use Gemini 3.5
+Flash [22], and we rerun any case whose response reports
+a different model version. Deformable objects, such as pil-
+lows, bags, clothing, and plants, are not used. As with the
+17
+
+
+EPIC-KITCHENS
+0.59 m
+0.086 m
+gas cooktop
+electrical socket
+1.9 m
+1.4 m
+HD-EPIC
+0.11 m
+0.35 m
+0.100 m
+wall tile
+light switch plate
+1.1 m
+0.55 m
+Ego-Exo4D
+1.66 m
+0.55 m
+electric bicycle
+bicycle wheel
+3 m
+1.7 m
+DL3DV-10K
+0.46 m
+0.50 m
+giant chess knight piece
+giant chess piece
+6 m
+1.6 m
+SpatialVID
+0.71 m
+0.78 m
+0.48 m
+wall oven
+built-in microwave oven
+4.5 m
+1.3 m
+SpatialVID
+0.53 m
+0.51 m
+license plate
+traffic sign plate
+20 m
+4.5 m
+SpatialVID
+1.64 m
+4.48 m
+person
+van
+15 m
+3.5 m
+SpatialVID
+0.21 m
+0.20 m
+brick
+brick
+1.8 m
+0.75 m
+Figure S2. Examples from RulerDepth-100K, one or more from each of the five sources. Lines mark some of the accidental rulers that
+support the label. Blue pills give the object names, and the other pills give the length of each ruler in the metric label. Below each frame, the
+metric depth label is shown on the segmented objects, with colors encoding log depth from red (near) to blue (far).
+general harness, the agent must not identify the dataset or
+use any dataset-specific information.
+Runtime and cost.
+On the 4,108 monocular evaluation
+images, the agent makes 74 Gemini 3.5 Flash calls per image
+on average, and 104 calls on the images it accepts. Each
+image uses 0.30M input tokens and 0.11M output tokens,
+including thinking tokens, and 2.2 Google Search queries
+on average. At the list price of Gemini 3.5 Flash, $1.50 per
+million input tokens and $9.00 per million output tokens, this
+costs about $1.44 per image, as no input tokens were served
+from the context cache. This cost is paid only once, when
+an image is labeled, and MAGE then predicts metric depth
+without the agent or any API calls. Open-weight VLMs have
+also improved quickly, and could run the agent without API
+costs. Excluding the Gemini calls, processing one image
+takes 11 s at the median and 32 s on average on one H100
+GPU. At the median, identifying candidate accidental rulers
+takes 2 s including SAM 3 segmentation, measuring relative
+sizes 6 s, retrieving size distributions 0.6 s, and estimating
+the metric scale 0.3 s.
+A.4.2. Evaluation data and metrics
+Evaluation data.
+The monocular setting uses the same
+4,108 images and ground truth as Tab. 1 of the main pa-
+per: Bonn [60] (702), NYUv2 [79] (654), KITTI [21] (652),
+ETH3D [77] (454), DIODE [85] (771), iBims-1 [41] (100),
+and HAMMER [38] (775). The video setting uses 111 cap-
+tured sequences: 26 from Bonn [60], 31 from TUM [81],
+and 30 from ScanNetv2 [11] from the VeloDepth evaluation
+release [66], and 13 from KITTI [21] and 11 from HAM-
+MER [38] from the ViGeo release [108]. The ScanNetv2
+sequences are a random sample of 30 of the 100 test scenes,
+and we exclude synthetic data such as Sintel [4]. We rectify
+the distorted Bonn and TUM images, depth, and masks to
+a pinhole model, and keep the valid range of (0, 10) m of
+the release for Bonn, TUM, and ScanNetv2. From each se-
+quence, we take ten frames uniformly spaced within the first
+min(N, 109) frames. All methods receive only these RGB
+frames, without ground-truth intrinsics, poses, or depth.
+Metrics.
+For each frame,
+we compute AbsRel =
+1
+|Ω|
+∑︁
+p∈Ω| ˆdp/dp −1| and δ1, the fraction of pixels with
+max( ˆdp/dp, dp/ ˆdp) < 1.25, over the set Ωof pixels with
+valid ground truth, without scale or shift alignment. Predic-
+18
+
+
+tions are resized bilinearly to the ground-truth grid.
+A.4.3. Baselines
+Depth baselines.
+The monocular baselines are those of
+Sec. A.5. Each video baseline runs from its official reposi-
+tory with its default metric checkpoint and settings, on the
+ten frames of a clip as one sequence. For MapAnything, we
+disable the output mask that blanks ambiguous pixels and
+depth edges, which would otherwise count as errors.
+General harness baseline.
+The general harness runs
+Codex [57] with Gemini 3.5 Flash on the same inputs as
+our agent: the RGB image, the relative depth map, its va-
+lidity mask, and the estimated camera intrinsics. Its prompt
+states that the depth is correct only up to one global scale and
+outlines the steps of our pipeline, but Codex decides by itself
+how to carry them out, using Python, image views, and web
+search answered by Google Search calls to the same model.
+It must not identify the dataset or use any dataset-specific
+information. We use its scale whenever it reports at least one
+measured object, and otherwise use the same fallback as our
+agent.
+A.5. MAGE experiment details
+A.5.1. Implementation details
+Inference.
+We evaluate the main-result checkpoint of
+MAGE in FP32 at resolution level 9 with three geometry
+refinement steps. Each model receives one RGB image with-
+out ground-truth camera intrinsics.
+A.5.2. Evaluation data and metrics
+Evaluation data.
+We use the 4,108 images of Sec. A.4.2.
+All methods receive the same preprocessed image and are
+scored on the same mask.
+Metrics.
+We compute AbsRel and δ1 as in Sec. A.4.2,
+without scale or shift alignment. We report them on each
+dataset and as unweighted means over the seven datasets.
+A.5.3. Baselines
+Depth baselines.
+All baselines run from their public
+code with the official checkpoints and default inference,
+without camera intrinsics:
+ZoeDepth [2] (NK), Depth
+Pro [3], UniDepthV1 [63] and UniDepthV2 [65] (ViT-L),
+UniK3D [64] (ViT-L, resolution level 9), Depth Anything
+3 [46] (DA3-Nested-Giant-Large v1.1), MoGe-2 [92] (ViT-
+L with normals), and MoGe-3 [42] (ViT-L). MoGe-2 and
+MoGe-3 use the MoGe evaluation wrapper at resolution level
+9 without the output mask, and MoGe-3 uses three refine-
+ment steps. We exclude methods that require the ground-
+truth focal length, such as Metric3D v2 [33], and methods
+that do not predict metric depth without alignment.
+B. Additional results and ablations
+B.1. Per-dataset agent comparison
+Tabs. S1 and S2 provide a per-dataset breakdown of Tabs. 2
+and 3 of the main paper. The agent has the best overall
+AbsRel in both settings. On accepted cases, it has the best
+AbsRel on three of the seven monocular datasets (Bonn,
+DIODE, and HAMMER). Tab. S3 lists the number of ac-
+cepted cases per dataset.
+B.2. Additional depth and dimension labels
+Fig. S3 compares the metric depth of the agent and MAGE
+with ground truth, MoGe-3, and MoGe-2, which are the
+baselines with the lowest mean AbsRel in Tab. 1 of the main
+paper. The images are accepted by the agent and come
+from five datasets, covering street, parking, hall, office, and
+tabletop scenes with depths from about 0.5 m to 40 m. As
+shown in the figure, our agentic pipeline and MAGE can
+reliably predict accurate metric scale while preserving the
+relative depth of MoGe-3.
+B.3. Agent labeling examples
+Qualitative results.
+Fig. S4 shows more qualitative results
+of the agent on accepted evaluation images from five datasets.
+Each example marks the accidental rulers that support the
+final scale, together with the metric length implied by this
+scale. Below each image, we list the size the agent retrieved
+for each ruler and its source, such as a manufacturer page
+or a standard. The rulers range from small objects, such
+as a keyboard or a license plate, to large ones, such as a
+dishwasher, a pallet, or a car.
+B.4. Agent trajectories
+Fig. S5 shows trajectories of the agent, following its recorded
+decisions from candidate identification through endpoint
+verification and size retrieval to scale estimation. Each stage
+records the decision of the agent together with its reason,
+such as why an object is rejected or why an endpoint pair
+fails verification. In these trajectories, later checks correct
+errors from earlier stages.
+B.5. Failure case
+Fig. S6 shows a failure case of the agent on an accepted
+KITTI image. The agent measures the relative sizes of the
+three traffic signs accurately, but it retrieves the smallest
+standard size of each sign, while the signs in this image are
+larger. Since all rulers underestimate their sizes by a similar
+amount, they agree with each other, and RANSAC keeps all
+of them. The final scale is therefore 14% too small, which
+gives an AbsRel of 15.0%.
+B.6. Agent component ablations
+Tab. S4 ablates the components of the agent on the monocular
+evaluation set. We compare the full pipeline with four vari-
+19
+
+
+Table S1. Per-dataset monocular agent comparison. AbsRel and δ1 (%) per dataset on the 291 images accepted by the agent, with the
+number of accepted images in parentheses. Overall is the unweighted mean over the seven datasets, as in Tab. 2 of the main paper. We mark
+the best and second best in each column, and darker green marks better scores within each column.
+Method
+Overall
+Bonn (1)
+NYUv2 (21)
+KITTI (111)
+ETH3D (39)
+DIODE (44)
+iBims-1 (5)
+HAMMER (70)
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+ZoeDepth [2]
+40.13
+57.98
+16.36
+94.39
+13.61
+87.80
+17.70
+85.70
+70.79
+27.33
+32.45
+43.40
+13.94
+67.17
+116.02
+0.05
+Depth Pro [3]
+18.18
+66.03
+4.48
+99.74
+15.83
+81.56
+21.41
+44.55
+28.41
+34.45
+18.26
+61.53
+6.63
+97.36
+32.27
+43.03
+UniDepthV1 [63]
+17.56
+74.00
+7.07
+99.57
+9.72
+93.46
+4.39
+98.33
+43.23
+20.95
+10.31
+90.05
+24.54
+55.96
+23.69
+59.64
+Depth Anything 3 [46]
+12.10
+82.63
+4.85
+99.38
+8.73
+89.35
+28.91
+21.62
+11.96
+91.76
+10.58
+87.59
+5.63
+99.59
+14.05
+89.10
+MoGe-3 [42]
+12.10
+85.53
+8.39
+99.49
+12.09
+86.13
+18.68
+61.19
+5.60
+98.66
+15.91
+65.43
+12.52
+96.99
+11.47
+90.79
+UniDepthV2 [65]
+11.68
+87.44
+5.51
+99.40
+15.06
+82.64
+8.43
+96.21
+12.57
+84.61
+15.48
+73.28
+6.75
+99.48
+17.96
+76.48
+UniK3D [64]
+11.28
+91.08
+14.40
+98.38
+17.67
+73.69
+10.73
+93.97
+11.77
+88.86
+10.86
+85.94
+4.34
+99.65
+9.15
+97.07
+MoGe-2 [92]
+11.13
+85.82
+4.49
+99.56
+11.48
+90.46
+15.97
+71.85
+5.84
+99.78
+15.91
+60.67
+9.93
+98.61
+14.29
+79.79
+Ours
+6.60
+96.67
+2.67
+99.57
+9.07
+96.00
+6.49
+96.88
+6.60
+94.83
+8.00
+92.97
+7.48
+98.43
+5.88
+98.02
+Table S2. Per-dataset video agent comparison. AbsRel and δ1 (%) per dataset on the 20 clips accepted by the agent, with the number of
+accepted clips in parentheses. Overall is the unweighted mean over the five datasets, as in Tab. 3 of the main paper. We mark the best and
+second best in each column, and darker green marks better scores within each column. †Without the default output mask. Scores on datasets
+with a single accepted clip are noisy.
+Method
+Overall
+Bonn (1)
+TUM (1)
+ScanNetv2 (5)
+KITTI (11)
+HAMMER (2)
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+AbsRel ↓
+δ1 ↑
+MapAnything† [40]
+28.54
+60.17
+4.07
+99.50
+12.45
+81.50
+50.88
+24.38
+8.84
+95.46
+66.45
+0.00
+ViPE [34]
+28.25
+56.58
+6.34
+98.24
+71.83
+8.02
+15.00
+73.00
+22.27
+60.19
+25.80
+43.42
+Video Depth Anything [7]
+27.20
+59.14
+18.55
+85.12
+9.86
+94.19
+11.53
+91.04
+38.57
+25.30
+57.49
+0.04
+VeloDepth [66]
+17.34
+66.48
+8.80
+96.41
+20.93
+43.31
+19.96
+64.84
+15.83
+78.53
+21.20
+49.32
+TTT3R [8]
+17.31
+69.79
+7.50
+98.27
+25.62
+27.13
+4.92
+97.93
+12.74
+85.14
+35.75
+40.50
+CUT3R [90]
+16.97
+69.81
+7.01
+98.45
+25.82
+26.18
+4.13
+98.68
+12.48
+85.32
+35.41
+40.44
+Mem3R [49]
+16.19
+72.56
+6.79
+98.39
+24.97
+32.33
+4.20
+98.58
+14.26
+83.59
+30.74
+49.92
+Depth Anything 3 [46]
+11.25
+73.20
+3.82
+99.43
+19.91
+44.02
+4.89
+98.90
+24.15
+23.92
+3.49
+99.72
+Ours
+6.03
+98.20
+3.60
+99.20
+8.59
+95.27
+5.22
+98.53
+5.96
+98.41
+6.77
+99.58
+Table S3. Accepted cases per dataset of the agent.
+Images
+Videos
+Dataset
+Accepted
+Rate
+Accepted
+Rate
+Bonn
+1/702
+0.1%
+1/26
+3.8%
+TUM
+-
+-
+1/31
+3.2%
+ScanNetv2
+-
+-
+5/30
+16.7%
+NYUv2
+21/654
+3.2%
+-
+-
+KITTI
+111/652
+17.0%
+11/13
+84.6%
+ETH3D
+39/454
+8.6%
+-
+-
+DIODE
+44/771
+5.7%
+-
+-
+iBims-1
+5/100
+5.0%
+-
+-
+HAMMER
+70/775
+9.0%
+2/11
+18.2%
+All
+291/4,108
+7.1%
+20/111
+18.0%
+ants: direct endpoint coordinates instead of candidate key-
+points, no endpoint verification, a plain average of the scale
+proposals instead of the MAP estimator, and no RANSAC.
+Since each variant accepts a different set of images, we com-
+Table S4. Agent component ablations. Monocular results on all
+4,108 evaluation images. Accepted is the number of images that
+each configuration accepts, and acceptance rate is their percentage.
+AbsRel and δ1 (%) are averaged over the 139 images that all five
+configurations accept. We mark the best and second best in each
+column.
+Common accepted (139)
+Configuration
+Accepted Acceptance rate AbsRel ↓
+δ1 ↑
+Direct endpoint coordinates
+287
+7.0%
+6.78
+96.13
+Without endpoint verification
+854
+20.8%
+7.16
+96.79
+Average of scale proposals
+291
+7.1%
+6.96
+96.19
+Without RANSAC
+318
+7.7%
+7.01
+96.79
+Full pipeline
+291
+7.1%
+6.73
+96.20
+pare their accuracy on the images that all five configurations
+accept. On these images, removing any component raises
+the AbsRel, and the full pipeline has the lowest AbsRel.
+20
+
+
+Input
+Ground Truth
+Agent Label
+MAGE
+MoGe-3
+MoGe-2
+1.67 m
+1.67 m
+1.70 m
+4.2%
+1.65 m
+2.6%
+1.36 m
+17.6%
+1.41 m
+14.3%
+1.60 m
+0.52 m
+1.60 m
+0.52 m
+1.59 m
+0.54 m
+2.8%
+1.63 m
+0.54 m
+2.7%
+1.33 m
+0.45 m
+18.4%
+1.40 m
+0.49 m
+14.0%
+2.08 m
+0.54 m
+2.08 m
+0.54 m
+2.11 m
+0.53 m
+2.5%
+2.10 m
+0.53 m
+3.2%
+1.70 m
+0.43 m
+19.3%
+1.78 m
+0.45 m
+16.2%
+5.20 m
+5.20 m
+5.24 m
+5.1%
+5.06 m
+5.0%
+4.72 m
+11.3%
+4.81 m
+7.9%
+0.42 m
+0.37 m
+0.42 m
+0.37 m
+0.35 m
+0.35 m
+5.0%
+0.35 m
+0.35 m
+7.7%
+0.31 m
+0.31 m
+17.7%
+0.31 m
+0.30 m
+19.7%
+0.11 m
+0.07 m
+0.11 m
+0.07 m
+0.11 m
+0.07 m
+5.2%
+0.10 m
+0.06 m
+6.6%
+0.09 m
+0.06 m
+15.5%
+0.10 m
+0.06 m
+12.5%
+0.76 m
+1.18 m
+0.76 m
+1.18 m
+0.76 m
+1.17 m
+1.8%
+0.75 m
+1.16 m
+6.2%
+0.69 m
+1.07 m
+9.7%
+0.71 m
+1.11 m
+6.2%
+0.46 m
+1.17 m
+0.46 m
+1.17 m
+0.45 m
+1.12 m
+3.4%
+0.43 m
+1.08 m
+7.4%
+0.40 m
+1.01 m
+13.1%
+0.42 m
+1.05 m
+9.6%
+0.27 m
+0.38 m
+0.27 m
+0.38 m
+0.29 m
+0.40 m
+4.0%
+0.27 m
+0.34 m
+4.0%
+0.25 m
+0.32 m
+10.1%
+0.25 m
+0.33 m
+8.1%
+0.09 m
+0.14 m
+0.09 m
+0.14 m
+0.09 m
+0.15 m
+3.1%
+0.10 m
+0.15 m
+1.7%
+0.09 m
+0.13 m
+7.3%
+0.09 m
+0.13 m
+8.9%
+Figure S3. Additional metric depth results. We show selected images accepted by the agent from KITTI, DIODE, ETH3D, iBims-1, and
+HAMMER, cropped to a common aspect ratio. Each point cloud lifts its depth map with the ground truth intrinsics. The pills give object
+dimensions in meters, measured in the depth of each column. The pill at the bottom right gives the AbsRel on the full image, and green
+marks the lowest value in each row.
+21
+
+
+NYUv2
+MoGe-3 8.5%
+Ours 1.8%
+AbsRel
+height 0.79 m
+length 0.63 m
+dishwasher
+dishwasher
+whirlpool.com
+height 0.89 m length 0.61 m
+iBims-1
+MoGe-3 13.1%
+Ours 3.4%
+AbsRel
+height 1.12 m
+length 0.83 m
+length 0.46 m
+poster
+computer keyboard
+poster
+adobe.com
+height 1.19 m length 0.84 m
+computer keyboard
+dareu.com
+length 0.45 m
+DIODE
+MoGe-3 21.4%
+Ours 1.8%
+AbsRel
+height 0.28 m
+length 0.22 m
+sheet of paper
+sheet of paper
+en.wikipedia.org
+height 0.28 m
+length 0.22 m
+ETH3D
+MoGe-3 9.7%
+Ours 1.8%
+AbsRel
+length 0.52 m
+width 0.76 m
+length 1.19 m
+license plate
+wooden pallet
+license plate
+en.wikipedia.org
+length 0.50 m
+wooden pallet
+epal-pallets.org
+width 0.80 m
+length 1.20 m
+KITTI
+MoGe-3 25.1%
+Ours 2.8%
+AbsRel
+length 4.27 m
+length 2.67 m
+car
+road marking
+car
+10federalstorage.com
+length 4.15 m
+road marking
+colliseum.eu
+length 3.00 m
+DIODE
+MoGe-3 14.8%
+Ours 2.1%
+AbsRel
+height 0.61 m
+length 0.31 m
+car wheel
+license plate
+car wheel
+wheel-size.com
+height 0.61 m
+license plate
+en.wikipedia.org
+length 0.30 m
+Figure S4. Examples of agent labeling. Each card shows an evaluation image accepted by the agent, with some of the accidental rulers that
+support its final scale. Pills on the image give the dimension of each ruler and its metric length implied by the final scale, and the rows below
+give the size retrieved for the same object and dimension and its source. The pills at the top compare the AbsRel of the agent with that of
+MoGe-3 on the image.
+Table S5. MAGE ablations. We compare LoRA with full fine-
+tuning of the scale backbone, and training on MoGe-3 data with
+training on RulerDepth-100K. MoGe-3 real metric full uses all
+5.02M real-world training frames of MoGe-3 with metric depth, and
+MoGe-3 real metric 100K samples 100K of these frames. AbsRel
+and δ1 (%) are unweighted means over the seven evaluation datasets
+of Tab. 1 of the main paper. We mark the best and second best in
+each column.
+Configuration
+Training data
+AbsRel ↓
+δ1 ↑
+MoGe-3 [42]
+-
+14.70
+77.18
+Full fine-tuning
+MoGe-3 real metric 100K
+12.64
+84.50
+Full fine-tuning
+MoGe-3 real metric full
+12.62
+84.73
+LoRA
+RulerDepth-100K
+10.84
+88.41
+Full fine-tuning
+RulerDepth-100K
+10.88
+88.40
+B.7. MAGE ablations
+Tab. S5 ablates the adaptation strategy and the training
+data of MAGE. We compare MAGE with three variants:
+LoRA [32] with rank 96 instead of full fine-tuning of the
+scale backbone, and full fine-tuning on MoGe-3 real metric
+100K or MoGe-3 real metric full instead of RulerDepth-
+100K. Both variants trained on MoGe-3 data are worse than
+MAGE, even with MoGe-3 real metric full, which has 50
+times more frames than RulerDepth-100K. Our agent can
+label in-the-wild Internet videos, which may cover a broader
+distribution of scenes than the real-world metric data of
+MoGe-3. This data is also fixed, while our agent can label
+more videos to keep scaling the training data. LoRA per-
+forms on par with full fine-tuning while training only 38
+million parameters (about 6% of the total parameter count),
+so MAGE does not require full fine-tuning to benefit from
+our labels.
+B.8. Training data scale
+Dataset size scaling behavior.
+We next demonstrate that
+if we fix the quality of the data to be the same as that of
+RulerDepth-100K, our model keeps improving with more
+data. We do this by training MAGE on between 1K and 100K
+images chosen randomly from RulerDepth-100K. Fig. S7
+shows the average metrics across all evaluation datasets as
+22
+
+
+KITTI
+AbsRel
+Ours 5.0%
+MoGe-3 23.9%
+Candidate Rulers
+SUV
+bicycle
+5 kept, 6 rejected
+Relative Size: Attempt 1
+1
+2 3
+4
+5
+7
+8
+9
+10
+11
+12
+14
+15
+13
+6
+width: start 13, end 6
+Relative Size: Attempt 2
+1
+2 3
+4
+6
+7
+8
+9
+10
+11
+12
+14
+15
+13
+5
+width: start 13, end 5
+Size Distribution
+Volkswagen Tiguan (5N)
+width 1,809 mm
+en.wikipedia.org
+Metric Scale
+1.20
+1.25
+1.30
+1.35
+s* = 1.286
+4 inliers, 0 outliers
+Rejects 6 instances, e.g. a
+bicycle hidden behind a pole.
+Next: label the SUV.
+VLM: slanted across the rear, not
+along the width.
+Next: reselect the endpoints.
+Endpoint verification passes.
+Next: retrieve the size.
+Exact model identified.
+Next: fit the scale.
+HAMMER
+AbsRel
+Ours 2.8%
+MoGe-3 8.4%
+Candidate Rulers
+switch module
+frozen food box
+8 kept, 1 rejected
+Relative Size: Attempt 1
+1
+9
+height: start 1, end 9
+Relative Size: Attempt 2
+15
+11
+height: start 15, end 11
+Size Distribution
+DIN 49075 switch insert
+height 50 mm
+inprojal.de
+Metric Scale
+1.00
+1.05
+1.10
+1.15
+s* = 1.070
+6 inliers, 0 outliers
+Rejects a food box cut off by the
+image border.
+Next: label the switch module.
+VLM: slanted, not parallel to the
+vertical sides.
+Next: reselect the endpoints.
+Endpoint verification passes.
+Next: retrieve the size.
+Standard size found.
+Next: fit the scale.
+ETH3D
+AbsRel
+Ours 0.8%
+MoGe-3 8.1%
+Candidate Rulers
+warning sign
+scaffolding
+11 kept, 2 rejected
+Relative Size: Attempt 1
+1
+2
+3
+5
+6
+7
+8
+9
+10
+12
+13
+11
+4
+length: start 11, end 4
+Relative Size: Attempt 3
+1
+2
+3
+4
+6
+7
+8
+10
+11
+12
+13
+9
+5
+length: start 9, end 5
+Size Distribution
+ISO 7010 warning sign
+length 100 mm
+brewes.de
+Metric Scale
+0.8
+1.2
+1.6
+s* = 1.152
+4 inliers, 2 outliers
+Rejects 2 instances, e.g.
+scaffolding cut off by the frame.
+Next: label the warning sign.
+VLM: slanted, not along the base.
+Attempt 2 fails too.
+Next: reselect the endpoints.
+Endpoint verification passes.
+Next: retrieve the size.
+Standard size found.
+Next: fit the scale.
+KITTI
+AbsRel
+Ours 5.5%
+MoGe-3 12.5%
+Candidate Rulers
+motorcycle
+person
+11 kept, 6 rejected
+Relative Size: Attempt 1
+19
+8
+length: start 19, end 8
+Relative Size: Attempt 2
+19
+9
+length: start 19, end 9
+Size Distribution
+Yamaha FZ6 Fazer
+length 2,095 mm
+philharmonicmoto.com
+Metric Scale
+0.8
+1.2
+1.6
+2.0
+s* = 1.262
+7 inliers, 3 outliers
+Rejects 6 instances, e.g. a
+person whose feet are hidden.
+Next: label the motorcycle.
+VLM: a diagonal chord from the
+front tire to the tail.
+Next: reselect the endpoints.
+Endpoint verification passes.
+Next: retrieve the size.
+Exact model identified.
+Next: fit the scale.
+KITTI
+AbsRel
+Ours 5.2%
+MoGe-3 16.0%
+Candidate Rulers
+hatchback
+car
+12 kept, 29 rejected
+Relative Size: Attempt 1
+1
+10
+height: start 1, end 10
+Relative Size: Attempt 2
+14
+10
+height: start 14, end 10
+Size Distribution
+Volkswagen Polo III (6N)
+height 1,420 mm
+commons.wikimedia.org
+Metric Scale
+0.8
+1.0
+1.2
+1.4
+s* = 1.143
+8 inliers, 0 outliers
+Rejects 29 instances, e.g. a car
+hidden behind another car.
+Next: label the hatchback.
+VLM: diagonal across the rear,
+not along the height.
+Next: reselect the endpoints.
+Endpoint verification passes.
+Next: retrieve the size.
+Exact model identified.
+Next: fit the scale.
+Figure S5. Agent trajectories on five images, following the recorded outputs of the agent. Each box is one output of the agent, and between
+the boxes we show the check that follows it, with its recorded reason shortened and the next move of the agent. Blue masks mark candidates
+that the VLM keeps, and red masks mark candidates that it rejects. In each case, endpoint verification rejects the first endpoint pair, and
+the agent reselects until a pair passes. The agent then identifies the exact model or a standard size, and estimates the scale s∗from all
+measurements, with RANSAC removing outliers when there are enough measurements.
+23
+
+
+KITTI
+MoGe-3 22.6%
+Ours 15.0%
+AbsRel
+traffic sign
+retrieved 0.42 m
+ground truth 0.53 m
+sign plate
+retrieved 0.42 m
+ground truth 0.54 m
+yield sign
+retrieved 0.55 m
+ground truth 0.62 m
+Figure S6. Failure case of the agent. The agent accepts this KITTI
+image and uses three traffic signs as accidental rulers, marked by
+the boxes. Each inset shows the height ruler of one sign, the height
+that the agent retrieves, and the ground truth height, measured in
+the depth after aligning its scale to the ground truth. The agent
+retrieves the smallest standard size of each sign, but the signs in
+this image are larger.
+AbsRel (%) ↓
+10
+11
+12
+13
+14
+15
+1K
+10K
+Training Images
+100K
+10.88
+MoGe-3
+δ1 (%) ↑
+75
+80
+85
+90
+1K
+10K
+Training Images
+100K
+88.40
+MoGe-3
+Figure S7. Dataset size scaling behavior. We train MAGE on
+increasing amounts of data from RulerDepth-100K. We report
+average metrics across seven datasets (dashed line shows MoGe-3).
+Our model improves with more training data, suggesting that further
+increasing dataset size beyond 100K can improve its accuracy.
+the amount of training data increases. This result suggests
+that labeling and curating even more than 2.3 million videos
+using our pipeline can further improve metric prediction.
+B.9. Agentic pipeline with different base models
+Tab. S6 runs our pipeline with two base models, Gemini 3.5
+Flash and GPT-6 Astra [58], on the monocular evaluation
+set. Apart from the base model, both use the configuration
+Table S6. Agentic pipeline with different base models. Monocu-
+lar results on all 4,108 evaluation images. Accepted is the number
+of images that each configuration accepts, and acceptance rate is
+their percentage. AbsRel and δ1 (%) are unweighted means over
+the five datasets that contain the 40 images that both configurations
+accept. Bold marks the better configuration in each column.
+Common accepted (40)
+Configuration
+Accepted Acceptance rate AbsRel ↓
+δ1 ↑
+Ours + GPT-6 Astra
+67
+1.6%
+5.12
+98.34
+Ours + Gemini 3.5 Flash
+291
+7.1%
+6.14
+98.19
+described in Sec. A.4. Since the two configurations accept
+different images, we compare their accuracy on the 40 im-
+ages that both accept. On these images, GPT-6 Astra lowers
+the AbsRel from 6.14% to 5.12% and raises δ1 from 98.19%
+to 98.34%. This shows that our pipeline is compatible with
+different base models and becomes more accurate with a
+more advanced one. However, GPT-6 Astra is also more
+selective and accepts 67 images, while Gemini 3.5 Flash
+accepts 291.
+B.10. General harness with different base models
+Tab. S7 replaces the base model of the general harness in
+Tab. 2 of the main paper with GPT-6 Luna [59] and GPT-
+6 Astra, on the 291 images that our pipeline accepts. All
+runs use high reasoning effort, and the GPT-6 models use
+OpenAI web search instead of Google Search. A stronger
+base model improves the general harness, but it stays less
+accurate than our pipeline even with GPT-6 Astra. Our
+pipeline outperforms it with Gemini 3.5 Flash, an older and
+much less capable model. With the same base model, our
+pipeline is more accurate than the general harness.
+Tab. S8 compares our pipeline and the general harness
+with both base models on the 40 images that our pipeline
+accepts with both Gemini 3.5 Flash and GPT-6 Astra. For
+each base model, our pipeline is more accurate than the
+general harness in both metrics. A stronger base model also
+improves both, and our pipeline with GPT-6 Astra is the most
+accurate configuration. On these 40 images, our pipeline
+with Gemini 3.5 Flash and the general harness with GPT-6
+Astra are close, with a lower AbsRel for the general harness
+and a higher δ1 for our pipeline. On the 291 images of
+Tab. S7, our pipeline with Gemini 3.5 Flash is more accurate
+in both metrics.
+C. Applications
+Metric scale matters whenever a reconstruction must interact
+with objects or scenes of known physical size. A reconstruc-
+tion that is correct only up to scale cannot tell how large
+an object is relative to a scene, or how large two separately
+reconstructed objects are relative to each other. We show five
+24
+
+
+Object image
+Scene
+Inserted at the estimated size
+Figure S8. Object insertion. Each object image is a rendering of a 3D model, and MAGE reconstructs the object from this image. We scale
+the model to the size that MAGE estimates and insert it into a scene. The object stands on the fitted floor plane, and the scene geometry
+receives its shadow.
+applications where the metric scale from our agentic pipeline
+and MAGE makes this possible without manual rescaling.
+We insert a 3D model into a scene at the size that MAGE es-
+timates (Sec. C.1), compose 3D models reconstructed from
+different images in one scene (Sec. C.2), and compose ob-
+jects from different scenes into one target scene (Sec. C.3).
+We then reconstruct the same object from different images
+to test whether its estimated size stays consistent (Sec. C.4).
+Finally, we examine images with few size cues, where the
+scale of the scene is ambiguous (Sec. C.5).
+C.1. Object insertion
+Fig. S8 scales a 3D model by the metric size that MAGE
+estimates from a single image of it and inserts the model into
+a metric scene. The inserted objects match the size of their
+surroundings without manual rescaling. This is enabled by
+MAGE, which recovers metric scale where a reconstruction
+correct only up to scale would leave the model at an arbitrary
+size.
+C.2. Composing 3D objects in one scene
+Fig. S9 composes objects reconstructed from separate im-
+ages into one scene. MAGE reconstructs each object from its
+own image, and we scale its 3D model to the estimated size.
+We then place all objects in one scene, with large objects on
+the floor and small objects on furniture or countertops. The
+objects have consistent sizes relative to each other and to
+the scene, so the compositions look like real arrangements
+without any manual resizing. This shows that the metric
+scale of MAGE lets objects reconstructed independently be
+combined directly.
+25
+
+
+Object images
+Scene
+Composed at the estimated sizes
+1.83 m
+1.23 m
+1.00 m
+0.61 m
+0.53 m
+0.35 m
+0.25 m
+0.31 m
+0.47 m
+0.31 m
+0.18 m
+0.31 m
+0.30 m
+0.28 m
+1.34 m
+0.89 m
+0.92 m
+0.42 m
+Figure S9. Composing 3D objects in one scene. Each object image is a rendering of a 3D model, and MAGE reconstructs each object from
+its own image. We scale every model to the size that MAGE estimates and place all of them in one scene. Large objects stand on the fitted
+floor plane, small objects stand on the furniture or countertop, and the scene geometry receives their shadows. The colored pills give the
+height (purple) or length (pink) estimated by MAGE.
+Table S7. General harness with different base models. All rows
+use the 291 monocular images accepted by our pipeline, which are
+the accepted cases of Tab. 2 in the main paper. The general harness
+reports at least one measured object on each of these images with
+every base model, so no row uses the fallback. AbsRel and δ1 are
+in percent and are unweighted means over the seven datasets. The
+general harness denotes Codex, and our pipeline uses Gemini 3.5
+Flash. We mark the best and second best in each column.
+Method
+AbsRel ↓
+δ1 ↑
+General harness + Gemini 3.5 Flash
+12.53
+81.08
+General harness + GPT-6 Luna
+11.17
+82.62
+General harness + GPT-6 Astra
+6.78
+93.46
+Ours + Gemini 3.5 Flash
+6.60
+96.67
+C.3. Composing different scenes
+Fig. S10 composes objects reconstructed from different im-
+ages into one target scene. Each object stands on the floor
+of the target scene at its own estimated size, and the ob-
+jects look plausible next to each other and to the scene. Our
+method makes this possible without any manual rescaling,
+Table S8. Our pipeline and the general harness with the same
+base models. All rows use the 40 monocular images that our
+pipeline accepts with both Gemini 3.5 Flash and GPT-6 Astra. The
+general harness reports at least one measured object on each of
+these images with both base models, so no row uses the fallback.
+AbsRel and δ1 are in percent and are unweighted means over the
+five datasets that contain these images. We mark the best and
+second best in each column.
+Method
+AbsRel ↓
+δ1 ↑
+General harness + Gemini 3.5 Flash
+16.05
+77.85
+General harness + GPT-6 Astra
+5.89
+97.60
+Ours + Gemini 3.5 Flash
+6.14
+98.19
+Ours + GPT-6 Astra
+5.12
+98.34
+because its metric depth labels put every image at the same
+physical scale.
+C.4. Consistency across images of the same object
+Fig. S11 reconstructs the same object from several frames of
+an Internet video, where the camera moves around it. MAGE
+predicts each frame independently, and we place the recon-
+26
+
+
+Target
+1
+2
+3
+4
+5
+1
+2.34 m
+2
+0.59 m
+3
+1.64 m
+4
+0.86 m
+5
+0.82 m
+Target
+1
+2
+3
+4
+5
+1
+1.32 m
+2
+0.69 m
+3
+1.51 m
+4
+1.55 m
+5
+0.85 m
+Target
+1
+2
+3
+4
+5
+1
+1.83 m
+2
+3.03 m
+3
+1.59 m
+4
+1.56 m
+5
+1.08 m
+Figure S10. Composing different scenes. Each row places five objects from five other images into one target scene. The outlines mark the
+SAM 3 mask of each object in its source image, and the numbers match the objects in the composed scene. We do not rescale any object.
+Each object keeps its height above the fitted floor plane of its own image, stands on the fitted floor plane of the target scene, and is rotated
+about the vertical axis so that its observed side faces the camera. The pills give the height of each object, measured in its own metric points.
+structions side by side at one metric scale without aligning
+them. The object keeps nearly the same height across view-
+points, so the metric scale of MAGE stays consistent as the
+view changes.
+C.5. Ambiguous sizes
+Fig. S12 shows evaluation images with few size cues, such
+as repeated objects or nearly blank surfaces. These images
+are extremely hard for metric depth estimation, because they
+contain almost no objects of known size. MoGe-3 misjudges
+the scale of these scenes, while MAGE recovers their metric
+scale.
+D. Discussion
+D.1. Limitations
+Our agent accepts 7.1% of the monocular evaluation images
+and 18% of the videos. This is because most scenes lack
+enough accidental rulers with retrievable sizes, so their met-
+ric scale cannot be reliably labeled from the image alone.
+The agent acts as a filter and accepts an image only when
+its posterior scale variance is below a threshold, so it selects
+27
+
+
+0.0 s
+2.3 s
+3.8 s
+5.3 s
+1.37 m
+1.42 m
+1.38 m
+1.40 m
+0.0 s
+1.7 s
+2.7 s
+3.7 s
+1.78 m
+1.84 m
+1.76 m
+1.75 m
+Figure S11. Consistency across views. Each row shows four frames of one Internet video, in which the camera moves around a parked car.
+MAGE predicts the metric points of each frame independently, so no scale or camera is shared between frames. Below the frames, we show
+the points of the car from each frame, standing upright on the ground plane fitted in that frame. All points in a row share one metric scale.
+The pills give the height of the car above the ground plane, and the dashed line marks their mean. The time in each frame is measured from
+the first frame of the row.
+Input
+Ground Truth
+MAGE
+MoGe-3
+0.45 m
+0.45 m
+0.42 m
+8.1%
+0.12 m
+73.2%
+0.13 m
+0.13 m
+0.14 m
+5.8%
+0.28 m
+111.4%
+0.58 m
+0.58 m
+0.59 m
+8.3%
+0.92 m
+67.7%
+Figure S12. Ambiguous sizes. Each row shows an evaluation image with few size cues. We place one ruler on each input by hand and label
+it with its ground truth length. Each point cloud lifts the depth with the ground truth intrinsics, and all clouds in a row share one camera. The
+pills give the length of the ruler in each depth, and the pill at the bottom right gives the AbsRel on the full image. MoGe-3 shrinks the lecture
+hall and enlarges the nearly blank table and wall, while MAGE recovers their metric scale.
+28
+
+
+the images that it can label reliably, which is what a training
+dataset needs. It relies on the relative geometry from a depth
+model and estimates only the metric scale, but not the depth
+shift. This matters only for classical relative depth models
+that predict depth up to an unknown shift, since modern
+models, including the ones we use, predict geometry without
+depth shift, as discussed in Sec. 3 of the main paper. It also
+relies on the VLM and its knowledge of object sizes, so a
+wrong identification or size can mislead the estimate. As
+VLMs become more capable, the advantage of our pipeline
+over a general harness becomes smaller: on the 40 images of
+Tab. S8, it reduces the AbsRel from 16.05% to 6.14% with
+Gemini 3.5 Flash and from 5.89% to 5.12% with GPT-6
+Astra, suggesting that future VLMs may rely less on such
+a dedicated design. Nevertheless, the broader approach of
+labeling data with an agent and distilling its labels into a
+feed-forward model remains applicable regardless of the
+agent design.
+D.2. Future work
+The data scaling experiment in Sec. B.8 suggests that label-
+ing more videos with the same pipeline and curation would
+further improve MAGE. We therefore plan to label a much
+larger and more diverse set of videos. Future work could
+also look into agentic pipelines capable of correcting relative
+geometry and estimated cameras. This can be done when
+many accidental rulers are present, or by also considering
+other cues such as vanishing points under a Manhattan world
+assumption.
+29
