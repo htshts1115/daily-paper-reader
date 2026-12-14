@@ -1,0 +1,1205 @@
+Title: PGSeg: Color-Prompted Generative Segmentation with Palette-Guided Refinement
+
+URL Source: https://arxiv.org/pdf/2612.10535v1
+
+Published Time: Tue, 08 Dec 2026 05:15:10 GMT
+
+Number of Pages: 22
+
+Markdown Content:
+## PGSeg: Color-Prompted Generative Segmentation with Palette-Guided Refinement 
+
+Xiangtian Guo 1 Zhenyuan Chen 1* Xiang Li 2,1,3* Ming-Ming Cheng 2,1
+
+> 1
+
+VCIP, College of Computer Science, Nankai University, China; 2NKIARI, Shenzhen Futian, Nankai University, China; 
+
+> 3
+
+AAIS, Nankai University, China. 
+
+guoxiangtian@mail.nankai.edu.cn; zhenyuanchen@mail.nankai.edu.cn; xiang.li.implus@nankai.edu.cn 
+
+Abstract 
+
+Image generation models are capable of producing segmen-tation masks directly from color prompts. This paradigm allows a single frozen model to support arbitrary class vo-cabularies and encode multiple classes in one generation, as categories are specified by prompts rather than network weights. Nonetheless, it is difficult to balance segmen-tation accuracy and computational cost: multi-step sam-pling incurs heavy overhead with limited accuracy gains, while reducing sampling steps leads to large regions with weak color responses. We present Palette-Guided Genera-tive Segmentation (PGSeg), trained with mixed long-tailed timestep sampling and a finite RGB palette. The palette not only packs multiple classes into a single generation request but also makes predictions verifiable by matching decoded masks against target colors. In our palette-guided few-step inference, corrective signals obtained from verification are fed back to the latent state before the second prediction to recover region coverage. PGSeg achieves state-of-the-art accuracy among diffusion-based methods on COCO-Object (66.36 mIoU), COCO-Stuff (54.41 mIoU), and ADE20K (64.41 mIoU). Across five open-vocabulary benchmarks, it reaches an average mIoU of 42.63, surpassing DiGSeg by 2.79 points on average and up to 6.23 points on PC-459, while running 1.26 ×, 8.16 ×, and 11 .82 × faster than DiGSeg, SenseNova-Vision, and full sampling, respectively. Code is available at https:// github.com/ chenxi127/ PGSeg. 
+
+1. Introduction 
+
+Image segmentation partitions an image into semantically coherent regions and is fundamental to scene understand-ing [54, 74]. This task has long been addressed by super-vised discriminative models that learn mappings from im-ages to predefined class labels. Despite the shift from per-pixel classification [8, 18, 21, 67, 75] to mask classifica-tion [11, 12, 26, 34], their predictions remain restricted to classes defined by the training annotations. In contrast, pre-trained generative models learn semantic and spatial priors from large-scale image–text data [4, 17, 47, 50, 51], provid-ing transferable visual knowledge beyond a single segmen-
+
+> *
+
+Corresponding authors: Zhenyuan Chen and Xiang Li. (a) Attention readout  
+
+> Diffusion
+> RGB VAE +noise
+> Attention map Fuse / refine
+> Label maps
+> (b) Label-space gen.
+> Diffusion
+> RGB VAE noise
+> Label decoder
+> Label maps
+
+Diffusion Models for Segmentation   
+
+> (c) RGB-space gen.
+> Binary generation PGSeg (ours)
+> 3 classes
+> 1 request
+> DiT
+> Predict
+> Palette DiT
+> Refine
+
+Palette-Guided Refinement                         
+
+> Full Sampling One-step PGSeg (ours)
+> 28 steps 1 step 2 steps
+> DiT DiT
+> Time ↓Time ↓Time ↓Pixel acc. ↑Pixel acc. ↑Pixel acc. ↑
+> 22.40 s 64.86% 1.69 s 64.00% 2.61 s 79.95%
+> GT
+> sky tree mountain
+> 3 requests
+> sky DiT
+> tree DiT
+> mountain DiT
+> Text prompt
+> Diffusion
+> RGB VAE noise
+> RGB VAE
+> RGB masks
+> Correct
+> DiT DiT
+> Δ
+
+Figure 1. Top: Comparison of diffusion-based segmentation ap-proaches. Middle: PGSeg uses color prompts to generate multi-class masks in a single request and applies palette-guided refine-ment. Bottom: a comparison of full sampling, one-step sampling, and PGSeg on the same example. Pixel acc. is the fraction of cor-rectly classified valid pixels in this example. 
+
+tation dataset and its fixed vocabulary [64, 68]. These priors are implicit in the models’ internal representations and gen-eration processes [30, 58]. The key question is therefore how to translate these priors into explicit mask predictions. Existing generative segmentation methods follow three main paradigms (Fig. 1, top). Attention-readout approaches extract masks from coarse internal attention maps, relying on separate heuristic aggregation or refinement stages to re-cover complete regions and sharp boundaries [30, 56, 64] (Fig. 1(a)). Label-space generation directly synthesizes 1arXiv:2612.10535v1 [cs.CV] 7 Dec 2026 dense masks but requires task-specific label encodings and decoders [9, 27, 61] (Fig. 1(b)), which often tie predictions to a fixed vocabulary [9, 27]. RGB-space generation avoids architectural modification by representing masks in the gen-erator’s native RGB output space [62] (Fig. 1(c)). Within this paradigm, binary mask methods encode one target cat-egory at a time in black and white, requiring repeated for-ward passes per image [48, 63, 71]. Recent work demon-strates that color-prompted generators can bind multiple categories to distinct colors and synthesize a joint multiclass RGB mask in a single request [19, 20, 22] (Fig. 1, middle), preserving the model’s native interface across arbitrary vo-cabularies. Despite this flexibility, color-prompted segmentation faces a fundamental tension between sampling efficiency and pixel-level accuracy. Diffusion trajectories typically es-tablish coarse semantic layouts early before refining high-frequency appearance details [16]. However, segmentation masks require consistent class colors within semantic re-gions rather than photorealistic textures. The initial end-point estimate from pure noise already captures the primary semantic layout (Fig. 1, bottom), though weak color re-sponses leave parts of objects unassigned. Existing color-prompted methods run the full multi-step denoising pro-cess [22]. This strengthens color responses and expands coverage, but it also amplifies early color errors, assign-ing wrong categories to previously unassigned pixels or overwriting initially correct ones, and incurs substantial la-tency. Crucially, unlike open-ended image synthesis, color-prompted segmentation specifies its target colors in the prompt. This raises a natural question: can we use these known target colors as an explicit corrective signal to refine the initial prediction in just a few steps? We answer this affirmatively with Palette-Guided Gen-erative Segmentation (PGSeg), which decomposes color-prompted segmentation into initial mask prediction and palette-guided refinement (Fig. 1, middle right). Specifi-cally, PGSeg draws request colors from a fixed, finite RGB palette and adapts a pretrained diffusion transformer [4] via lightweight mask-branch LoRA fine-tuning. To en-able accurate few-step inference, we train the model with mixed long-tailed timestep sampling, combining a point mass at the pure-noise endpoint with a high-noise-biased long-tailed distribution. This schedule concentrates super-vision on one-step prediction from pure noise while cover-ing adjacent high-noise states used during refinement. At inference time, we decode the initial endpoint estimate into RGB space, snap confident foreground pixels to their near-est requested palette colors while preserving continuous weak responses on unassigned pixels, and inject the result-ing correction into an intermediate state as a latent resid-ual. A single feedback-guided re-prediction then completes the mask in two sampling steps, recovering region coverage without letting multi-step denoising compound misclassifi-cations. Across standard semantic and open-vocabulary bench-marks, PGSeg improves both segmentation accuracy and inference efficiency. When trained with task-specific super-vision, PGSeg sets a new state of the art among diffusion-based methods on COCO-Object (66.36 mIoU), COCO-Stuff (54.41 mIoU), and ADE20K (64.41 mIoU). For open-vocabulary segmentation trained solely on COCO-Stuff, it achieves an average mIoU of 42.63 across five benchmarks, surpassing DiGSeg [63] by 2.79 points on average and by up to 6.23 points on PC-459, while running 1.26 × faster than DiGSeg, 8.16 × faster than SenseNova-Vision [22], and us-ing 12 .16 × fewer FLOPs than full sampling. Our main contributions are summarized as follows: • Mixed long-tailed timestep sampling. We adapt a pre-trained image generator with LoRA and train it under a mixture of a pure-noise point mass and a high-noise-biased long-tailed distribution, concentrating supervision on the one-step prediction used at inference. • Palette-guided few-step inference. We verify initial RGB mask predictions against the request palette and feed the correction back as a latent residual, improving region coverage in just two steps. • State-of-the-art accuracy and efficiency. PGSeg achieves top accuracy among diffusion-based methods on three semantic segmentation benchmarks and the highest average mIoU across five open-vocabulary benchmarks, while maintaining low inference latency. 
+
+2. Related Work 
+
+2.1. Diffusion Models for Segmentation 
+
+Diffusion models link textual concepts to image regions through attention. DiffSegmenter [64] and iSeg [56] com-bine cross-attention and self-attention to recover segmenta-tion regions, while Seg4Diff [30] exploits semantic align-ment in selected layers of diffusion Transformers. Related methods recover masks from selected or refined internal re-sponses [15, 23, 37, 42, 44, 55], or train pixel classifiers and segmentation heads on diffusion features [2, 31, 68, 76]. Label-space generation instead denoises masks using task-specific label encodings or mask autoencoders [1, 9, 27, 57, 60, 61]. PGSeg generates segmentation masks directly in the image generator’s original latent space, without inter-mediate label readout or adaptation of a dedicated mask en-coder or decoder. Image generation models can also express seg-mentation annotations through their RGB outputs [20, 62]. DiGSeg [63], GenMask [71], RLFSeg [48], and FlowDIS [52] generate binary masks, requiring repeated class-specific requests for multiclass prediction. Vision Ba-nana [19] and SenseNova-Vision [22] unify visual tasks, in-2a Training b Inference       
+
+> Color prompt
+> Color the person red .Color the skateboard yellow .Color everything else black .
+> Text encoder
+> VAE
+> VAE Mixed long-tailed timestep sampler
+
+DiT   
+
+> Image
+> Mask LoRA
+
+v̂ t 𝓛 seg 
+
+vGT       
+
+> Classifier
+> Class set Color prompt
+> Color the person red .Color the skateboard yellow .Color everything else black .
+> Text encoder
+> VAE
+
+DiT  
+
+> Image
+> Mask LoRA
+> pure noise
+
+z0
+
+> VAE
+
+c Sampling 
+
+Initial Mask Prediction Palette-Guided Refinement  
+
+> pure noise
+> DiT
+
+v̂ 1
+
+zs
+
+ẑ 0
+
+> VAE
+> VAE
+> VAE
+> Raw
+> Color correction
+> Latent residual
+> Δ = corrected − raw
+> λ
+
+zs+ 
+
+> DiT
+
+v̂ s z0      
+
+> Frozen Trainable LoRA Text Image Mask Palette-feedback
+> Corrected
+> Noise Clean
+> s
+
+Figure 2. PGSeg overview. (a) Training with a shared RGB VAE and mixed long-tailed timestep sampling; only the mask-branch LoRA is trained. (b) Image-conditioned inference, with predicted classes converted into color prompts for multiclass RGB-mask generation. (c) Palette-guided few-step inference through initial mask prediction, palette feedback, and feedback-guided re-prediction. 
+
+cluding color-prompted segmentation, through large-scale pretraining and instruction tuning. Their mask genera-tion still requires multiple denoising steps. For parameter-efficient adaptation [10, 24, 49], PGSeg fine-tunes only mask-branch LoRA [25] parameters for color-prompted segmentation. Palette feedback guides two-step inference, improving color responses and region coverage while re-ducing sampling cost. 
+
+2.2. Sampling for Generative Segmentation 
+
+Inference cost in diffusion-based segmentation depends on the denoising steps required by each mask prediction ap-proach. Attention-readout methods need only a single for-ward pass at a selected timestep to extract internal segmen-tation responses from the input image [15, 23, 30, 42, 55, 56, 59, 64]. Both label-space generation and RGB-mask generation instead synthesize masks directly, so their sam-pling strategies must reduce denoising cost while preserving segmentation accuracy. To reduce sampling cost, DDP [27] uses asymmetric sampling intervals, while GenMask [71] generates a mask from pure noise in one prediction. Flow-based methods also explore efficient image-to-mask transport [6, 52, 62], with RLFSeg [48] using adaptive one-step sampling. PGSeg uses palette information from color prompts for both out-put specification and refinement. This refinement preserves color responses with few sampling steps, without additional training or separate post-processing. 
+
+3. Method 
+
+3.1. Color-Prompted Generative Segmentation 
+
+Given an image x ∈ RH×W ×3 and requested semantic classes C, PGSeg predicts a pixel-level segmentation map 
+
+ˆY : ˆY = Fψ (x, C) ∈ (C ∪ { ∅})H×W . (1) Here, H and W denote image height and width, and Fψ
+
+is the sampling and label-decoding pipeline with trainable parameters ψ. The symbol ∅ denotes pixels not assigned to a requested class. PGSeg generates RGB masks condi-tioned on the image and recovers semantic labels through class–color mappings. We represent multiple classes in an RGB mask using a finite RGB palette P, a fixed set of available colors in-cluding black. A color prompt u assigns distinct fore-ground colors to the K requested classes through the map-ping A(u) = {(yk, ρ k)}Kk=1 , where yk is a requested class, 
+
+ρk ∈ P is its color, and K ≤ Kmax , with Kmax the maxi-mum number of classes per request. The target RGB mask 
+
+m encodes requested class regions with their assigned col-ors; black denotes the background of the current request. Because the class–color mapping is specified by the request, the model supports open-vocabulary segmentation. During 31 7 14 21 28 Denoising step                
+
+> Cabinet Countertop Mirror Tree Sink Door Flower Field Plant Sconce
+> 00.25 0.5 0.75 1
+> Timestep t
+> 01510 20
+> Density (square-root scale)
+> 90% pure-noise
+> 10% long-tail
+> (a) Per-class pixel recall over denoising steps (b) Initial-error correction rate (c) Timestep sampling distributions
+> Pixel recall (%) 100 50 0
+> Step 128 Initially wrong
+> 12.8% 87.2%
+> Corrected Uncorrected
+> (d) 1-step (f) PGSeg (ours)
+> Image GT Step 1 Result Step 6 Step 12 Step 18 Step 28 Result Initial mask prediction Latent residual Palette feedback Re-prediction Result
+> Uniform Long-tailed Logit-normal Mixed long-tailed (ours)
+> (e) Full sampling
+
+Figure 3. Left: Mixed long-tailed timestep sampling. (a) Per-class pixel recall across 28 decoded endpoint estimates. (b) Final outcomes of first-step misclassified pixels. (c) Four timestep samplers; the red stem denotes a 90% point mass at t = 1 , with schematic height. Right: 
+
+Sampling trajectories and palette feedback. (d–f) 1-step prediction, full sampling (28 steps), and PGSeg on the same input. Result shows semantic labels decoded by nearest-color matching to the finite RGB palette; black indicates unassigned pixels. 
+
+training, we randomly group annotated classes and assign colors within each group to construct paired color prompts and RGB masks. Varying the assignments trains the model to determine output colors from the current prompt. We adapt the pretrained image generation model FLUX.1-dev [4] with image-conditioning and mask-generation branches in a shared diffusion transformer (DiT) [45] (Fig. 2(a)). The image x and target mask m
+
+are encoded by the original pretrained RGB VAE encoder 
+
+E as zx 
+
+> 0
+
+= E(x) and z0 = E(m). Both latents are flattened into token sequences, and matching spatial locations share positional indices. The image latent stays clean and fixed as the mask latent varies with the noise timestep. Joint at-tention connects both branches with the caption c and color prompt u, and the mask branch predicts velocity. We opti-mize only the mask-branch LoRA [25] parameters ψ, keep-ing the VAE, text encoders, and DiT backbone frozen. 
+
+3.2. Mixed Long-Tailed Timestep Sampling 
+
+Linear flow matching constructs a noisy state at timestep 
+
+t by interpolating between a clean latent z0 and Gaussian noise ϵ [17, 39, 40]: 
+
+zt = (1 − t)z0 + tϵ, (2) Here, z0 is the clean RGB mask latent, ϵ ∼ N (0 , I ), and 
+
+t = 0 and t = 1 denote the clean and pure-noise end-points, respectively. During training, the timestep sampling distribution determines how frequently the model is super-vised at different noise levels. GenMask [71] observes that binary-mask representations are robust to noise and can re-tain recognizable region structure after noising. For color-prompted multiclass masks, we further find that the first ve-locity prediction yields an endpoint estimate that already recovers substantial semantic regions. Continued denois-ing does not always improve class predictions and can alter initially correct regions (Fig. 3(a)). Of the pixels assigned an incorrect class at the first step, 12.8% are corrected by the end of the illustrated trajectories, while 87.2% remain uncorrected (Fig. 3(b)). Based on these observations, we introduce mixed long-tailed timestep sampling by combining a long-tailed dis-tribution with the pure-noise endpoint (Fig. 3(c)). For the long-tailed component, we transform r ∼ U (0 , 1) into a timestep 
+
+t = 1 − a
+
+√ r
+
+1 + a2 − r , (3) where a > 0 controls the distribution shape, with smaller values concentrating timesteps closer to the high-noise end-point; we denote the resulting distribution by QLT . We mix it with the pure-noise endpoint: 
+
+t ∼ (1 − π)QLT + πδ 1, (4) 4where π is the pure-noise probability and δ1 is a point mass at t = 1 ; thus, we set t = 1 with probability π and oth-erwise sample t from the long-tailed distribution in Eq. 3. Pure-noise samples directly supervise initial mask predic-tion, while the long-tailed component extends supervision to nearby high-noise states. Given the noisy mask and conditions, the velocity pre-dictor vψ outputs ˆvt = vψ (zx 
+
+> 0
+
+, z t, t ; c, u ). We optimize ψ
+
+against the target velocity vGT = ϵ − z0 using the flow-matching loss 
+
+Lseg = 1
+
+d E
+
+[
+
+∥ˆvt − vGT ∥22
+
+]
+
+, (5) where d counts the elements in one mask latent; E averages over training samples, timesteps, and Gaussian noise. At 
+
+t = 1 , velocity matching is equivalent to supervising the first clean latent estimate ϵ − ˆv1.
+
+3.3. Palette-guided few-step inference 
+
+The training described above enables the model to form an initial segmentation from pure noise. However, few-step sampling leaves weak color responses and unassigned re-gions (Fig. 3(d)). We therefore introduce palette-guided few-step inference, which consists of initial mask predic-tion followed by palette-guided refinement. Following DiGSeg [63], an image-level classifier scores the candidate vocabulary V, and thresholding yields the re-quested classes C = ˆC = g(x; V). We divide C into requests of at most Kmax classes and construct a color prompt u for each. The assigned colors and black form the request palette 
+
+B ⊆ P . We recover class labels from the generated RGB masks using the finite RGB palette P and merge them into the final segmentation map ˆY .For initial mask prediction, we start from z1 = ϵ for each request and predict the first velocity ˆv1 = vψ (zx 
+
+> 0
+
+, z 1, 1; c, u )
+
+under fixed image and text conditions. The same prediction gives an intermediate state and an initial clean endpoint es-timate (Fig. 2(c)): 
+
+zs = z1 − (1 − s)ˆ v1,
+
+ˆz0 = z1 − ˆv1, (6) where s ∈ (0 , 1) is the intermediate timestep, and update lengths 1 − s and s span the noise-to-clean interval. We also test the boundary case s = 1 in the ablation, where 
+
+zs = z1 and feedback is applied directly to the initial noise state. We retain zs for subsequent refinement and use ˆz0 to obtain an RGB prediction for color correction. To correct this endpoint estimate, we decode mraw =
+
+D(ˆ z0) using the pretrained VAE decoder D. We then ap-ply color correction with the request palette B, obtaining 
+
+mcorr = QB(mraw ). At each pixel, QB selects the nearest palette color by Euclidean distance in RGB space. Non-black matches replace the pixel value to strengthen existing color responses; black matches retain the continuous RGB value to preserve weak responses. We re-encode both RGB masks with the same VAE encoder E and compute the latent residual 
+
+∆ = E(mcorr ) − E(mraw ). (7) By re-encoding both masks, the difference captures the ef-fect of color correction in the encoded space, rather than including the shift between ˆz0 and its VAE reconstruction. We add the residual to the retained intermediate state to obtain the feedback-updated state z+ 
+
+> s
+
+. Feedback-guided re-prediction then estimates ˆvs = vψ (zx 
+
+> 0
+
+, z + 
+
+> s
+
+, s ; c, u ) under the same image and text conditions and advances to the clean endpoint, yielding the final mask latent z0:
+
+z+ 
+
+> s
+
+= zs + λ∆,z0 = z+ 
+
+> s
+
+− sˆvs, (8) where + denotes the state after feedback and λ controls the residual strength. Decoding yields the final RGB mask 
+
+ˆm = D(z0). Palette feedback strengthens weak color re-sponses, allowing feedback-guided re-prediction to restore region coverage while retaining the efficiency of two-step inference (Fig. 3(f)). 
+
+4. Experiments 
+
+4.1. Experimental Setup 
+
+Datasets and evaluation. Semantic segmentation is eval-uated on COCO-Object (81 classes, including back-ground) [38] and COCO-Stuff (171 classes) [5]. Both use a COCO-Stuff-trained model; ADE20K uses an ADE20K-trained model evaluated over 150 classes [78]. Open-vocabulary evaluation uses the COCO-Stuff-trained model. A-150 and A-847 denote the 150 common classes and the full 847-class vocabulary of ADE20K, respectively. PC-59 and PC-459 use the 59 common classes and the full 459-class vocabulary of PASCAL Context [43]; City-19 eval-uates 19 Cityscapes classes [14]. For all benchmarks, we predict candidate classes from the full target vocabulary and report mean intersection over union (mIoU) on the official validation split. PGSeg and DiGSeg share the same clas-sifiers, so comparisons among diffusion-based methods are controlled; classifier recall ranges from 85.96% to 98.71% (Appendix Tab. A3). 
+
+Implementation details. We build PGSeg on FLUX.1-dev [4], keeping the backbone, text encoders, and RGB VAE frozen and training only the mask-branch LoRA. Mod-els are trained at 512 × 512 resolution for 10,000 updates with an effective batch size of 16, fully connected atten-tion, and mixed long-tailed timestep sampling ( π = 0 .9,
+
+a = 0 .05 ). Unless noted otherwise, results use palette-guided few-step inference with at most Kmax = 4 classes 5Table 1. (a) Semantic segmentation. Train indicates task-specific training beyond foundation-model pretraining. (b) Open-vocabulary semantic segmentation. Training datasets are those used for task-specific training. Results are reported as mIoU (%, ↑). Discriminative results serve as references. Diffusion-based methods are ranked together per dataset, with the best results in bold and the second-best underlined. 
+
+(a) Semantic segmentation                                                                                           
+
+> Method Train COCO-Object COCO-Stuff ADE20K
+> Discriminative
+> TCL + PAMR [7] 431.60 22.40 -ProxyCLIP-H [32] 838.60 26.80 24.20 CorrCLIP-L [73] 849.40 34.00 30.70 SegFormer-B5 [67] 4-46.70 51.00 Mask2Former-R50 [12] 4-46.50 47.20 SegNeXt-L [21] 4-46.50 51.00 SAN-L [69] 4-45.78 -VWFormer-B5 [70] 4-48.00 52.00 LRFormer-L [65] 4-47.90 52.60 SegMAN-L [18] 4-48.80 53.20 OVDiff [29] 834.60 20.30 14.10 OVDiff + PAMR [29] 836.20 --FreeDA-L [3] 837.40 28.80 23.20
+> Attention readout
+> DiffSegmenter [64] 837.90 --iSeg [56] 838.40 --InvSeg [37] 836.00 --CLIPer-L [55] 844.70 30.40 25.00 NERVE [42] 843.30 28.80 24.00
+> Direct mask generation
+> SemFlow (25-step) [62] 4-38.60 -RLFSeg [48] 4-39.70 -DiGSeg-L [63] 4-50.80 58.60
+> PGSeg (Ours) 466.36 54.41 64.41
+
+(b) Open-vocabulary semantic segmentation                                                                                                                                    
+
+> Method Training datasets A-150 A-847 PC-59 PC-459 City-19
+> Discriminative
+> ProxyCLIP-H [32] None 24.20 11.10 39.60 9.80 42.00 CorrCLIP-L [73] None 30.70 13.50 50.80 14.40 51.10 FC-CLIP [72] COCO-Panoptic 34.10 14.80 58.40 18.20 56.20 OVSeg-L [36] COCO-Stuff 29.60 9.00 55.70 12.40 -SAN-L [69] COCO-Stuff 32.10 12.40 57.70 15.70 -EBSeg-L [53] COCO-Stuff 32.80 13.70 60.20 21.00 -MAFT+-L [28] COCO-Stuff 36.10 15.10 59.40 21.60 -Mask-Adapter-L [35] COCO-Stuff 38.20 16.20 60.40 22.70 37.90 HyperCLIP-L [46] COCO-Stuff 38.20 16.30 64.20 24.10 -DPSeg-L [77] COCO-Stuff 37.10 15.70 62.30 24.10 -CAT-Seg-L [13] COCO-Stuff 37.90 16.00 63.30 23.80 47.00 SED-L [66] COCO-Stuff 35.20 13.90 60.60 22.60 -ESC-Net-L [33] COCO-Stuff 41.80 18.10 65.60 27.00 -FreeDA-L [3] None 23.20 5.30 43.50 10.20 36.70
+> Attention readout
+> EmerDiff+MaskCLIP [44] None 15.90 -33.20 6.54 26.50 EmerDiff+TCL [44] CC3M + CC12M 17.40 -35.40 6.49 23.40 CLIPer-L [55] None 25.00 9.40 44.60 14.70 42.50
+> ODISE (caption) [68] COCO-Panoptic 28.70 11.00 55.30 13.80 -ODISE (label) [68] COCO-Panoptic 29.90 11.10 57.30 14.50 -
+> Direct mask generation
+> DiGSeg-L [63] COCO-Stuff 43.20 19.90 68.40 29.20 38.50
+> PGSeg (Ours) COCO-Stuff 46.69 22.13 66.45 35.43 42.47
+
+per request, s = 0 .5, λ = 0 .25 , and guidance scale 1; op-timizer, learning-rate schedule, captions, classifier configu-rations, and post-processing are detailed in Appendix A. 
+
+4.2. Main Results 
+
+Semantic segmentation. Tab. 1(a) reports semantic seg-mentation results on COCO-Object, COCO-Stuff, and ADE20K. Trained on COCO-Stuff, PGSeg achieves 66.36 and 54.41 mIoU on COCO-Object and COCO-Stuff, re-spectively; the ADE20K-trained model achieves 64.41 mIoU. These results exceed those of the other com-pared diffusion-based methods on all three benchmarks. On COCO-Object, PGSeg exceeds CLIPer-L [55] by 21.66 points; on COCO-Stuff and ADE20K, it exceeds DiGSeg [63] by 3.61 and 5.81 points, respectively. 
+
+Open-vocabulary semantic segmentation. Tab. 1(b) re-ports results across five target vocabularies, with the seg-menter trained only on COCO-Stuff. PGSeg achieves an average mIoU of 42.63 across the five benchmarks, exceed-ing DiGSeg by 2.79 points and outperforming it on four benchmarks. DiGSeg remains stronger on PC-59 (68.40 vs. 66.45), where its per-class binary masks suit a com-pact 59-class vocabulary; on the 459-class vocabulary of the same dataset, PGSeg reaches 35.43 mIoU, 6.23 points above DiGSeg. On the expanded A-847 vocabulary, PGSeg reaches 22.13 mIoU, 2.23 points above DiGSeg. These gains show that mask generation learned on COCO-Stuff transfers to larger target vocabularies. 
+
+4.3. Ablation Studies 
+
+For training ablations, we use batch size 4 and train each model for 10,000 updates with seed 42. Other training settings follow Sec. 4.1. Each varies one factor from the shared reference of fully connected attention and a 90% pure-noise mixture. All use the same predicted classes on 5,000 COCO-Stuff validation images and the same palette-guided few-step inference. 
+
+Attention mask. We compare two restricted configura-tions against full attention. Mask-isolated tests whether conditioning tokens benefit from attending to the current mask state. Causal retains bidirectional image–mask inter-action with causal connections between text groups to ex-amine the effect of this restriction on segmentation. Full at-tention achieves 52.79 mIoU, exceeding Mask-isolated and Causal by 2.89 and 2.54 points, respectively (Tab. 2(b)). We therefore use full attention in subsequent experiments. 
+
+Mixed long-tailed timestep sampling. Tab. 2(a) shows that allocating more training supervision to the pure-noise endpoint benefits few-step mask generation. Uniform sam-pling achieves 34.62 mIoU; mixing 50% pure-noise sam-60 0.125 0.25 0.5 10.1 0.25 0.5 0.75 0.9 1                         
+
+> 52.31 53.16 53.87 54.20 53.92 52.59 53.56 54.23 54.27 53.99 52.78 54.07 54.41 54.08 54.08 52.86 54.28 54.11 54.14 53.25 53.43 54.23 54.22 53.24 41.85 52.19 53.03 53.25 48.57 24.35 52.0 53.0 54.0 54.5
+> s
+
+λ mIoU (%) <52 (a) Intermediate timestep and feedback strength Full sampling 1-step 2-steps 2-steps + PR           
+
+> 2-steps + PR + BP
+> 0510 15 20 25 30 35 40
+> 13.84 16.18 22.35 9.67 21.29 10.09 18.31 11.32 16.96 11.88 19.89 10.76 30.24 5.05 28.52 5.42 26.62 6.27 24.52 6.70
+> Pixel error rate (%)
+> 38 42 46 50 54 58 mIoU (%)
+> 51.26 52.19 52.78 53.95 54.41
+> 43.68 43.11 44.17 45.58 46.69
+> COCO-Stuff A-150 Unassigned Misclassified
+
+(b) Sampling strategies Figure 5. Palette-guided inference. (a) COCO-Stuff mIoU across s and λ; the orange outline marks the best tested setting. (b) Pixel error rates (bars) and mIoU (lines) of the COCO-Stuff-trained model. PR (palette residual) and BP (black preservation) are added cumulatively to two-step sampling. Full sampling uses 28 steps; dashed lines mark PGSeg’s unassigned rates. Table 2. Training ablations. mIoU (%, ↑) on COCO-Stuff. (a) Timestep sampling; π denotes the pure-noise probability. (b) At-tention masks: Full allows all connections; Causal uses bidirec-tional image–mask attention and causal text-group connections; Mask-isolated permits only condition-to-mask interaction.                  
+
+> (a) Timestep sampling Sampling policy mIoU ↑
+> Uniform 34.62 Logit-normal 3.09 Long-tailed ( π= 0 )45.89 Mixed long-tailed ( π= 0 .5)51.71 Mixed long-tailed ( π= 0 .9)52.79
+> Pure noise ( π= 1 )51.97 (b) Attention mask Configuration mIoU ↑
+> Full 52.79
+> Causal 50.25 Mask-isolated 49.91
+
+ples into the long-tailed distribution raises this to 51.71, and increasing the proportion to 90% yields 52.79. Training only on pure noise lowers performance to 51.97. The mix-ture improves mIoU over pure-noise-only training by 0.82 points, supporting concentrated endpoint supervision with variation in the training noise level. Appendix Fig. B1 re-ports additional mixture ratios. 
+
+Intermediate timestep and feedback strength. We jointly vary s and λ, holding model weights, input condi-tions, and initial noise fixed. Two-step sampling without feedback ( λ = 0 ) is the baseline. Fig. 5(a) shows that mod-erate feedback improves segmentation at each intermediate timestep, with the best tested λ decreasing as s increases. At smaller s, the first update reaches a lower-noise state, where stronger feedback reinforces existing color responses. At larger s, the residual enters a state closer to pure noise and precedes a longer second update, making subsequent pre-dictions more susceptible to excessive feedback. The de-fault configuration ( s = 0 .5, λ = 0 .25 ) achieves the best tested mIoU of 54.41 and is used throughout. 
+
+Table 3. Single-image inference efficiency. mIoU, mean latency, and floating-point operations (FLOPs) on COCO-Stuff; relative time is normalized to PGSeg.                     
+
+> Method mIoU ↑Time (s) ↓FLOPs ( 10 12 )↓Rel. time ↓
+> DiGSeg [63] 50.80 6.84 333.88 1.26 ×
+> SenseNova-Vision [22] 53.68 44.30 1510.19 8.16 ×
+> Full sampling (28 steps) 51.26 64.16 2731.69 11 .82 ×
+> PGSeg 54.41 5.43 224.70 1.00 ×
+
+4.4. Why Palette-Guided Refinement Works 
+
+Fig. 5(b) shows why palette feedback improves segmenta-tion. Full sampling on COCO-Stuff leaves 13.84% of pix-els unassigned and misclassifies 16.18%. With one or two steps, weak colors can decode to black: unassigned rates rise to 22.35% and 21.29%, while misclassification falls to 9.67% and 10.09%, respectively. Pixel trajectories show that continued denoising can misclassify unassigned pixels and overwrite correct labels (Appendix Figs. D2 and D3), explaining why full sampling covers more pixels yet yields lower mIoU than ordinary two-step sampling. Feeding the initial mask’s color correction to the inter-mediate state as a palette residual reduces COCO-Stuff’s unassigned rate from 21.29% to 18.31%. With the palette residual alone, pixels mapped to pure black lose any weak color response; black preservation retains their original RGB values for the second prediction. The unassigned rate falls another 1.35 points to 16.96% while misclassifi-cation rises only 0.56 points to 11.88%, leaving more pix-els correctly labeled. PGSeg improves mIoU over ordinary two-step sampling by 1.63 points on COCO-Stuff (95% CI 
+
+[1 .41 , 1.93] ) and 2.53 points on transfer to A-150. Against full sampling, PGSeg leaves 16.96% vs. 13.84% of pixels 7table paper scissors plastic       
+
+> table paper scissors
+> table paper scissors plastic
+> table paper scissors plastic
+> table paper scissors plastic
+> road vegetation building
+> road vegetation building
+> road building vegetation
+> road vegetation building
+> road vegetation building
+> wall bed painting windowpane blind floor door lamp vase chest of drawers
+> wall bed windowpane painting rug light door cabinet
+> wall bed windowpane floor lamp table
+> wall bed windowpane painting floor lamp table
+> wall bed windowpane painting floor lamp table
+> wall floor frame chaise lounge person
+> wall floor painting bench person document
+> wall floor person painting
+> wall floor painting seat person
+> wall floor painting seat person
+> cabinet rug dog wall window floor
+> floor cabinet dog wall tvmonitor cabinet door
+> cabinet rug dog wall cabinet rug dog wall cabinet rug dog wall
+
+Input Image CAT-Seg-L ODISE DiGSeg PGSeg(ours) Ground Truth City-19 PC-459  COCO-Stuff A-150 A-847 Figure 4. Qualitative comparison of semantic and open-vocabulary segmentation across different datasets. 
+
+unassigned but misclassifies 11.88% vs. 16.18%, a favor-able trade: 54.41 vs. 51.26 mIoU with 11 .82 × lower la-tency. 
+
+4.5. Inference Efficiency 
+
+Tab. 3 compares segmentation accuracy, per-image latency, and FLOPs on COCO-Stuff, on one A40 GPU. Full sam-pling shares PGSeg’s weights but omits palette feedback. PGSeg requires 5.43 s per image, yielding 1.26 ×, 8.16 ×,and 11 .82 × speedups over DiGSeg, SenseNova-Vision, and full sampling, respectively. It uses 12 .16 × fewer FLOPs than full sampling. DiGSeg uses class-specific two-step binary-mask gener-ation and prediction ensembling (eight samples per class), while SenseNova-Vision follows full multi-step denoising. PGSeg predicts up to four classes per request and needs only two DiT evaluations for each, reducing full-sampling FLOPs by 91.8%, including feedback’s VAE encoding and decoding (protocols in Appendix A.5). 
+
+4.6. Qualitative Comparison 
+
+Fig. 4 illustrates PGSeg’s advantage in assigning semantic classes to regions, including cross-dataset cases that apply the pretrained generator under the target vocabulary. Some ODISE [68] and DiGSeg predictions cover the target re-gions but mix other classes into their interiors or merge adjacent semantic regions. PGSeg better separates these regions and maintains more consistent class assignments within them. Two properties account for this: joint multi-class generation assigns one color per pixel in a shared out-put, so overlapping per-class predictions never require post-hoc arbitration, and palette feedback restores weak color responses before the second prediction, reducing the unas-signed regions left by single-pass inference (Sec. 4.4). 
+
+5. Conclusion 
+
+We have presented PGSeg, a color-prompted generative segmentation framework that uses a finite RGB palette both to specify target categories and to verify interme-diate predictions. PGSeg combines mask-branch LoRA fine-tuning, mixed long-tailed timestep sampling, and two-step palette-guided inference, preserving early semantic structure while recovering region coverage without multi-step error accumulation. Across standard semantic and open-vocabulary benchmarks, PGSeg achieves state-of-the-art accuracy among diffusion-based methods with sub-stantial speedups over prior generative baselines. Ad-dressing the occasional reinforcement of early color er-rors and extending verifiable palette feedback to instance-level or video segmentation remain promising directions for future work. 8Acknowledgments 
+
+This research was supported by the Fund of the National Natural Science Foundation of China (Grant No. 62576177), Shenzhen Science and Tech-nology Program (QNXMB20250701090801002, JCYJ20250604184027034, JCYJ20240813114237048), Guangdong Basic and Applied Basic Research Foundation (2026A1515011435), the Fundamental Research Funds for the Central Universities (070-63263247), Youth Inter-disciplinary Research Project of Nankai University (Grant No. NKQNJC202620), and the Tianjin Key Laboratory of Visual Computing and Intelligent Perception (VCIP). Additional support was provided by the “Science and Technology Yongjiang 2035” key technology breakthrough plan project (2025Z053), Chinese government-guided local science and technology development fund projects (scientific and technological achievement transfer and transformation projects) (254Z0102G), and the National Science Fund of China (Grant No. 62361166670). Com-putation is supported by the Supercomputing Center of Nankai University (NKSC). 
+
+LLM Usage Statement 
+
+OpenAI Codex was used to assist with manuscript draft-ing and language revision, L ATEX formatting, preparation of analysis figures and literature-comparison tables, and con-sistency checks of references and reported results. The authors verified all citations, numerical results, scientific claims, and final content and take full responsibility for the manuscript. 
+
+References 
+
+[1] Tomer Amit, Tal Shaharbany, Eliya Nachmani, and Lior Wolf. SegDiff: Image segmentation with diffusion proba-bilistic models. arXiv preprint arXiv:2112.00390 , 2021. 2 [2] Dmitry Baranchuk, Ivan Rubachev, Andrey Voynov, Valentin Khrulkov, and Artem Babenko. Label-efficient se-mantic segmentation with diffusion models. In ICLR , 2022. 2[3] Luca Barsellotti, Roberto Amoroso, Marcella Cornia, Lorenzo Baraldi, and Rita Cucchiara. Training-free open-vocabulary segmentation with offline diffusion-augmented prototype generation. In CVPR , pages 3689–3698, 2024. 6 [4] Black Forest Labs. FLUX.1 [dev]. Model card, 2024. 1, 2, 4, 5 [5] Holger Caesar, Jasper Uijlings, and Vittorio Ferrari. COCO-Stuff: Thing and stuff classes in context. In CVPR , pages 1209–1218, 2018. 5 [6] Francisco Caetano, Christiaan Viviers, Peter H. N. de With, and Fons van der Sommen. Symmetrical flow matching: Unified image generation, segmentation, and classification with score-based generative models. In AAAI , pages 2498– 2506, 2026. 3 [7] Junbum Cha, Jonghwan Mun, and Byungseok Roh. Learn-ing to generate text-grounded mask for open-world semantic segmentation from only image-text pairs. In CVPR , pages 11165–11174, 2023. 6 [8] Liang-Chieh Chen, George Papandreou, Iasonas Kokkinos, Kevin Murphy, and Alan L. Yuille. DeepLab: Semantic im-age segmentation with deep convolutional nets, atrous con-volution, and fully connected CRFs. IEEE Transactions on Pattern Analysis and Machine Intelligence , 40(4):834–848, 2018. 1 [9] Ting Chen, Lala Li, Saurabh Saxena, Geoffrey Hinton, and David J. Fleet. A generalist framework for panoptic segmen-tation of images and videos. In ICCV , pages 909–919, 2023. 2[10] Zhenyuan Chen, Wenshuo Tao, Zhuo Huang, Shuo Chen, Ming-Ming Cheng, and Xiang Li. When to trust adaptation: Contextual fusion for transferable vision-language prompt-ing. arXiv preprint arXiv:2611.11824 , 2026. 3 [11] Bowen Cheng, Alexander G. Schwing, and Alexander Kir-illov. Per-pixel classification is not all you need for semantic segmentation. In NeurIPS , pages 17864–17875, 2021. 1 [12] Bowen Cheng, Ishan Misra, Alexander G. Schwing, Alexan-der Kirillov, and Rohit Girdhar. Masked-attention mask transformer for universal image segmentation. In CVPR ,pages 1290–1299, 2022. 1, 6 [13] Seokju Cho, Heeseong Shin, Sunghwan Hong, Anurag Arnab, Paul Hongsuck Seo, and Seungryong Kim. CAT-Seg: Cost aggregation for open-vocabulary semantic segmenta-tion. In CVPR , pages 4113–4123, 2024. 6 [14] Marius Cordts, Mohamed Omran, Sebastian Ramos, Timo Rehfeld, Markus Enzweiler, Rodrigo Benenson, Uwe Franke, Stefan Roth, and Bernt Schiele. The Cityscapes dataset for semantic urban scene understanding. In CVPR ,pages 3213–3223, 2016. 5 [15] Paul Couairon, Mustafa Shukor, Jean-Emmanuel Haugeard, Matthieu Cord, and Nicolas Thome. DiffCut: Catalyzing zero-shot semantic segmentation with diffusion features and recursive normalized cut. In NeurIPS , pages 13548–13578, 2024. 2, 3 [16] Zhenbang Du, Yonggan Fu, Lifu Wang, Jiayi Qian, Xiao Luo, and Yingyan Celine Lin. Fewer denoising steps or cheaper per-step inference: Towards compute-optimal diffu-sion model deployment. In ICCV , pages 3001–3010, 2025. 2[17] Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas Müller, Harry Saini, Yam Levi, Dominik Lorenz, Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn, Zion English, and Robin Rombach. Scaling rec-tified flow transformers for high-resolution image synthesis. In ICML , pages 12606–12633. PMLR, 2024. 1, 4 [18] Yunxiang Fu, Meng Lou, and Yizhou Yu. SegMAN: Omni-scale context modeling with state space models and local at-tention for semantic segmentation. In CVPR , pages 19077– 19087, 2025. 1, 6 [19] Valentin Gabeur, Shangbang Long, Songyou Peng, Paul Voigtlaender, Shuyang Sun, Yanan Bao, Karen Truong, Zhicheng Wang, Wenlei Zhou, Jonathan T. Barron, Kyle 
+
+9Genova, Nithish Kannen, Sherry Ben, Yandong Li, Mandy Guo, Suhas Yogin, Yiming Gu, Huizhong Chen, Oliver Wang, Saining Xie, Howard Zhou, Kaiming He, Thomas Funkhouser, Jean-Baptiste Alayrac, and Radu Soricut. Im-age generators are generalist vision learners. arXiv preprint arXiv:2604.20329 , 2026. 2 [20] Zigang Geng, Binxin Yang, Tiankai Hang, Chen Li, Shuyang Gu, Ting Zhang, Jianmin Bao, Zheng Zhang, Houqiang Li, Han Hu, Dong Chen, and Baining Guo. InstructDiffusion: A generalist modeling interface for vision tasks. In CVPR ,pages 12709–12720, 2024. 2 [21] Meng-Hao Guo, Cheng-Ze Lu, Qibin Hou, Zhengning Liu, Ming-Ming Cheng, and Shi-Min Hu. SegNeXt: Rethinking convolutional attention design for semantic segmentation. In 
+
+NeurIPS , pages 1140–1156, 2022. 1, 6 [22] Xiaoyang Han, Jianhua Li, Kewang Deng, Zukai Chen, Xuanke Shi, Sihan Wang, Boxuan Li, Linyan Wang, Siyi Xie, Xin You, Jinsheng Quan, Zhongang Cai, Haiwen Diao, Ziwei Liu, Lei Yang, Dahua Lin, and Quan Wang. Vision as unified multimodal generation. arXiv preprint arXiv:2607.06560 , 2026. 2, 7 [23] Alec Helbling, Tuna Han Salih Meral, Benjamin Hoover, Pinar Yanardag, and Duen Horng Chau. ConceptAttention: Diffusion transformers learn highly interpretable features. In 
+
+ICML , pages 22946–22963, 2025. 2, 3 [24] Neil Houlsby, Andrei Giurgiu, Stanislaw Jastrzebski, Bruna Morrone, Quentin De Laroussilhe, Andrea Gesmundo, Mona Attariyan, and Sylvain Gelly. Parameter-efficient transfer learning for NLP. In ICML , pages 2790–2799, 2019. 3 [25] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. LoRA: Low-rank adaptation of large language models. In 
+
+ICLR , 2022. 3, 4 [26] Jitesh Jain, Jiachen Li, Mang Tik Chiu, Ali Hassani, Nikita Orlov, and Humphrey Shi. OneFormer: One transformer to rule universal image segmentation. In CVPR , pages 2989– 2998, 2023. 1 [27] Yuanfeng Ji, Zhe Chen, Enze Xie, Lanqing Hong, Xihui Liu, Zhaoqiang Liu, Tong Lu, Zhenguo Li, and Ping Luo. DDP: Diffusion model for dense visual prediction. In ICCV , pages 21741–21752, 2023. 2, 3 [28] Siyu Jiao, Hongguang Zhu, Jiannan Huang, Yao Zhao, Yun-chao Wei, and Humphrey Shi. Collaborative vision-text rep-resentation optimizing for open-vocabulary segmentation. In 
+
+ECCV , 2024. 6 [29] Laurynas Karazija, Iro Laina, Andrea Vedaldi, and Christian Rupprecht. Diffusion models for open-vocabulary segmen-tation. In ECCV , pages 299–317, 2024. 6 [30] Chaehyun Kim, Heeseong Shin, Eunbeen Hong, Heeji Yoon, Anurag Arnab, Paul Hongsuck Seo, Sunghwan Hong, and Seungryong Kim. Seg4Diff: Unveiling open-vocabulary se-mantic segmentation in text-to-image diffusion transformers. In NeurIPS , pages 71685–71724, 2025. 1, 2, 3, S3 [31] Neehar Kondapaneni, Markus Marks, Manuel Knott, Roge-rio Guimaraes, and Pietro Perona. Text-image alignment for diffusion-based perception. In CVPR , pages 13883–13893, 2024. 2 [32] Mengcheng Lan, Chaofeng Chen, Yiping Ke, Xinjiang Wang, Litong Feng, and Wayne Zhang. ProxyCLIP: Proxy attention improves CLIP for open-vocabulary segmentation. In ECCV , pages 70–88, 2024. 6 [33] Minhyeok Lee, Suhwan Cho, Jungho Lee, Sunghun Yang, Heeseung Choi, Ig-Jae Kim, and Sangyoun Lee. Effective SAM combination for open-vocabulary semantic segmenta-tion. In CVPR , pages 26081–26090, 2025. 6 [34] Feng Li, Hao Zhang, Huaizhe Xu, Shilong Liu, Lei Zhang, Lionel M. Ni, and Heung-Yeung Shum. Mask DINO: To-wards a unified transformer-based framework for object de-tection and segmentation. In CVPR , pages 3041–3050, 2023. 1[35] Yongkang Li, Tianheng Cheng, Bin Feng, Wenyu Liu, and Xinggang Wang. Mask-adapter: The devil is in the masks for open-vocabulary segmentation. In CVPR , pages 14998– 15008, 2025. 6 [36] Feng Liang, Bichen Wu, Xiaoliang Dai, Kunpeng Li, Yinan Zhao, Hang Zhang, Peizhao Zhang, Peter Vajda, and Diana Marculescu. Open-vocabulary semantic segmentation with mask-adapted CLIP. In CVPR , pages 7061–7070, 2023. 6 [37] Jiayi Lin, Jiabo Huang, Jian Hu, and Shaogang Gong. In-vSeg: Test-time prompt inversion for semantic segmentation. In AAAI , pages 5245–5253, 2025. 2, 6 [38] Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr Dollár, and C. Lawrence Zitnick. Microsoft COCO: Common objects in context. In 
+
+ECCV , pages 740–755. Springer, 2014. 5 [39] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxim-ilian Nickel, and Matthew Le. Flow matching for generative modeling. In ICLR , 2023. 4 [40] Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and transfer data with rectified flow. In ICLR , 2023. 4 [41] Zhuang Liu, Hanzi Mao, Chao-Yuan Wu, Christoph Feicht-enhofer, Trevor Darrell, and Saining Xie. A convnet for the 2020s. In CVPR , pages 11976–11986, 2022. S1 [42] Kunal Mahatha, Jose Dolz, and Christian Desrosiers. NERVE: Neighbourhood & entropy-guided random-walk for training free open-vocabulary segmentation. In WACV , pages 3243–3253, 2026. 2, 3, 6 [43] Roozbeh Mottaghi, Xianjie Chen, Xiaobai Liu, Nam-Gyu Cho, Seong-Whan Lee, Sanja Fidler, Raquel Urtasun, and Alan Yuille. The role of context for object detection and se-mantic segmentation in the wild. In CVPR , pages 891–898, 2014. 5 [44] Koichi Namekata, Amirmojtaba Sabour, Sanja Fidler, and Seung Wook Kim. EmerDiff: Emerging pixel-level semantic knowledge in diffusion models. In ICLR , 2024. 2, 6 [45] William Peebles and Saining Xie. Scalable diffusion models with transformers. In ICCV , pages 4195–4205, 2023. 4 [46] Zelin Peng, Zhengqin Xu, Zhilin Zeng, Changsong Wen, Yu Huang, Menglin Yang, Feilong Tang, and Wei Shen. Un-derstanding fine-tuning CLIP for open-vocabulary semantic segmentation in hyperbolic space. In CVPR , pages 4562– 4572, 2025. 6 
+
+10 [47] Dustin Podell, Zion English, Kyle Lacey, Andreas Blattmann, Tim Dockhorn, Jonas Müller, Joe Penna, and Robin Rombach. SDXL: Improving latent diffusion models for high-resolution image synthesis. In ICLR , 2024. 1 [48] Zishen Qu, Xuesong Li, Hongwei Kang, Haijian Gu, Quan Meng, Tianrui Niu, Xin Yang, and Ruidong Pan. From dif-fusion to rectified flow: Rethinking text-based segmentation. In ICMR , pages 1241–1250. ACM, 2026. 2, 3, 6 [49] Sylvestre-Alvise Rebuffi, Hakan Bilen, and Andrea Vedaldi. Learning multiple visual domains with residual adapters. In 
+
+NeurIPS , 2017. 3 [50] Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Björn Ommer. High-resolution image syn-thesis with latent diffusion models. In CVPR , pages 10684– 10695, 2022. 1 [51] Chitwan Saharia, William Chan, Saurabh Saxena, Lala Li, Jay Whang, Emily L. Denton, Kamyar Ghasemipour, Raphael Gontijo Lopes, Burcu Karagol Ayan, Tim Sali-mans, Jonathan Ho, David J. Fleet, and Mohammad Norouzi. Photorealistic text-to-image diffusion models with deep lan-guage understanding. In NeurIPS , pages 36479–36494, 2022. 1 [52] Andranik Sargsyan and Shant Navasardyan. FlowDIS: Language-guided dichotomous image segmentation with flow matching. In CVPR , pages 42039–42048, 2026. 2, 3 [53] Xiangheng Shan, Dongyue Wu, Guilin Zhu, Yuanjie Shao, Nong Sang, and Changxin Gao. Open-vocabulary semantic segmentation with image embedding balancing. In CVPR ,pages 28412–28421, 2024. 6 [54] Evan Shelhamer, Jonathan Long, and Trevor Darrell. Fully convolutional networks for semantic segmentation. IEEE Transactions on Pattern Analysis and Machine Intelligence ,39(4):640–651, 2017. 1 [55] Lin Sun, Jiale Cao, Jin Xie, Xiaoheng Jiang, and Yanwei Pang. CLIPer: Hierarchically improving spatial representa-tion of CLIP for open-vocabulary semantic segmentation. In 
+
+ICCV , pages 23199–23209, 2025. 2, 3, 6 [56] Lin Sun, Jiale Cao, Jin Xie, Fahad Shahbaz Khan, and Yan-wei Pang. iSeg: An iterative refinement-based framework for training-free segmentation. IEEE Transactions on Pat-tern Analysis and Machine Intelligence , 48(8):9765–9781, 2026. 1, 2, 3, 6, S3 [57] Rui Sun, Huayu Mai, Wangkai Li, and Tianzhu Zhang. To-wards unbiased learning in semi-supervised semantic seg-mentation. In ICLR , 2025. 2 [58] Raphael Tang, Linqing Liu, Akshat Pandey, Zhiying Jiang, Gefei Yang, Karun Kumar, Pontus Stenetorp, Jimmy Lin, and Ferhan Ture. What the DAAM: Interpreting stable diffu-sion using cross attention. In ACL , pages 5644–5659, 2023. 1[59] Junjiao Tian, Lavisha Aggarwal, Andrea Colaco, Zsolt Kira, and Mar Gonzalez-Franco. Diffuse, attend, and segment: Unsupervised zero-shot segmentation using stable diffusion. In CVPR , pages 3554–3563, 2024. 3 [60] Maximilian Ulmer, Wout Boerdijk, Rudolph Triebel, and Maximilian Durner. Conditional latent diffusion models for zero-shot instance segmentation. In ICCV , pages 24360– 24369, 2025. 2 [61] Wouter Van Gansbeke and Bert De Brabandere. A simple la-tent diffusion approach for panoptic segmentation and mask inpainting. In ECCV , pages 78–97. Springer, 2024. 2 [62] Chaoyang Wang, Xiangtai Li, Lu Qi, Henghui Ding, Yunhai Tong, and Ming-Hsuan Yang. SemFlow: Binding seman-tic segmentation and image synthesis via rectified flow. In 
+
+NeurIPS , pages 138981–139001, 2024. 2, 3, 6 [63] Haoxiao Wang, Antao Xiang, Haiyang Sun, Peilin Sun, Changhao Pan, Yifu Chen, Minjie Hong, Weijie Wang, Shuang Chen, Yue Chen, and Zhou Zhao. Diffusion model as a generalist segmentation learner. In ECCV , pages 129–150. Springer, 2026. 2, 5, 6, 7, S1 [64] Jinglong Wang, Xiawei Li, Jing Zhang, Qingyuan Xu, Qin Zhou, Qian Yu, Lu Sheng, and Dong Xu. Diffusion model is secretly a training-free open vocabulary semantic seg-menter. IEEE Transactions on Image Processing , 34:1895– 1907, 2025. 1, 2, 3, 6, S3 [65] Yu-Huan Wu, Shi-Chen Zhang, Yun Liu, Le Zhang, Xin Zhan, Daquan Zhou, Jiashi Feng, Ming-Ming Cheng, and Liangli Zhen. Low-resolution self-attention for semantic segmentation. IEEE Transactions on Pattern Analysis and Machine Intelligence , 2025. 6 [66] Bin Xie, Jiale Cao, Jin Xie, Fahad Shahbaz Khan, and Yanwei Pang. SED: A simple encoder-decoder for open-vocabulary semantic segmentation. In CVPR , pages 3426– 3436, 2024. 6 [67] Enze Xie, Wenhai Wang, Zhiding Yu, Anima Anandkumar, Jose M. Alvarez, and Ping Luo. SegFormer: Simple and efficient design for semantic segmentation with transformers. In NeurIPS , pages 12077–12090, 2021. 1, 6 [68] Jiarui Xu, Sifei Liu, Arash Vahdat, Wonmin Byeon, Xiao-long Wang, and Shalini De Mello. Open-vocabulary panop-tic segmentation with text-to-image diffusion models. In 
+
+CVPR , pages 2955–2966, 2023. 1, 2, 6, 8 [69] Mengde Xu, Zheng Zhang, Fangyun Wei, Han Hu, and Xi-ang Bai. Side adapter network for open-vocabulary semantic segmentation. In CVPR , pages 2945–2954, 2023. 6 [70] Haotian Yan, Ming Wu, and Chuang Zhang. Multi-scale rep-resentations by varying window attention for semantic seg-mentation. In ICLR , 2024. 6 [71] Yuhuan Yang, Xianwei Zhuang, Yuxuan Cai, Chaofan Ma, Shuai Bai, Jiangchao Yao, Ya Zhang, Junyang Lin, and Yan-feng Wang. GenMask: Adapting DiT for segmentation via direct mask generation. In CVPR , pages 20455–20467, 2026. 2, 3, 4 [72] Qihang Yu, Ju He, Xueqing Deng, Xiaohui Shen, and Liang-Chieh Chen. Convolutions die hard: Open-vocabulary segmentation with single frozen convolutional CLIP. In 
+
+NeurIPS , pages 32215–32234, 2023. 6 [73] Dengke Zhang, Fagui Liu, and Quan Tang. CorrCLIP: Re-constructing patch correlations in CLIP for open-vocabulary semantic segmentation. In ICCV , pages 24677–24687, 2025. 6[74] Hang Zhao, Xavier Puig, Bolei Zhou, Sanja Fidler, and An-tonio Torralba. Open vocabulary scene parsing. In ICCV ,pages 2002–2010, 2017. 1 
+
+11 [75] Hengshuang Zhao, Jianping Shi, Xiaojuan Qi, Xiaogang Wang, and Jiaya Jia. Pyramid scene parsing network. In 
+
+CVPR , pages 2881–2890, 2017. 1 [76] Wenliang Zhao, Yongming Rao, Zuyan Liu, Benlin Liu, Jie Zhou, and Jiwen Lu. Unleashing text-to-image diffusion models for visual perception. In ICCV , pages 5729–5739, 2023. 2 [77] Ziyu Zhao, Xiaoguang Li, Lingjia Shi, Nasrin Imanpour, and Song Wang. DPSeg: Dual-prompt cost volume learning for open-vocabulary semantic segmentation. In CVPR , pages 25346–25356, 2025. 6 [78] Bolei Zhou, Hang Zhao, Xavier Puig, Tete Xiao, Sanja Fi-dler, Adela Barriuso, and Antonio Torralba. Semantic under-standing of scenes through the ADE20K dataset. Interna-tional Journal of Computer Vision , 127(3):302–321, 2019. 5
+
+12 PGSeg: Color-Prompted Generative Segmentation with Palette-Guided Refinement 
+
+## Supplementary Material 
+
+Table A1. Segmentation training configurations. Batch size is the effective global batch size.                                       
+
+> Setting COCO-Stuff ADE20K Initialization Pretrained FLUX.1-dev Trainable parameters Mask-branch LoRA LoRA rank / scaling 32 / 32 32 / 32 Input resolution 512 ×512 512 ×512
+> Image caption COCO captions Empty Classes per request ≤4≤4
+> Attention Full Full Pure-noise probability π0.9 0.9 Long-tailed shape a0.05 0.05 Optimizer AdamW AdamW Peak learning rate 10 −410 −4
+> Final learning rate 2.5×10 −52.5×10 −5
+> Warmup updates 500 500 Learning-rate decay Linear Linear Batch size 16 16 Training updates 10,000 10,000 Random seed 42 42
+
+A. Implementation and Evaluation Details 
+
+Training and inference use color prompts u to specify the requested classes and their output colors. For example, a two-class request is “Generate a segmentation visualization image. Color the person red. Color the sky blue. Color everything else black.” Each requested class contributes one “Color the {class} {color}.” clause. Tab. A2 lists the shared finite RGB palette P; the assigned foreground colors and black form the request palette B ⊆ P .
+
+Table A2. Colors used for mask generation. RGB values use the 8-bit range [0 , 255] .                
+
+> Color RGB red (255 ,0,0)
+> blue (0 ,0,255)
+> yellow (255 ,255 ,0)
+> green (0 ,255 ,0)
+> black (0 ,0,0)
+
+A.1. Segmentation Training 
+
+Algorithm A1 summarizes training. Each image yields re-quests that together cover its annotated classes, with at most four classes per request. Class order and foreground colors are randomized, and regions outside the request are black. The frozen VAE encodes the image and target RGB mask. Mixed long-tailed timestep sampling constructs the noisy mask, and velocity matching updates only the mask-branch LoRA. 
+
+Table A3. Classifier configurations. Recall (%) is the image-averaged fraction of GT-present classes recovered; Extra is the mean number of predicted classes absent from GT.                                 
+
+> Datasets Backbone τRecall (%) Extra COCO-Object ConvNeXt-Tiny 0.592.58 0.19 COCO-Stuff ConvNeXt-Tiny 0.585.96 0.81 ADE20K / A-150 ConvNeXt-Tiny 0.595.97 0.18 A-847 ConvNeXt-Tiny 0.595.54 0.23 PC-59 ConvNeXt-Tiny 0.598.71 0.50 PC-459 ConvNeXt-Tiny 0.597.44 0.11 City-19 ConvNeXt-Tiny 0.195.35 2.57
+
+Tab. A1 summarizes the COCO-Stuff and ADE20K training configurations. Both models start from pretrained FLUX.1-dev with newly initialized mask-branch LoRA pa-rameters; the backbone, text encoders, and RGB VAE re-main frozen. Each model uses only its corresponding dataset’s training split. Training ablations use batch size four and otherwise follow the same configuration, varying only the factor under study. 
+
+A.2. Classifiers 
+
+Tab. A3 summarizes the classifier configurations and candidate-class statistics. For all datasets except City-19, we reuse the classifier weights released by DiGSeg [63]. For City-19, we initialize ConvNeXt-Tiny [41] with ImageNet-1K pretrained weights and fine-tune it for 640 updates on the Cityscapes training split. At inference, each image is resized to 384 × 384 and normalized using ImageNet statistics before classification. The classifier outputs confidence scores for all classes in the complete evaluation vocabulary. We retain classes with scores at least τ ; if none reaches the threshold, we retain the highest-scoring class. The selected classes are then con-verted into color prompts for segmentation-mask genera-tion. 
+
+A.3. Palette-guided few-step inference 
+
+Algorithm A2 summarizes PGSeg inference. Predicted classes are grouped into requests of at most four classes, assigned red, blue, yellow, and green in order (Tab. A2). The first velocity prediction gives an intermediate state and a clean endpoint estimate. Palette correction operates on the decoded endpoint, and the re-encoding residual updates the intermediate state before the second prediction. Feedback uses the request palette B, while final decoding matches generated RGB values to the finite RGB palette P using 
+
+L2 distance. S1 Algorithm A1. PGSeg training Input: Training data D = {(x, Y, c )}; palette P; π, a, K max . 
+
+> 1:
+
+Group annotated classes into requests with K ≤ Kmax . 
+
+> 2:
+
+for each sampled training minibatch do   
+
+> ▷Color-prompted supervision
+> 3:
+
+(y1, . . . , y K ) ← Shuffle( C) 
+
+> 4:
+
+ρ1: K ← Shuffle( P \ { black })1: K 
+
+> 5:
+
+Construct u from A(u) = {(yk , ρ k )}Kk=1 . 
+
+> 6:
+
+m(p) ←
+
+> K
+
+∑
+
+> k=1
+
+ρk 1[Y (p) = yk ]  
+
+> ▷Mixed long-tailed timestep sampling
+> 7:
+
+zx 
+
+> 0
+
+← E(x), z0 ← E(m) 
+
+> 8:
+
+ϵ ∼ N (0 , I ), t ∼ (1 − π)QLT + πδ 1 
+
+> 9:
+
+zt ← (1 − t)z0 + tϵ  
+
+> 10:
+
+ˆvt ← vψ (zx 
+
+> 0
+
+, z t, t ; c, u ) 
+
+> 11:
+
+Lseg ← MSE(ˆ vt, ϵ − z0) 
+
+> 12:
+
+Update ψ 
+
+> 13:
+
+end for 
+
+Black and colors absent from the request leave a pixel unassigned. At each pixel p, we retain the valid request pre-diction with the smallest L1 color distance; different pixels can select different requests. 
+
+A.4. Segmentation Evaluation Metrics 
+
+We evaluate on the official validation splits, excluding pix-els with ignored ground-truth labels. For each evaluated class k, let TP k, FP k, and FN k denote true positives, false positives, and false negatives. Dataset-level mIoU uses counts accumulated over the complete validation set, rather than averaging image-level IoUs. For N evaluated classes, mIoU and pixel accuracy (Pixel acc.) are 
+
+mIoU = 1
+
+N
+
+> N
+
+∑
+
+> k=1
+
+TP k
+
+TP k + FP k + FN k
+
+, (A1) 
+
+Pixel acc . =
+
+∑ 
+
+> k
+
+TP k
+
+∑
+
+> k
+
+(TP k + FN k) . (A2) Per-class pixel recall is TP k/(TP k + FN k). Unassigned predictions on valid pixels contribute false negatives for their ground-truth classes. Unassigned and misclassified rates both use the number of valid pixels as the denomi-nator; misclassified pixels have an assigned but incorrect class. Metrics in individual-image visualizations are com-puted on the displayed image. All these metrics are reported as percentages. 
+
+A.5. Efficiency Measurement 
+
+Single-image measurements in Tab. 3 of the main paper use one A40 GPU per worker and 512 × 512 inputs. The ta-ble reports mean per-image inference time for PGSeg, full sampling, DiGSeg, and SenseNova-Vision on their respec-tive COCO-Stuff validation images. 
+
+Algorithm A2. PGSeg inference Input: Image x, caption c, vocabulary V, palette P, and parameters Kmax , s, λ .
+
+Output: Semantic segmentation map ˆY . 
+
+> 1:
+
+C ← g(x; V), zx 
+
+> 0
+
+← E(x) 
+
+> 2:
+
+R ← Partition( C, K max ) 
+
+> 3:
+
+ˆY (p) ← ∅, dmin (p) ← +∞ for all pixels p 
+
+> 4:
+
+for each request (y1, . . . , y K ) in R do  
+
+> 5:
+
+ρ1: K ← (red , blue , yellow , green) 1: K 
+
+> 6:
+
+u ← ColorPrompt( {(yk , ρ k )}Kk=1 ) 
+
+> 7:
+
+B ← { black , ρ 1, . . . , ρ K } 
+
+> 8:
+
+z1 ← Sample( N (0 , I ))  
+
+> 9:
+
+ˆv1 ← vψ (zx 
+
+> 0
+
+, z 1, 1; c, u ) 
+
+> 10:
+
+zs ← z1 − (1 − s)ˆ v1, ˆz0 ← z1 − ˆv1 
+
+> 11:
+
+mraw ← D(ˆ z0), mcorr ← QB (mraw ) 
+
+> 12:
+
+∆ ← E(mcorr ) − E(mraw ), z+ 
+
+> s
+
+← zs + λ∆ 
+
+> 13:
+
+ˆvs ← vψ (zx 
+
+> 0
+
+, z + 
+
+> s
+
+, s ; c, u ), ˆm ← D(z+ 
+
+> s
+
+− sˆvs) 
+
+> 14:
+
+for each pixel p do  
+
+> 15:
+
+ρ⋆ ← arg min ρ∈P ∥ ˆm(p) − ρ∥2 
+
+> 16:
+
+d ← ∥ ˆm(p) − ρ⋆∥1 
+
+> 17:
+
+if ρ⋆ ∈ { ρ1, . . . , ρ K } and d < d min (p) then  
+
+> 18:
+
+( ˆY (p), d min (p)) ← (yk , d ) where ρk = ρ⋆ 
+
+> 19:
+
+end if  
+
+> 20:
+
+end for  
+
+> 21:
+
+end for  
+
+> 22:
+
+return ˆY
+
+Latency includes preprocessing, all class requests, first-use text encoding, VAE operations, and label decoding, ex-cluding model loading, warmup, disk I/O, accuracy eval-uation, and class recognition. DiGSeg uses two-step DDIM sampling with eight ensembled samples per class; SenseNova-Vision follows its official inference pipeline, in-cluding caption generation, with 49 Euler updates and 98 denoiser evaluations under classifier-free guidance (CFG). FLOPs count matrix multiplication, convolution, and attention across all requests, with two operations per multiply–accumulate. Normalization, activations, softmax, other elementwise operations, and CPU processing are ex-cluded. 
+
+B. Mixed Long-Tailed Timestep Sampling 
+
+Tab. B1 extends the training-noise comparison to plain two-step and full 28-step sampling. Training follows Sec. 4.3 of the main paper. Inference protocols within each row share weights and predicted classes. Uniform sampling draws t ∼ U (0 , 1) ; logit-normal uses t = sigmoid( η) with 
+
+η ∼ N (0 , 1) . Under plain two-step inference, mIoU rises from 44.42 with long-tailed sampling to 51.13 with mixed sampling ( π = 0 .9), but falls to 49.33 under pure-noise-only training. S2 Table B1. Timestep sampling under full and few-step infer-ence. COCO-Stuff mIoU (%, ↑). Plain two-step and 28-step sam-pling omit palette feedback. 
+
+Sampling policy Plain 2-step 28-step PGSeg Uniform 32.95 35.71 34.62 Logit-normal 2.36 10.36 3.09 Long-tailed ( π = 0 ) 44.42 44.41 45.89 Mixed long-tailed ( π = 0 .5) 50.28 48.67 51.71 Mixed long-tailed ( π = 0 .9) 51.13 48.99 52.79 
+
+Pure noise ( π = 1 ) 49.33 12.17 51.97 0 20 40 60 80 100 Pure-noise probability (%) 46 48 50 52 mIoU (%) 
+
+> 90%: 52.79
+> 0%: 45.89
+
+Figure B1. Effect of pure-noise probability. 
+
+This matches the PGSeg trend: concentrated endpoint supervision benefits segmentation, while noise-level varia-tion brings further gains. Full 28-step sampling shows the same trend. Long-tailed sampling achieves 44.41 mIoU, above uniform and logit-normal, supporting its utility for full sampling. The mixture peaks at 48.99 for π = 0 .9, whereas pure-noise-only train-ing yields just 12.17. This drop highlights the long-tailed component’s role: extending supervision from the isolated pure-noise endpoint to nearby high-noise states supports subsequent denoising. Concentrated endpoint supervision and noise-level variation thus also complement each other under full sampling. All tested mixtures in Fig. B1 outperform long-tailed sampling alone. mIoU rises overall from 45.89 to 52.79 at 90% pure noise, then falls to 51.97 at 100%. The sweep favors pure-noise endpoint supervision with a small long-tailed share. 
+
+C. Oracle-Class Segmentation 
+
+To evaluate mask prediction independently of the classi-fier, we use each image’s GT-present class names as in-put. PGSeg uses the COCO-Stuff-trained 10,000-update checkpoint and standard two-step palette-guided inference. Tab. C1 compares PGSeg with attention-readout methods that also use GT-present class names; their results are re-ported by Seg4Diff. PGSeg achieves the highest mIoU on PC-59, A-150, and City-19. Compared with Seg4Diff using the same FLUX.1-dev backbone, PGSeg improves mIoU by 30.29, 25.20, and 33.72 points, respectively. These re-sults demonstrate PGSeg’s ability to accurately predict mul-ticlass masks when target classes are given. 
+
+Table C1. Oracle-class segmentation. mIoU (%, ↑). Prior results are reported by Seg4Diff [30]. 
+
+Method Train PC-59 A-150 City-19 
+
+Attention readout 
+
+DiffSegmenter [64] 8 45.90 24.20 12.40 iSeg [56] 8 39.20 24.20 24.80 Seg4Diff (SD3) 8 49.00 34.20 26.50 Seg4Diff (SD3.5) 8 43.40 30.70 23.80 Seg4Diff (FLUX.1-dev) 8 38.20 23.90 17.10 Seg4Diff+MAGNET (SA-1B) 4 49.10 34.70 25.40 Seg4Diff+MAGNET (COCO) 4 51.20 35.20 26.00 
+
+Direct mask generation 
+
+PGSeg (Ours) 4 68.49 49.10 50.82 Full sampling 1-step 2-steps 2-steps + PR                          
+
+> 2-steps + PR + BP
+> 0510 15 20 25 30 35 40 Pixel error rate (%)
+> 18 26 34 42 50 58 66 74 mIoU (%)
+> 61.00 62.41 63.33 63.77 64.41
+> 38.82 39.56 40.55 41.54 42.47
+> 63.36 63.89 64.65 65.63 66.45
+> 34.29 31.11 32.45 34.24 35.43
+> 21.82 19.32 20.02 21.36 22.13
+> ADE20K City-19 PC-59 PC-459 A-847
+> Unassigned Misclassified
+
+Figure D1. Additional sampling comparisons. Pixel error rates (bars) and mIoU (lines) on five additional benchmarks. PR (palette residual) and BP (black preservation) are added cumulatively to two-step sampling. Full sampling uses 28 steps; dashed lines mark PGSeg’s unassigned rates. 
+
+D. Analysis of Palette-Guided Refinement 
+
+D.1. Additional Sampling Comparison Results 
+
+We extend the COCO-Stuff and A-150 comparisons in Fig. 5(b) of the main paper to additional benchmarks, ex-amining the trade-off between unassigned and misclassi-fied pixels and the resulting mIoU. Variants share the same checkpoint, predicted classes, request groups, and initial noise within each benchmark. Two-step variants use s =0.5; feedback uses λ = 0 .25 . ADE20K semantic segmenta-tion uses the ADE20K-trained checkpoint; open-vocabulary evaluation uses the COCO-Stuff-trained checkpoint. Across the five benchmarks, PGSeg reduces unassigned predictions and improves mIoU over ordinary two-step sampling, while misclassification increases. Gains range from 1.07 points on ADE20K (95% paired-image bootstrap interval [0 .77 , 1.42] , from 2,000 resamples) to 2.97 points on PC-459. S3 1 7 14 21 28 00.5 1                                          
+
+> Mean RGB
+> GT G,B GT R
+> (a) GT red: RGB (1, 0, 0)
+> 1714 21 28 050 100
+> Pixels (%)
+> (b) Label states: GT red
+> 1714 21 28 00.5 1
+> Mean RGB
+> GT B GT R,G
+> (c) GT yellow: RGB (1, 1, 0)
+> 1714 21 28 050 100
+> Pixels (%)
+> (d) Label states: GT yellow
+> 1714 21 28 00.5 1
+> Mean RGB
+> GT R,G GT B
+> (e) GT blue: RGB (0, 0, 1)
+> 1714 21 28 050 100
+> Pixels (%)
+> (f) Label states: GT blue
+> 1714 21 28
+> Sampling step
+> 00.5 1
+> Mean RGB
+> GT R,B GT G
+> (g) GT green: RGB (0, 1, 0)
+> 1714 21 28
+> Sampling step
+> 050 100
+> Pixels (%)
+> (h) Label states: GT green
+> RGBGT reference Correct Unassigned Wrong class
+
+Figure D2. Mean trajectories from unassigned to wrong-class predictions. Each row follows 1,000 randomly sampled pixels of one GT color from the fixed 100-image COCO-Stuff cohort, initially unassigned and misclassified after full sampling. Left: mean decoded RGB in the fixed request containing the GT class; dashed lines mark GT levels (0 and 1). Right: proportions of merged label states over the same 28 updates. 
+
+D.2. Feedback Controls 
+
+On each of COCO-Stuff and ADE20K, we evaluate all vari-ants on the same 100 validation images using the corre-sponding 10,000-update checkpoint. All variants share pre-dicted classes, request groups, and initial noise within each dataset. Two-step variants use s = 0 .5 and λ = 0 .25 .For each comparison, we draw 2,000 paired image boot-strap resamples with replacement and recompute dataset-level mIoU from summed per-image confusion counts. The 2.5th and 97.5th percentiles of the paired differences define the 95% confidence intervals. 
+
+Direct RGB snapping applies palette correction with black preservation to the initial RGB estimate and uses the cor-rected mask as the output. With latent feedback and a sec-ond prediction, PGSeg improves mIoU over this control by 0.87 points on COCO-Stuff (95% CI [0 .08 , 1.63] ) and 2.11 points on ADE20K (95% CI [1 .31 , 3.17] ). 
+
+VAE roundtrip retains latent feedback and the second prediction, using the VAE reconstruction shift as the feed-back signal. Using the palette residual yields gains of 2.86 mIoU points on COCO-Stuff (95% CI [1 .71 , 3.47] ) and 1.04 points on ADE20K (95% CI [0 .19 , 1.54] ) over this control. S4 1 7 14 21 28 00.5 1                                          
+
+> Mean RGB
+> GT G,B GT R
+> (a) GT red: RGB (1, 0, 0)
+> 1714 21 28 050 100
+> Pixels (%)
+> (b) Label states: GT red
+> 1714 21 28 00.5 1
+> Mean RGB
+> GT B GT R,G
+> (c) GT yellow: RGB (1, 1, 0)
+> 1714 21 28 050 100
+> Pixels (%)
+> (d) Label states: GT yellow
+> 1714 21 28 00.5 1
+> Mean RGB
+> GT R,G GT B
+> (e) GT blue: RGB (0, 0, 1)
+> 1714 21 28 050 100
+> Pixels (%)
+> (f) Label states: GT blue
+> 1714 21 28
+> Sampling step
+> 00.5 1
+> Mean RGB
+> GT R,B GT G
+> (g) GT green: RGB (0, 1, 0)
+> 1714 21 28
+> Sampling step
+> 050 100
+> Pixels (%)
+> (h) Label states: GT green
+> RGBGT reference Correct Unassigned Wrong class
+
+Figure D3. Mean trajectories from correct to wrong-class predictions. The display follows Fig. D2, using 1,000 pixels per GT color that are initially correct and misclassified after full sampling. 
+
+D.3. RGB Responses and Label Transitions 
+
+We trace two error transitions during full sampling (Figs. D2 and D3). To examine these transitions on COCO-Stuff, we sample pixels that are initially unassigned and later misclassified, or initially correct and later misclassified. For each transition, we randomly select 1,000 pixels per GT color (red, yellow, blue, or green) and track their mean RGB responses and merged label states. Fig. D2 shows how increased coverage can accompany wrong class assignments. Initial color responses are weak, leaving the pixels unassigned. During subsequent updates, non-target color components strengthen as the unassigned fraction falls and misclassification rises. For GT-blue pixels, the mean blue component decreases from 0.28 to 0.07 while red and green increase, moving the response away from the GT color. Thus, assigning classes to previously unassigned pixels does not necessarily recover their correct semantics. Fig. D3 shows how initially correct predictions deterio-rate. Their first responses are close to the GT colors, but later updates weaken target-color components and intro-duce other components. For GT-yellow pixels, red weak-ens relative to green, disrupting the initial yellow response. The correct fraction falls as misclassification rises. These trajectories reveal two sources of wrong-class predictions: assigning wrong classes to unassigned pixels and overwrit-ing initially correct labels. They help explain the broader coverage but lower mIoU of full sampling in Fig. 5(b) of the main paper, supporting preservation of initial semantic structure followed by palette-guided refinement. S5 E. Additional Qualitative Results 
+
+This section presents additional segmentation visualizations. Sec. E.1 pairs color instructions with the corresponding seg-mentation outputs. Secs. E.2 and E.3 provide qualitative results for semantic and open-vocabulary segmentation, respectively. 
+
+E.1. Instructions and Segmentation Outputs laptop bed cat  
+
+> grass bush person frisbee
+> fog grass hill house cow
+> wall mirror sink toilet windowpane floor towel ashcan
+> cabinet wall-concrete wall-tile floor-wood railing oven window-other counter microwave stairs sink light
+
+Image Request 1 Result 
+
+cat bed laptop 
+
+Image Request 1 Result 
+
+person frisbee bush grass 
+
+Image Request 1 Request 2 Result 
+
+cow fog grass hill house 
+
+Image Request 1 Request 2 Result 
+
+wall floor window pane mirror sink toilet towel trash can 
+
+Image Request 1 Request 2 Request 3 Request 4 Result 
+
+microwave oven sink cabinet counter floor-wood other furniture light railing stairs concrete wall tiled wall other windows wood 
+
+Figure E1. Instructions and segmentation outputs. Class–color assignments are shown below each request. Results show decoded masks combining the request predictions. 
+
+S6 wall-brick pavement road window-other fire hydrant metal 
+
+water tree boat grass person 
+
+sky building grass person tree car sidewalk road motorbike 
+
+rock ground grass sheep water 
+
+road vegetation sky person sidewalk terrain fence bicycle rider building pole traffic light traffic sign 
+
+Image Request 1 Request 2 Result 
+
+fire hydrant metal pavement road brick wall other windows 
+
+Image Request 1 Request 2 Result 
+
+tree person grass water boat 
+
+Image Request 1 Request 2 Request 3 Result 
+
+building car grass motorbike 
+
+person road sidewalk sky tree 
+
+Image Request 1 Request 2 Result 
+
+grass ground rock sheep water 
+
+Image Request 1 Request 2 Request 3 Request 4 Result 
+
+road sidewalk building fence 
+
+pole traffic light traffic sign vegetation 
+
+terrain sky person rider 
+
+bicycle Figure E2. Instructions and segmentation outputs. See Fig. E1 for the visualization format. 
+
+S7 E.2. Semantic Segmentation laptop banana person keyboard cake mouse chair cell phone 
+
+train bench bicycle person backpack dining table laptop traffic light 
+
+tv keyboard laptop book bottle mouse 
+
+person umbrella 
+
+cow 
+
+elephant person 
+
+cow truck bus car person bicycle 
+
+person tennis racket sports ball 
+
+dining table person chair cup book pizza 
+
+boat person umbrella 
+
+dining table pizza refrigerator bottle chair cup book cell phone 
+
+person motorcycle truck bus car laptop chair keyboard bowl mouse bottle spoon 
+
+dining table chair oven sink refrigerator banana bottle bowl 
+
+tv laptop keyboard bottle cup mouse 
+
+person dining table refrigerator chair oven microwave bottle bowl cup wine glass 
+
+giraffe person 
+
+dining table cup sandwich bowl cake broccoli bottle knife fork spoon PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg 
+
+Figure E3. PGSeg results on COCO-Object. wall-concrete cabinet floor-marble tv bed chair curtain desk-stuff light suitcase furniture-other 
+
+pavement building-other sky-other person tree car skateboard plastic road metal 
+
+building-other road tree truck car pavement person bicycle traffic light grass roof 
+
+tree road sky-other pavement grass traffic light car metal bus fence 
+
+sky-other river straw cow bird 
+
+sheep grass sky-other road tree building-other bus car house pavement truck person metal traffic light 
+
+door-stuff wall-tile wall-concrete furniture-other cabinet curtain window-other mirror-stuff toilet counter floor-tile sink mat plastic 
+
+tree building-other truck road sky-other bush person pavement plant-other 
+
+sky-other tree road grass pavement house truck bush car stop sign 
+
+sand sea mountain sky-other cow boat person 
+
+person dining table bowl wall-tile curtain chair couch window-other spoon clothes 
+
+ceiling-other floor-wood couch wall-concrete window-blind curtain rug chair door-stuff window-other dining table cabinet tv clock shelf bowl furniture-other 
+
+building-other motorcycle road pavement wall-concrete tree person bush handbag 
+
+tree horse grass person 
+
+person tree car building-other road motorcycle wall-concrete pavement clothes 
+
+wall-concrete couch chair ceiling-other carpet desk-stuff shelf cardboard book backpack window-other laptop bottle paper pillow 
+
+bus sky-other road pavement tree truck bicycle banner building-other car roof light bench metal PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg 
+
+Figure E4. PGSeg results on COCO-Stuff. cabinet wall kitchen island refrigerator ceiling floor stool microwave stove lamp dishwasher sink plate 
+
+wall floor ceiling curtain table chair mirror windowpane buffet painting chandelier fireplace flower glass sconce vase 
+
+ceiling wall floor table door plate chair curtain sofa coffee table windowpane glass painting ottoman lamp plant cushion chandelier rug 
+
+wall ceiling floor bed ottoman curtain door pillow table mirror sky lamp railing painting tree light wall bed ceiling windowpane rug mirror table floor cushion bench lamp painting tray 
+
+windowpane ceiling floor wall rug sofa armchair table cushion column chair coffee table painting book plant lamp pot box 
+
+wall floor ceiling arcade machine chair door painting table signboard light 
+
+wall table person swivel chair computer monitor floor ceiling light 
+
+wall sofa rug ceiling cushion coffee table cabinet painting floor lamp chair 
+
+cabinet floor wall refrigerator dishwasher oven microwave table stove ceiling sink door 
+
+building sky road car sidewalk 
+
+floor wall chair sky tree railing windowpane 
+
+tree sky water plant grass pier boat 
+
+sky runway mountain airplane tree field 
+
+ceiling wall windowpane armchair floor sofa rug door cabinet plant coffee table pot cushion lamp 
+
+wall bed ceiling chest of drawers floor windowpane pillow curtain painting cushion shelf table flower mirror fan ball clock lamp light ceiling floor wall windowpane curtain fireplace rug sofa table plant armchair lamp coffee table cushion bottle wall floor chair ceiling table crt screen plant painting sconce pot PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg 
+
+Figure E5. PGSeg results on ADE20K. 
+
+S8 E.3. Open-Vocabulary Segmentation road building car vegetation sidewalk person motorcycle rider bicycle sky fence traffic sign 
+
+road vegetation building sidewalk car sky bicycle person wall 
+
+road building vegetation person sidewalk bus sky motorcycle car traffic light bicycle wall rider 
+
+road vegetation building car sky wall sidewalk truck person rider pole 
+
+road vegetation building car sky sidewalk fence wall person rider 
+
+road sky car vegetation sidewalk wall truck building person rider bicycle 
+
+vegetation road person sidewalk car terrain building sky wall 
+
+road vegetation sidewalk building person car sky bicycle wall bus traffic sign motorcycle traffic light 
+
+vegetation road sidewalk car sky wall building traffic sign pole person 
+
+road building sidewalk vegetation car wall sky rider person 
+
+road vegetation sky car building sidewalk bus wall bicycle rider traffic light person fence 
+
+road building vegetation car sky sidewalk bus person bicycle traffic light fence rider traffic sign 
+
+road vegetation building car sidewalk fence sky person wall 
+
+road vegetation building sidewalk car fence sky wall person bicycle 
+
+road vegetation sidewalk sky building car bicycle person traffic light rider motorcycle wall 
+
+road vegetation building sidewalk car fence person wall traffic sign sky pole 
+
+road building sidewalk vegetation person bicycle car sky bus motorcycle rider traffic sign pole fence terrain 
+
+road building vegetation car sidewalk sky person motorcycle pole rider bicycle fence PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg 
+
+Figure E6. PGSeg results on Cityscapes (City-19). floor ceiling wall curtain door armchair windowpane blind desk swivel chair computer painting 
+
+bed wall wardrobe painting mirror rug lamp ceiling floor plant 
+
+wall chair curtain windowpane chandelier ceiling floor table 
+
+floor ceiling wall cabinet lamp windowpane armchair sofa door table curtain painting flower vase coffee table 
+
+wall countertop painting floor mirror door ceiling sink sconce stool 
+
+cabinet wall ceiling refrigerator washer door microwave sink chest of drawers light 
+
+chest of drawers wall rug bed mirror floor curtain windowpane flower vase plant 
+
+ceiling door chair cabinet kitchen island windowpane refrigerator rug sofa floor ashcan stove microwave painting wall cushion dishwasher sconce table light bottle glass 
+
+building sky fence sidewalk plant car road bus person 
+
+blind wall chair floor bed table windowpane lamp book 
+
+tree booth sidewalk building sky road minibike car bicycle person awning 
+
+wall bed ceiling windowpane mirror table floor rug light lamp cushion 
+
+wall floor wardrobe ceiling book bookcase chair ball light painting 
+
+wall sofa ceiling door coffee table windowpane painting floor curtain flower table 
+
+ceiling wall arcade machine floor windowpane light chair column pool table 
+
+curtain wall bathtub ceiling floor armchair fireplace mirror towel painting shower 
+
+sky grass tree runway airplane person mountain 
+
+floor wall car windowpane ceiling flag door PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg 
+
+Figure E7. PGSeg results on A-150. wall cradle windowpane floor ceiling armchair chest of drawers door cushion 
+
+wall chest of drawers bed mirror double door rug floor painting table 
+
+wall chair floor mirror rug painting lamp chandelier radiator table flower bottle bowl console table vase candlestick glass 
+
+ceiling field wall person windowpane floor machine gate 
+
+blind ceiling curtain chair rug shelf windowpane painting television receiver chandelier flower plant lamp wall loudspeaker book pot 
+
+cabinet wall work surface windowpane dishwasher stove floor chair stool sink lamp document paper 
+
+wall cabinet work surface ceiling refrigerator stove light microwave knife wall socket wall refrigerator floor chair table microwave magazine bag boot ashtray shoe newspaper 
+
+wall floor ceiling bed chest of drawers wardrobe mirror painting light pot lamp vase plant 
+
+building sidewalk person bus tree sky road umbrella car banner ceiling rug shelf windowpane sofa fireplace armchair table lamp floor television receiver light ottoman blind blanket wall magazine candlestick painting 
+
+building sky sidewalk grass tree step car road plant 
+
+shelf wall cabinet chair rug floor desk basket computer blackboard printer table vase bowl paper book 
+
+cabinet stove refrigerator microwave wall work surface floor teapot dishrag pot wall socket rug 
+
+wall sofa screen ceiling floor chair painting coffee table table lamp light 
+
+bed wall ceiling floor rocking chair curtain windowpane painting table radiator lamp 
+
+cabinet doorframe floor wall stove ceiling microwave work surface sink 
+
+wall curtain bed desk windowpane cabinet floor chair painting lamp PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg 
+
+Figure E8. PGSeg results on A-847. 
+
+S9 car tree grass road sky person motorbike rock 
+
+bicycle ceiling person shelves light wall chair book pottedplant table 
+
+sky road car tree person grass aeroplane motorbike building 
+
+mountain ground building fence aeroplane sky car road grass building bus road person sky bag car light sign 
+
+window person door wall bench floor sign bag ceiling 
+
+cabinet wall chair ceiling curtain table window light floor cloth 
+
+road building sky bus fence tree car sidewalk light 
+
+sky car train tree building road ground 
+
+bus road sky building sidewalk wall tree car bicycle sign 
+
+sky tree track train platform person grass ground 
+
+road tree motorbike sky grass mountain car sign 
+
+person ground dog tree fence sky bench sign car grass 
+
+bus sidewalk person building road tree sky bench 
+
+car tree building road person motorbike sidewalk sign road grass tree cow building car sky 
+
+grass fence tree building sky horse wood 
+
+bus building road car sky sidewalk person light sign PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg Figure E9. PGSeg results on PASCAL Context (PC-59). road bus building tree grass sky sidewalk car person grass aeroplane sky building person bus tree car chair 
+
+bed wall window rug sofa floor picture pottedplant light table 
+
+tree train road smoke track grass building sky unknown pole ground 
+
+wall sofa ceiling window table floor tvmonitor radiator light 
+
+train sky ground person tree sofa pole signal light sign 
+
+fridge person door floor washing machine cabinet clock table box bottle 
+
+dog person table tvmonitor wall window cup paper mat keyboard mouse shelves speaker telephone 
+
+wall sofa window curtain table ceiling picture basket light toy flower 
+
+sky tree sidewalk train building road mountain person rock light car pole 
+
+person kitchen range microwave wall chair window cabinet pan light floor ceiling 
+
+person sky tree road sidewalk bicycle grass signal light pole sunshade building sign 
+
+building sky bus sidewalk person fence road car 
+
+sky fence tree ground grass person sled dog tent sign 
+
+mountain building sky chair fence ground helmet grass car tree pole 
+
+person table wall window toy tvmonitor paper ceiling can wineglass pen container 
+
+ground tent window horse fence person sky tree pottedplant flag 
+
+curtain wall door cabinet tvmonitor pottedplant person floor rug chair speaker PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg PGSeg 
+
+Figure E10. PGSeg results on PASCAL Context (PC-459). 
+
+S10

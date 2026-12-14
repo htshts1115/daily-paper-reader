@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-11</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-14</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 2 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>1</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>3</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 10:12:59 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-14 10:10:26 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精选 2 篇：精读 MAGE（8.0/10），速读 BRAVER（6.0/10），一篇讲几何估计，一篇讲视频生成。</p>
-<p>最值得看的是 MAGE 的“意外标尺”思路：借助日常场景中现成的参照物做度量几何估计，精读价值明显高于偏应用的 BRAVER。</p>
-<p>普通读者建议先通读 MAGE，抓住“无专用标定也能测尺度”这一核心，再用十分钟扫一眼 BRAVER 的 RGB 转可复用 RGBA 视频流程。</p>
+<p>今日速读3篇图像与视频分割论文，聚焦生成式分割与无监督零样本方向。最值得看的是7.0分的PGSeg，用颜色提示加调色板引导精修做生成式分割；另有统一视频分割与理解的自适应记忆增强多模态模型，以及基于双邻接转置图的无监督零样本分割。普通读者可优先读PGSeg，重点看颜色提示与精修如何配合提升分割效果。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">0 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="MAGE: Metric Agentic Geometry Estimation using Accidental Rulers">MAGE: Metric Agentic Geometry Estimation using Accidental Rulers</span></li></ul>
+<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span></div>
+
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">3 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="BRAVER: Animating RGB References into Reusable RGBA Videos">BRAVER: Animating RGB References into Reusable RGBA Videos</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PGSeg: Color-Prompted Generative Segmentation with Palette-Guided Refinement">PGSeg: Color-Prompted Generative Segmentation with Palette-Guided Refinement</span></li><li><span class="dpr-home-dashboard-paper-title" title="Adaptive Memory-Augmented Large Multimodal Model for Unified Video Segmentation and Understanding">Adaptive Memory-Augmented Large Multimodal Model for Unified Video Segmentation and Understanding</span></li><li><span class="dpr-home-dashboard-paper-title" title="TCut: Biadjacency Transpose Graphs and Degree-Based Cluster Estimation for Unsupervised Zero-Shot Image Segmentation">TCut: Biadjacency Transpose Graphs and Degree-Based Cluster Estimation for Unsupervised Zero-Shot Image Segmentation</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">matting <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>3</strong></span></div>
 </section>
 </div>
 
