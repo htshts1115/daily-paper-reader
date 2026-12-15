@@ -1,0 +1,2329 @@
+Robust Open Vocabulary Anomaly Segmentation Across Domain and
+Semantic Shifts
+Klara Reichard1,2,3
+Nikolas Brasch1,2
+Nassir Navab1,2
+Federico Tombari1,2,4
+1 Technical University of Munich
+2 Munich Center for Machine Learning
+3 BMW Group
+4 Google
+Abstract
+The ability to instantaneously adapt out-of-distribution
+segmentation models to entirely new domains at in-
+ference time remains a critical bottleneck for robust
+computer vision. Current state-of-the-art methods re-
+quire extensive retraining when deployed in distinct
+settings and struggle significantly with domain gener-
+alization, particularly under class-specific subpopula-
+tion shifts (such as encountering dirt roads instead of
+paved highways).
+To overcome this, we propose an
+open-vocabulary anomaly segmentation framework de-
+signed explicitly for zero-shot domain adaptation. By
+preserving the broad CLIP [31] semantic space during
+out-of-distribution (OOD) training, our unconstrained
+representation allows the model to perform zero-shot
+anomaly segmentation in radically different environ-
+ments, including transitioning from autonomous driving
+to indoor scenes, simply by dynamically switching the
+target class vocabulary at inference time. Furthermore,
+because this approach prevents feature overfitting to the
+training region, it simultaneously guarantees strong do-
+main generalization, maintaining high robustness to ge-
+ographic distribution changes and localized per-class
+appearance shifts.
+1. Introduction
+Autonomous cars and mobile robots rarely operate in a
+single, static domain. Real-world deployment requires
+immense versatility, as a vehicle or delivery robot might
+navigate a well-marked urban street, transition to an
+unstructured dirt road, and eventually enter an indoor
+parking garage or warehouse. Closed-set semantic seg-
+mentation is a foundational task for scene understand-
+ing in these environments.
+However, standard meth-
+ods fail when encountering unexpected objects, such as
+stray animals on a highway or an out-of-place forklift in
+an indoor corridor. While anomaly segmentation meth-
+ods like Rba [29] identify these unexpected obstacles,
+Traditional OOD Seg
+Training Domain 
+Testing Domain 
+Segmentor
+Segmentor
+Training Domain 
+Our OOD Seg based on Open-Vocab
+dog
+table
+couch
+floor
+wall
+Segmentor
+OOD
+segmentor learns to segment
+ood based on VLM space
+Test Domain 
+road
+car
+vegetation
+sky
+Coco
+Segmentor
+VLM
+VLM
+learns distribution
+Figure 1.
+Overview of our vision-language-based OOD
+segmentation approach compared to traditional methods.
+While conventional OOD segmentation relies on the inlier dis-
+tribution learned in the training domain, our approach uses a
+vision-language model to provide domain-specific open vo-
+cabularies to the segmentation model. By exploiting the shared
+vision-language feature space, our method identifies OOD ob-
+jects across different domains and semantic contexts.
+they are typically designed for controlled conditions and
+struggle to adapt to severe environmental and textural
+variations, known as covariate shifts.
+Standard anomaly segmentation methods struggle
+to safely distinguish between harmless environmental
+shifts (e.g.
+changing from asphalt to dirt, or a rainy
+street vs.
+a dry street) and true semantic anomalies.
+Gao et al. [16] were the first to point out this limita-
+tion. They address it by training on images with syn-
+thetically generated covariate shifts, exposing the model
+1
+arXiv:2612.15289v1  [cs.CV]  9 Dec 2026
+
+
+to a broader range of environmental variations.
+This
+represents an important step towards improving the ro-
+bustness of anomaly segmentation under diverse envi-
+ronmental conditions. However, we observe in our ex-
+periments that their ’Generalize or Detect’ approach still
+struggles when encountering unfamiliar environments.
+For example, assuming a vehicle trained to operate in
+Europe, when deployed in a new geographic region
+might encounter palms or cacti instead of typical Eu-
+ropean plants. Our results on Mapillary [30] demon-
+strate that generalizing to such unfamiliar environments
+remains challenging, particularly when segmenting pre-
+viously unseen anomalies. Consequently, distinguishing
+between unfamiliar but harmless environmental content
+and genuine semantic anomalies remains an open chal-
+lenge.
+Open-vocabulary segmentation models like CAT-
+Seg [8], SAN [38] and OV-COAST [14] offer a natu-
+ral solution to this problem. Because their backbones
+are pre-trained on diverse, internet-scale data, their la-
+tent spaces inherently understand a vast amount of envi-
+ronments (from outdoor roads to indoor rooms), and can
+segment nearly every object. However, adapting these
+methods for anomaly segmentation introduces a critical
+tug-of-war between domain-specific performance and
+open-vocabulary generalization.
+In driving scenarios,
+anomalies are exceptionally rare and visually tiny com-
+pared to vast backgrounds like roads or skies. Forcing
+a network to reliably prioritize and flag these rare out-
+of-distribution objects requires aggressive fine-tuning on
+highly imbalanced data. This fine-tuning can hurt the
+semantic space of the VLM backbone and can lead to
+catastrophic forgetting.
+To break this trade-off, we propose a novel Decou-
+pled Energy Optimization strategy. The details of this
+strategy are described in Section 3, Subsection 3.3.
+Rather than fine-tuning the entire network, we struc-
+turally decouple the gradient flow of the anomaly ob-
+jective from the representation backbone.
+We apply
+a log-sum-exp energy loss specifically targeting the
+void classes.
+By isolating these aggressive, pixel-
+balanced gradients to the segmentation head via a stop-
+gradient mechanism, we force the head to learn strict
+boundaries for anomalies without altering the frozen
+language-vision space of the backbone.
+Anchored in
+an open-vocabulary semantic space rather than a re-
+stricted anomaly distribution, our model establishes a ro-
+bust separation between in-distribution classes and out-
+of-distribution anomalies (see Fig. 1). This allows our
+method to reliably isolate unexpected objects while nat-
+urally accommodating arbitrary inference vocabularies.
+Our experiments show that this decoupled approach
+effectively handles severe distribution shifts. We show
+that our model maintains robust performance on do-
+main shifted driving scenarios, such as moving from
+Cityscapes [9] to Mapillary [30] dirt roads, without trig-
+gering the false positives typical of standard detectors.
+More importantly, when tested with semantically distant
+OOD objects pasted into the scene and evaluated on gen-
+eralized benchmarks like ADE-OOD [13], our method
+excels where former anomaly segmentation approaches
+struggle. We achieve competitive performance without
+requiring fine-tuning or target-domain retraining. Our
+core contribution points are:
+• We propose a novel training strategy that adapts open
+vocabulary segmentation models for anomaly seg-
+mentation. By isolating a pixel-balanced log-sum-exp
+loss within the segmentation head and training on un-
+constrained background (void) data, we maximize un-
+certainty for unknown objects without distorting the
+foundational CLIP latent space or triggering catas-
+trophic forgetting.
+• We demonstrate that our framework is a versatile and
+robust anomaly segmentor that supports dynamic in-
+ference vocabularies without retraining.
+A single,
+zero-shot model achieves state-of-the-art performance
+across diverse environments, from unconstrained in-
+door/outdoor scenes (ADE-OOD) to complex driv-
+ing domains (RoadAnomaly), maintaining robustness
+even under severe covariate shifts.
+• We establish a comprehensive evaluation protocol to
+explicitly separate inlier distribution shifts from true
+object novelty. This evaluation protocol combines in-
+distribution covariate shifts (e.g., adverse weather, dirt
+roads) with semantically distant OOD objects.
+2. Related Work
+Anomaly Segmentation
+Anomaly segmentation in
+autonomous driving addresses the challenge of detecting
+pixels that do not belong to any known class, often cor-
+responding to out-of-distribution (OOD) objects, which
+is critical for safety. SML [22] identifies anomalies by
+flagging pixels with unusually low standardized logits
+from a segmentation network. DenseHybrid [18] im-
+proves on this by combining generative modeling with a
+discriminative branch, enhancing robustness in complex
+scenes. FlowCLAS [24] uses DINO [3] visual embed-
+dings and a normalizing flow network to compute per-
+pixel likelihoods, optionally enhanced with contrastive
+learning. More recent mask-based approaches include
+Mask2Anomaly [32], which leverages Mask2Former [7]
+with global mask attention and contrastive learning to
+robustly separate anomalies from known classes, and
+Maskomaly [1], which also uses Mask2Former but re-
+lies on softmax logits for simpler anomaly detection. Fi-
+nally, UNO [10] decouples negative samples from the
+no-object class, proposing a k+2 classifier for unsuper-
+2
+
+
+vised novel object detection.
+Domain Generalization in Semantic Segmentation
+As categorized by Schwonberg et al. [35] there are meth-
+ods based on Input- and Feature-Augmentation as well
+as methods based on finetuning to a new domain with
+domain invariant Vision Language Features. Methods
+like PASTA [5] and AdaIN [21] modify the input space.
+PASTA uses a Fast-Fourier-Transform followed by aug-
+mentations in the amplitude space while AdaIN applies
+different styles to content images using their mean and
+variance. Similarly, SHADE [40] achieves domain gen-
+eralization by using AdaIN-like style transformations to
+synthesize diverse visual styles and enforcing consis-
+tency regularization to learn invariant representations.
+Differently than AdaIn it uses regularization in feature
+space. Rein [37] uses frozen CLIP features and a re-
+duced amount of fine-tuned parameters to fine-tune to
+segmentation in the autonomous driving domain.
+Anomaly
+Segmentation
+Under
+Domain
+Shift
+Anomaly segmentation under domain shift represents
+a relatively new research direction. Prior work such as
+ATTA [15] applies test time domain adaptation to en-
+hance performance in this setting. Traditional anomaly
+segmentation approaches struggle when encountering
+covariate domain shifts. Gao et al. [16] highlight this
+limitation and formally demonstrate it through evalu-
+ations on datasets like ACDC-POC [34].
+To address
+domain shifts, they leverage diffusion models to gen-
+erate training images that undergo simultaneous style
+transformations and incorporate synthesized anomaly
+objects sampled from the ADE [43] dataset.
+Their
+designed loss function encourages feature consistency
+for background pixels across original and style shifted
+images while forcing anomaly pixels to diverge. Never-
+theless, adapting to synthetically generated shifts does
+not cover the diversity of covariate shifts encountered in
+real-world deployments, such as changes in geographi-
+cal location, vegetation, or road appearance. Moreover,
+segmenting semantically novel OOD objects remains
+challenging when these objects are not adequately
+represented by the synthesized anomaly distribution. In
+this work, we address both challenges and investigate
+how open-vocabulary semantic representations can
+enable robust anomaly segmentation across previously
+unseen environments and OOD objects.
+Out-Of Distribution Detection for Semantic Segmen-
+tation
+Recently, Galesso et. al [13] have made a huge
+step towards more general Out-of-Distribution seman-
+tic segmentation by collecting the ADE-OOD bench-
+mark.
+The benchmark uses the 150 ADE classes as
+inliers and collects images from ADE and OpenIm-
+ages [23] validation set which contain clear outlier and
+inlier classes each. Moreover, they train a small MLP
+diffusion model on non-spatial feature vectors extracted
+from in-distribution data to learn the underlying feature
+density. It uses the directional error of the estimated
+score function as the anomaly score during inference.
+Their method performs well on ADE-OOD which con-
+sists of more general images than autonomous driving
+datasets like RoadAnomaly [27]. But still their method
+is not designed to be robust against domain shifts as the
+diffusion model learns the statistical manifold of their
+source training data.
+Open-Vocabulary Segmentation & Open-Vocabulary
+Anomaly Methods
+Open-vocabulary segmentation
+models provide a promising foundation for detecting se-
+mantically novel OOD objects while generalizing across
+domains.
+Methods such as OV-Seg [25], SAN [38],
+and CAT-Seg [8] leverage pretrained vision-language
+models to segment classes beyond their training vocab-
+ulary and allow arbitrary vocabularies to be specified
+at inference time. They differ primarily in how visual
+and textual representations are associated: OV-Seg [25]
+matches predicted masks to text embeddings using a
+fine-tuned CLIP [31] model, CAT-Seg [8] establishes
+dense pixel-to-text similarities, and SAN [38] combines
+segment proposals with pixel-level features.
+However, adapting these models to anomaly seg-
+mentation in autonomous driving remains challenging
+due to the severe spatial imbalance between large back-
+ground regions and small anomalous objects. Standard
+area-weighted objectives can overlook such anomalies,
+while pixel-balanced optimization can interfere with the
+pretrained semantic representations. Recent zero-shot
+anomaly methods such as CLIPomaly [33] also lever-
+age vision-language embeddings to identify unknown
+objects, but do not explicitly address this optimization
+challenge. In contrast, we investigate how to preserve
+the pretrained semantic space while learning to detect
+spatially small OOD objects under covariate domain
+shifts.
+3. Method
+3.1. Problem Formulation and Preliminaries
+To formulate our goal we first need to define Open Vo-
+cabulary Semantic Segmentation (OVSS). OVSS extends
+traditional semantic and instance segmentation by de-
+coupling the model’s output space from a fixed, closed
+set of training categories. Let Ttrain = {t1, t2, . . . , tM}
+denote the set of text categories available during train-
+ing.
+Unlike closed-vocabulary models constrained
+strictly to Ttrain,
+an open-vocabulary segmentation
+3
+
+
+Balancing ID 
+and OOD Pixels 
+for Energy Loss
+Ground Truth
+Segmentation
+Energy Map
+Anomaly GT 
+ℒ!"
+ℒ#$#%&'
+1
+|D!"|
+1
+|D!!"|
+$
+!∈$#$
+max(0, Ε(z!)-𝜏!%)
+(
+!∈#!!"
+max(0, 𝜏$$%-Ε(z!))
++
+cosine
+similarity
+stop
+Q/K/V 
+Q/K/V 
+ℒ!"
+ℒ#$#%&'
+∇ℒ!"
+∇ℒ!"
+road
+car
+sky
+vegetation
+Vision Encoder
+Text Encoder
+∇ℒ#$#%&'
+Segmentation
+Head 
+∇ℒ!"!#$%
+∇ℒ!"
+stop
+∇ℒ!"!#$%
+ℒ!"
+ℒ!"
+Figure 2. Overview of our Method: The gradient backpropagation of our class balanced energy loss and cross-entropy loss are
+shown in green and orange. Vision and Text Encoder are trainable only for the q/k/v attention layers, all other parameters are
+frozen. The segmentation head includes Spatial and Class Aggregation of the Cost Volume like in CAT-Seg [8].
+framework accepts an arbitrary, user-defined set of
+text prompts Ttest = {t′
+1, t′
+2, . . . , t′
+N} at inference time,
+where Ttest can include novel categories entirely unseen
+during the training phase. By leveraging a pretrained
+vision-language backbone that shares a joint embedding
+space between images and text, the model segments and
+labels objects corresponding to any arbitrary text prompt
+provided at test time.
+Our goal is to train an Open Vocabulary Anomaly
+Segmentation method. This means our method provides
+an open-vocabulary semantic segmentation for Ttest and
+additionally an anomaly score relative to Ttest.
+Note
+that Ttest can be chosen at inference time and be com-
+pletely different from Ttrain. To implement this frame-
+work, we adopt CAT-Seg [8] as our base architec-
+ture rather than mask-classification alternatives like FC-
+CLIP [39] or SAN [38]. Open-vocabulary models built
+on mask-proposals inherently impose a learned “object-
+ness” prior. They group pixels into discrete regions be-
+fore classification. However, real-world anomalies, such
+as spilled cargo or fragmented debris, may fail to trigger
+valid region proposals which would cause mask-based
+methods to overlook them entirely.
+CAT-Seg on the
+other hand constructs a dense, pixel-wise matching cost
+volume directly between image features and text embed-
+dings. It ensures that even shapeless, irregular hazards
+are evaluated at a dense pixel resolution. By default,
+CAT-Seg [8] is trained with a standard cross-entropy loss
+(Lce). This loss trains the entire model, including the
+CLIP [31] backbone and segmentation head. Specifi-
+cally within CLIP, it updates the inner attention query,
+key, and value layers.
+3.2. Class-Balanced Energy Optimization and
+the Open-Vocabulary Dilemma
+To effectively detect anomalies without sacrificing open-
+vocabulary flexibility, we do not introduce an explicit
+“unknown” class embedding or rely on a statically
+trained anomaly adapter that would fail to dynamically
+update when new vocabulary Ttest is introduced at in-
+ference. Instead, we derive the anomaly score directly
+from the existing dense matching logits. For a pixel i,
+let zi,c denote the dense matching logit corresponding
+to text class c ∈{1, . . . , C}. We define the pixel-wise
+free energy Ei via log-sum-exp aggregation:
+E(zi) = −log
+C
+∑︂
+c=1
+exp(zi,c),
+(1)
+Intuitively, Ei remains low when pixel i strongly aligns
+with at least one target class in the current text vo-
+cabulary.
+Conversely, when encountering an out-of-
+distribution hazard, all classification logits zi,c remain
+uniformly low, producing high energy values.
+When
+adapting energy-based outlier exposure to dense pre-
+diction, standard anomaly segmentation methods (e.g.,
+PEBAL [36]) aggregate the anomaly objective glob-
+ally across all valid pixels using standard unconstrained
+global sums or averages. This imbalance between the
+inlier classes and the anomaly class is acceptable in do-
+mains, where visual features are exclusively tuned to
+a fixed set of classes.
+But extending them to Open-
+Vocabulary Vision-Language Models (VLMs) leads to
+poor performance on fine-grained driving benchmarks
+such as ACDC-POC [34]. Because VLM features are
+dominated by coarse semantic text-alignments, rare,
+anomalous objects which occupy less than 1% of the
+image are semantically overshadowed and completely
+ignored by a global loss like it is used in PEBAL.
+A natural remedy to this oversight is to augment CAT-
+Seg’s Lce with a class-balanced energy-shaping Log-
+Sum-Exp (LSE) loss, computing the mean energy sepa-
+rately for inliers and anomalies to force equal optimiza-
+tion pressure:
+4
+
+
+Lenergy =
+1
+|Din|
+∑︂
+i∈Din
+max (0, E (zi) −τid)
++ λood
+|Dood|
+∑︂
+j∈Dood
+max (0, τood −E (zj)) ,
+(2)
+Note that by default Lenergy like Lce backpropagates
+through the entire network, updating the CLIP [31]
+backbone’s attention layers alongside the segmentation
+head.
+While this class-balancing successfully forces the
+model to detect fine-grained driving anomalies, apply-
+ing aggressive class-balanced optimization directly to
+CLIP introduces another problem. Because CLIP relies
+on a delicate, globally-aligned text-image feature space,
+upscaling the gradients of rare OOD pixels via class-
+balancing can hurt their latent representations. This can
+lead to catastrophic forgetting of general zero-shot con-
+cepts.
+3.3. Decoupled Gradient Routing
+To resolve this trade-off, we introduce Decoupled En-
+ergy Optimization. Rather than choosing between fea-
+ture collapse and limited adaptation, we structurally de-
+couple the gradient flow of the energy objective from the
+CLIP backbone. Figure 2 shows the detailed gradient
+flow of Lenergy through our model.
+Because our energy loss utilizes an aggressive class-
+balanced formulation, we stop the Lenergy gradient ex-
+clusively for the CLIP [31] vision and text encoder to
+protect it from harsh gradients. Therefore, our full loss
+function is defined as:
+Ltotal = Lce + λenergyLenergy
+(3)
+where the energy loss Lenergy is strictly decoupled
+from the CLIP backbone.
+3.4. Inference and Anomaly Scoring
+At test time, given a new, arbitrary user-defined vocab-
+ulary Ttest, the model computes the dense matching log-
+its zi,c for all c ∈Ttest. The anomaly score for each
+pixel i is directly computed as its free energy E(zi)
+(Eq. 1). Because the segmentation head was optimized
+to output low energy for semantically matched pixels
+and high energy for OOD regions, E(zi) serves as a ro-
+bust, vocabulary-agnostic anomaly score.
+3.5. Training Data
+Previous anomaly segmentation architectures, such as
+PEBAL [36], are typically trained on a combination of
+a road dataset (e.g., Cityscapes [9], BDD100K [20])
+and artificially pasted out-of-distribution (OOD) objects
+from external datasets such as COCO [26]. Some works,
+such as UNO [10] or ’Detect or Generalize’ [16], utilize
+generative models to synthesize OOD data or generate
+full images.
+However, for our open-vocabulary method, it is cru-
+cial to train on a dataset with highly diverse semantic
+inlier categories and naturally occurring, unconstrained
+OOD regions. For these reasons, we train on COCO-
+Stuff [26] and treat its 171 annotated classes as the
+known vocabulary Ttrain (defining the inlier pixel set
+Din).
+Similarly, we utilize its naturally unannotated
+“void” regions as diverse OOD objects (defining the out-
+lier pixel set Dood). This provides the semantic diversity
+required to train our model without relying on artificial
+pasting pipelines or generative data.
+4. Experiments
+In this section we show the effectiveness of our approach
+across several challenging benchmarks. Specifically, we
+show that our method:
+• achieves state-of-the-art results on ADE-OOD [13]
+benchmark and competitive performance on anomaly
+datasets
+for
+autonomous
+driving,
+like
+SMIYC-
+AnomalyTrack [4], SMIYC-ObstacleTrack [4] and
+RoadAnomaly [27].
+• maintains the same open-vocabulary segmentation
+performance compared to leaving out the Energy loss
+on common benchmarks like ADE20k [43], Pascal-
+Context [28] and Pascal-VOC [12].
+• performs well under domain-shift and OOD objects
+which are far from the OOD training distribution in
+contrast to previous methods.
+Moreover, we conduct extensive ablation studies to ver-
+ify our design choices.
+4.1. Experimental Settings
+Datasets
+Common anomaly segmentation benchmarks for au-
+tonomous driving include RoadAnomaly19 [27], as well
+as the SMIYC AnomalyTrack and ObstacleTrack [4].
+ACDC-POC [34] is a relatively new benchmark de-
+signed to test anomaly segmentation under severe
+weather shifts like fog, snow and rain. ADE-OOD [13]
+is a recently introduced benchmark consisting of 111 im-
+ages sourced from the ADE20K and OpenImages [23]
+validation sets. It utilizes the standard 150 ADE20K cat-
+egories as in-distribution classes, while featuring a wide
+variety of indoor and outdoor OOD objects (e.g., kites,
+pizza cutters).
+To complement established anomaly segmentation
+benchmarks such as RoadAnomaly19 and SMIYC [4],
+which evaluate anomaly detection in real-world driv-
+ing scenarios, we introduce Mapillary-POC to explicitly
+5
+
+
+investigate the interplay between background covariate
+shift and semantic novelty. In contrast to conventional
+urban driving datasets such as Cityscapes [9], Mapil-
+lary [30] contains substantially different environments,
+including rural roads, unusual terrain, and dirt roads.
+By injecting objects with controlled semantic familiarity
+into these environments, we can investigate anomaly de-
+tection under substantial background distribution shifts
+while distinguishing between seen and unseen OOD cat-
+egories.
+To create the benchmark we collected 40 highly chal-
+lenging images from the Mapillary platform, specifically
+targeting atypical backgrounds such as dirt roads and di-
+verse global vegetation. Using these images as a base,
+we generated Mapillary-POC via the Placing Objects in
+Context (POC) pipeline [11], combining a Stable Diffu-
+sion inpainting model with open-vocabulary segmenta-
+tion to realistically blend out-of-distribution (OOD) ob-
+jects into the scenes. We additionally generate KITTI-
+POC from the KITTI [17] dataset using COCO [26] ob-
+jects and use it as a validation dataset.
+Following the synthetic anomaly injection pipeline
+of Driss et. al [11], we paste OOD objects extracted
+from the ADE-OOD dataset into these driving environ-
+ments. To ensure a rigorous zero-shot evaluation and
+address potential semantic leakage from unlabeled back-
+ground pixels on these datasets, we filtered our COCO-
+Void training set using LVIS [19] category annotations.
+Specifically, we removed any training images containing
+ADE-OOD test classes, ensuring the model was never
+explicitly trained on any of the injected target anoma-
+lies.
+Mapillary-POC (Unseen OOD): This split tests the
+model under severe distribution shifts. It features un-
+usual terrain and rural road structures (e.g., dirt roads)
+that deviate significantly from standard urban training
+distributions like Cityscapes. Into these shifted environ-
+ments, we inject the strictly held-out ADE-OOD objects.
+Because these classes were explicitly filtered from our
+COCO-Void training set, this split evaluates true zero-
+shot anomaly segmentation under severe background co-
+variate shift. Furthermore, the ADE-OOD test classes
+have no overlap with Coco classes so methods like UEM
+and ’Generalize or Detect’ also have not seen them.
+Mapillary-POC (Seen OOD): To decouple covariate
+shift from object novelty, this split injects common ob-
+jects from Coco [26] into the same shifted Mapillary
+driving environments. These objects have been seen in
+training by all of our tested methods.
+Together, this evaluation protocol complements es-
+tablished anomaly segmentation benchmarks by explic-
+itly investigating the interaction between background
+covariate shift and semantic novelties.
+Metrics We compare anomaly segmentation quality
+Table 1. Results on the ADE-OOD [13] benchmark. ADE
+inlier indicates whether ADE was used for inlier training (✓:
+yes, ×: no).
+Method
+ADE
+inlier
+AUPR↑
+FPR95↓
+M2A
+✓
+18.23
+86.53
+Maskomaly
+✓
+28.23
+82.68
+GMMSeg
+✓
+47.6
+43.5
+cDNP
+✓
+62.35
+39.20
+RbA
+✓
+66.82
+82.42
+Diffusion [13]
+✓
+63.03
+36.50
+Clipomaly [33]
+×
+60.03
+41.22
+Ours
+×
+67.42
+28.71
+by AUPR, false posive rate 95 (FPR or FPR95) and
+semantic segmentation quality mean intersection over
+union (mIoU). Comparisons of semantic segmentation
+quality in terms of mIoU are provided in the supplemen-
+tary material.
+Hyperparameters
+We set τid = 0.0 and τood = 1.0, λOOD = 0.27 and
+λenergy = 0.1 in our loss function Lenergy. An ablation
+study on τid and τood is provided in the supplementary
+material. We use ViT-B/16 CLIP [31] as our VLM back-
+bone, train for 80.000 iterations with a batch size of 4 as
+in CAT-Seg [8]. All other training hyper parameters are
+the same as in CAT-Seg [8].
+4.2. Anomaly Segmentation on General Bench-
+marks
+To prove our method’s efficacy as a universal anomaly
+segmentor, we evaluate it on the highly diverse ADE-
+OOD [13] benchmark. Unlike driving datasets, ADE-
+OOD features arbitrary indoor and outdoor scenes with
+semantically distant OOD objects which have not been
+seen during training.
+As shown in Table 1, our method establishes a new
+state of the art on ADE-OOD, achieving an AUPR of
+67.42 and an FPR95 of just 28.71. Notably, our method
+achieves this performance without using any ADE [43]
+inlier data during training, demonstrating its ability to
+generalize to previously unseen domains without requir-
+ing domain-specific retraining. Furthermore, compared
+to other open-vocabulary approaches such as Clipo-
+maly [33], our method yields substantial improvements
+in both metrics, increasing AUPR from 60.03 to 67.42
+while reducing FPR95 from 41.22 to 28.71. These re-
+sults highlight the potential of our approach for deploy-
+ing anomaly segmentation across diverse environments
+without requiring additional inlier data or retraining for
+each target domain.
+6
+
+
+4.3. Anomaly Segmentation on Road Bench-
+marks
+Table 2 summarizes the performance of our method
+across established anomaly segmentation benchmarks
+and our Mapillary POC benchmark.
+Our method achieves state-of-the-art performance on
+RoadAnomaly [27].
+This is particularly noteworthy
+because, unlike all competing methods except Clipo-
+maly [33], our approach does not rely on Cityscapes [9]
+inlier training data.
+On SMIYC [4], our method
+achieves lower overall anomaly segmentation perfor-
+mance than approaches trained on Cityscapes.
+Nev-
+ertheless, it obtains reasonable results despite the ab-
+sence of Cityscapes-based training.
+In particular, on
+the Obstacle track, its FPR95 remains below 0.1%, al-
+though its AUPR is substantially lower than that of com-
+peting methods. This indicates that while our method
+can maintain a relatively low false-positive rate at high
+anomaly recall, its overall anomaly ranking performance
+remains limited on this benchmark.
+On Mapillary POC, our method achieves the best per-
+formance among all evaluated methods on both the Seen
+and Unseen variants.
+For Mapillary POC (Unseen),
+the AUPRC improvement over the next-best method,
+UNO [10], is 7.5 percentage points, exceeding the 3.9
+percentage-point improvement over GoD [16] on Map-
+illary POC (Seen). These results demonstrate the strong
+generalization capabilities of our approach in real-world
+driving environments with substantial covariate shifts.
+Our method performs particularly well when detecting
+unseen OOD objects. Notably, our method also outper-
+forms GoD, which explicitly incorporates synthetically
+generated covariate shifts during training. The first col-
+umn of Figure 3 shows qualitative examples from Map-
+illary POC. Our method correctly identifies the bear as
+an anomaly while correctly recognizing the cacti as non-
+anomalous, unlike UEM [41].
+Furthermore, Table 3 evaluates robustness under se-
+vere weather conditions. While heavily supervised mod-
+els (e.g., GoD [16]) achieve high metrics by fine tuning
+directly on driving datasets and applying domain gener-
+alization techniques, our method was trained solely on
+unconstrained COCO [26] data. Among methods with-
+out weather specific training, our approach performs on
+par with Mask2Anomaly [32]. Moreover, compared to
+Clipomaly [33], which shares our CLIP backbone and
+COCO [26] training setup, our method yields substan-
+tial improvements: AP increases from 7.4 to 71.2 while
+FPR95 is drastically reduced from 37.3 to 3.0.
+4.4. Ablation Studies
+Table 4. Ablation study: We evaluate the impact of individ-
+ual components of our approach on the KITTI-POC validation
+dataset.
+Variant
+AP ↑FPR95 ↓AUROC ↑
+A. Component Build-up
+Baseline (CAT-Seg)
+14.8
+20.8
+95.21
++ log-sum-exp loss (λOOD =1)
+25.8
+12.2
+97.00
++ Norm. Weighting
+55.8
+3.7
+99.10
++ CLIP Detached
+62.8
+12.4
+98.20
++ λOOD =0.27 (Ours)
+70.8
+4.3
+99.10
+B. Training Dataset (vs. COCO void)
+ADE20K void
+19.9
+28.0
+94.90
+Cityscapes void
+10.1
+17.9
+94.80
+Dynamic COCO Omit
+3.7
+25.4
+89.10
+C. Loss Function (vs. log-sum-exp)
+Energy Adapter
+37.8
+82.9
+84.80
+We start from the open-vocabulary baseline CAT-
+Seg [8], which performs cost aggregation of CLIP fea-
+tures to learn open-vocabulary segmentation. The pri-
+mary challenge in this setting is maintaining generaliz-
+ability across different inference vocabularies. Our first
+step is to use out-of-distribution data to train the model
+to segment classes outside the provided vocabulary. We
+use the COCO [26] void class for this purpose. Section
+B (Dynamic COCO Omit) of Table 4 shows that using
+a consistent void class stabilizes training and is superior
+to randomly omitting existing COCO classes in each im-
+age. We select the log-sum-exp loss, or energy loss, as it
+is differentiable and effective in prior anomaly segmen-
+tation works like DenseHybrid [18]. A naive approach
+to anomaly segmentation would be to introduce an un-
+known CLIP embedding to represent all outliers from
+the current inference vocabulary. We strictly avoid this
+because forcing an artificial token would corrupt the pre-
+trained CLIP semantic space. Therefore, we choose the
+direct energy loss approach. Section C of Table 4 shows
+that a learnable energy adapter which maps raw energy
+scores to bounded [0, 1] probabilities performs signifi-
+cantly worse, because it overfits to dataset-specific en-
+ergy magnitudes instead of preserving the relative rank-
+ings provided by the unconstrained energy loss. As ex-
+plained in Method Section 3.2 and shown in Section A
+(Norm. Weighting) of Table 4, balancing the energy loss
+between outlier and inlier pixels greatly improves results
+on the KITTI POC validation dataset. One major rea-
+son is that the network stops ignoring smaller anoma-
+lies.
+Furthermore, the ’CLIP Detached’ row demon-
+strates that decoupling the energy loss from the CLIP
+backbone boosts average precision.
+This decoupling
+7
+
+
+Table 2.
+Anomaly segmentation results on established benchmarks and Mapillary POC. CS Inlier Data indicates the use of
+Cityscapes training data. All methods were trained without exposure to OOD classes in Mapillary POC (Unseen).
+RoadAnomaly19
+SMIYC Anomaly
+SMIYC Obstacle
+Mapillary POC (Seen)
+Mapillary POC (Unseen)
+Method
+CS Inlier Data
+AUPR ↑
+FPR95 ↓
+AUPR ↑
+FPR95 ↓
+AUPR ↑
+FPR95 ↓
+AUPRC ↑
+FPR95 ↓
+AUROC ↑
+AUPRC ↑
+FPR95 ↓
+AUROC ↑
+UNO [10]
+✓
+88.5
+7.4
+96.10
+2.27
+93.19
+0.16
+82.8
+14.8
+98.7
+74.2
+16.2
+97.5
+AnomDiNO
+✓
+–
+–
+93.11
+5.59
+97.14
+0.03
+–
+–
+–
+–
+–
+–
+VL4AD
+✓
+88.9
+6.4
+82.5
+82.4
+76.4
+0.6
+–
+–
+–
+–
+–
+–
+GoD [16]
+✓
+90.17
+7.54
+91.92
+7.94
+95.29
+0.07
+85.9
+1.0
+99.7
+73.6
+5.4
+99.0
+UEM [41]
+✓
+90.9
+8.0
+95.6
+4.7
+94.4
+0.10
+83.4
+1.4
+99.7
+71.7
+2.0
+99.5
+Clipomaly
+×
+84.7
+14.9
+92.23
+8.78
+–
+–
+36.3
+19.2
+87.4
+28.6
+21.0
+85.3
+Ours
+×
+93.58
+2.01
+86.27
+24.13
+74.8
+0.08
+89.8
+0.8
+99.8
+81.7
+2.4
+99.5
+Table 3. Anomaly segmentation results on ACDC-POC. We
+only compare against methods which do not explicitely use
+Domain Generalization techniques.
+Method
+Backbone
+AP↑
+FPR95↓
+Baseline [6]
+DeepLabv3+
+3.92
+55.50
+Clipomaly [33]
+CLIP [31]
+7.40
+37.30
+PEBAL [36]
+DeepLabv3+
+20.67
+14.35
+Mask2Anomaly [32]
+Mask2Former [7]
+73.77
+3.60
+Ours
+CLIP [31]
+71.20
+3.00
+prevents the unconstrained anomaly gradients from dis-
+torting the underlying vision-language alignment. This
+ensures the model retains its broad recognition capa-
+bilities across new domains. Finally, scaling the loss
+weight λOOD to 0.27 provides our optimal configura-
+tion.
+Because energy values operate with a massive
+dynamic range, the raw anomaly gradients can easily
+overpower the standard classification objective. Scal-
+ing the anomaly term calibrates the energy magnitudes.
+This ensures the model strongly identifies outliers with-
+out sacrificing prediction confidence on known inlier
+classes.
+5. Conclusion and Future Work
+In this work, we presented a unified, zero-shot frame-
+work for open-world anomaly segmentation. By utiliz-
+ing unconstrained background (void) data during train-
+ing, we decoupled the anomaly segmentor from the
+statistics of any single target domain.
+Our model
+demonstrates strong generalization capabilities and out-
+performs computationally heavy generative approaches
+Mapillary POC
+RoadAnomaly
+ACDC POC
+KITTI POC
+Input Image
+UEM
+Ours
+GT
+Figure 3. Qualitative anomaly segmentation results. Visual comparison across Mapillary POC, RoadAnomaly [27], ACDC
+POC [34], and KITTI POC validation dataset.
+8
+
+
+on diverse indoor scenes.
+Furthermore, our method
+shows improved robustness in the case of covariate and
+semantic shifts.
+This establishes that a properly cal-
+ibrated open-vocabulary formulation can achieve ro-
+bust anomaly segmentation without relying on domain-
+specific retraining or expensive generative priors.
+A
+promising direction for future work is to investigate how
+this zero-shot formulation translates to other emerging
+open-vocabulary architectures and to further explore the
+out-of-vocabulary segmentation capabilities across dif-
+ferent foundational models.
+9
+
+
+Robust Open Vocabulary Anomaly Segmentation Across Domain and
+Semantic Shifts
+Supplementary Material
+Overview
+Section S1 extends the road benchmark comparisons
+with a UNO [10] baseline trained on the same COCO-
+Stuff [26] data as our model. We also provide a more
+detailed comparison of performance on Mapillary-POC
+and KITTI-POC than in the main paper. We then exam-
+ine the void pixels used as pseudo-outliers during train-
+ing.
+Section S2 uses LVIS [19] annotations to identify ob-
+ject categories present in COCO-Stuff void regions and
+quantify their observed overlap with ADE-OOD [13]
+test categories.
+Section S3 evaluates an ADE20k [43] variant that ex-
+cludes void pixels annotated with mapped test categories
+from the outlier loss to avoid any potential class leakage.
+Section S4 tests whether anomaly segmentation re-
+mains effective when the inlier vocabulary and outlier
+classes change between training and inference. We use
+38 held-out ADE150 classes as outlier supervision and
+exclude native void pixels from the training losses. We
+then evaluate the same checkpoint twice, treating the 38
+classes as outliers in one evaluation and native void pix-
+els as outliers in the other.
+Section S5 analyzes sensitivity to the loss weights
+and energy margins on KITTI-POC.
+Section S6 shows that after anomaly training, our
+model remains within 0.1 mIoU points of CAT-Seg [8]
+on ADE20K, PASCAL Context [28], and PASCAL
+VOC [12] and provides exact CAT-Seg implementation
+details for training and evaluation.
+Section S7 shows a runtime and GPU memory com-
+parison of our model against UNO [10]. We show that
+our inference time is faster while our GPU memory con-
+sumption is bigger than UNO [10]’s.
+Finally, Section S8 concludes with qualitative results
+on ADE-OOD and comparisons with UEM [41] on driv-
+ing scenes.
+S1. Additional experiments on anomaly seg-
+mentation benchmarks
+S1.1. Cityscapes inlier supervision
+Table S1 extends Table 2 of our main paper with
+a UNO [10] variant trained exclusively on COCO-
+Stuff [26]. As in the main paper, we group methods
+by whether they use Cityscapes [9] for inlier training.
+For the COCO-Stuff variant, we use the 17 Cityscapes
+classes that are also present in COCO-Stuff as in-
+liers. Pixels from all remaining COCO-Stuff classes,
+along with native void pixels, provide outlier supervi-
+sion.
+Across all five evaluation settings, the COCO-
+Stuff variant of UNO achieves lower AUPR than UNO
+trained with Cityscapes inliers and outliers pasted from
+ADE20K [43]. These results suggest that UNO ben-
+efits from inlier training data that match the target
+road-scene distribution. Without Cityscapes inlier train-
+ing, our model achieves the highest AUPR on Road-
+Anomaly19 [27] and on both Mapillary-POC splits. It
+also achieves the lowest FPR95 on RoadAnomaly19 and
+Mapillary-POC (Seen) and ties for the highest AUROC
+on Mapillary-POC (Unseen).
+S1.2. Mapillary POC and KITTI POC Domain
+and Semantic Shift
+Table S2 extends the Mapillary-POC comparison in Ta-
+ble 2 of the main paper by adding KITTI-POC and re-
+porting the three UEM [41] scoring variants separately.
+We use Placing Objects in Context (POC) [11] to vary
+both the driving background and the category of the
+inserted object. Mapillary-POC uses 40 images from
+Mapillary [30] selected for atypical backgrounds, in-
+cluding dirt roads and varied vegetation, while KITTI-
+POC uses driving scenes from KITTI [17] with back-
+grounds closer to Cityscapes [9].
+The Seen OOD splits use objects from COCO-
+Stuff [26], and the Unseen OOD splits use held-out
+ADE-OOD categories [13]. For our COCO-Stuff model
+evaluated on the Unseen splits, we exclude training im-
+ages with LVIS [19] annotations for instances of the
+mapped ADE-OOD categories. Section S2 reports the
+coverage of this annotation-based filtering.
+Our method achieves the highest AUPR on both
+Mapillary-POC splits.
+On Unseen OOD, it reaches
+81.7% AUPR, 8.1 percentage points above GoD [16]
+and 10.0 above UEM [41] (LLR). It ties UEM (LLR)
+at 99.5% AUROC, while UEM (LLR) achieves a lower
+FPR95 (2.0% versus 2.4%). On Seen OOD, our method
+reaches 89.8% AUPR, 3.9 points above GoD and 6.4
+above UEM (LLR). The UEM (IDD) score yields lower
+AUPR than UEM (OOD) on both Mapillary-POC splits.
+This is because we designed Mapillary-POC to include
+unfamiliar inlier classes with domain shift.
+On KITTI-POC, UEM (LLR) leads on both splits.
+On Unseen OOD, our method achieves 81.0% AUPR,
+compared with 83.8% for UEM (LLR), 82.9% for UNO,
+10
+
+
+Table S1. Anomaly segmentation results on the road benchmarks and Mapillary-POC. The Cityscapes [9] column indicates use of
+Cityscapes for inlier training. Seen and Unseen follow the split definitions in Sec. S1.2. Metrics are percentages.
+RoadAnomaly19
+SMIYC Anomaly
+SMIYC Obstacle
+Mapillary-POC (Seen)
+Mapillary-POC (Unseen)
+Method
+Cityscapes
+AUPR ↑
+FPR95 ↓
+AUPR ↑
+FPR95 ↓
+AUPR ↑
+FPR95 ↓
+AUPRC ↑
+FPR95 ↓
+AUROC ↑
+AUPRC ↑
+FPR95 ↓
+AUROC ↑
+UNO [10]
+✓
+88.5
+7.4
+96.10
+2.27
+93.19
+0.16
+82.8
+14.8
+98.7
+74.2
+16.2
+97.5
+AnomDiNO [2]
+✓
+–
+–
+93.11
+5.59
+97.14
+0.03
+–
+–
+–
+–
+–
+–
+VL4AD [42]
+✓
+88.9
+6.4
+82.5
+82.4
+76.4
+0.6
+–
+–
+–
+–
+–
+–
+GoD [16]
+✓
+90.17
+7.54
+91.92
+7.94
+95.29
+0.07
+85.9
+1.0
+99.7
+73.6
+5.4
+99.0
+UEM [41]
+✓
+90.9
+8.0
+95.6
+4.7
+94.4
+0.10
+83.4
+1.4
+99.7
+71.7
+2.0
+99.5
+UNO (COCO-Stuff) [10]
+×
+74.96
+16.61
+74.0
+91.6
+25.6
+74.8
+47.31
+7.31
+97.71
+30.19
+17.00
+95.90
+Clipomaly [33]
+×
+84.7
+14.9
+92.23
+8.78
+–
+–
+36.3
+19.2
+87.4
+28.6
+21.0
+85.3
+Ours
+×
+93.58
+2.01
+86.27
+24.13
+74.8
+0.08
+89.8
+0.8
+99.8
+81.7
+2.4
+99.5
+and 77.8% for GoD. On Seen OOD, UEM (LLR)
+reaches 93.3% AUPR, 11.3 points above our method.
+Our AUPR advantage over GoD and UEM (LLR)
+is largest on Mapillary-POC (Unseen OOD), where the
+driving backgrounds and inserted object categories shift
+together. On KITTI-POC (Seen OOD), both baselines
+achieve higher AUPR than our method when the back-
+grounds and object categories are closer to their training
+distributions.
+S2. COCO-Stuff void analysis
+We use native COCO-Stuff [26] void pixels as pseudo-
+outlier supervision.
+Because void is unlabeled in
+COCO-Stuff, we analyze these pixels to identify which
+object categories contribute to that supervision and to
+measure how often ADE-OOD [13] test categories are
+present. At the stored mask resolution, void (255) ac-
+counts for 6.16% of all training pixels (Fig. S1). The
+median per-image share is 1.25%.
+We intersect the union of LVIS [19] instance masks
+with the native void region in each image.
+LVIS la-
+bels cover 18.96% of native void pixels (Fig. S1). The
+union of LVIS annotations mapped to the ADE-OOD
+test concepts covers 0.4968% of all native void pixels
+and 0.0306% of all training pixels (Fig. S1). Within the
+subset of native void covered by LVIS masks, the over-
+lap is 2.62%. This suggests that the overall overlap is
+likely small if the mapped concepts occur at similar rates
+in covered and uncovered void. Table S3 shows more
+details of Coco-void statistics e.g. the total number of
+void pixels and mean void pixels per image. Table S4
+shows the individual percentages of every ADE-OOD
+test category in Coco [26] training dataset.
+Figure S1 shows that the observed overlap with
+mapped ADE-OOD labels is below 1% of native void in
+both COCO-Stuff and ADE-150 [43]. To further proof
+that our method works well without any leaked classes
+we show an ADE20K-only comparison in Sec. S3. In
+this comparison our model is trained on ADE20K and
+leakage filtering is applied directly to the ADE20K an-
+notations.
+Table S2.
+Anomaly segmentation performance (%) on
+Mapillary-POC and KITTI-POC. GoD denotes Generalize or
+Detect [16]. IDD, OOD, and LLR denote the three UEM [41]
+scoring variants.
+Method
+AUPR ↑
+FPR95 ↓
+AUROC ↑
+Mapillary-POC (Unseen OOD)
+Ours
+81.7
+2.4
+99.5
+GoD [16]
+73.6
+5.4
+99.0
+UNO [10]
+74.2
+16.2
+97.5
+UEM [41] (IDD)
+30.8
+28.4
+94.3
+UEM [41] (OOD)
+55.3
+4.9
+98.9
+UEM [41] (LLR)
+71.7
+2.0
+99.5
+Mapillary-POC (Seen OOD)
+Ours
+89.8
+0.8
+99.8
+GoD [16]
+85.9
+1.0
+99.7
+UNO [10]
+82.8
+14.8
+98.7
+UEM [41] (IDD)
+44.7
+20.2
+96.4
+UEM [41] (OOD)
+72.9
+2.8
+99.4
+UEM [41] (LLR)
+83.4
+1.4
+99.7
+KITTI-POC (Unseen OOD)
+Ours
+81.0
+3.3
+99.4
+GoD [16]
+77.8
+3.4
+99.3
+UNO [10]
+82.9
+5.9
+96.9
+UEM [41] (IDD)
+29.7
+26.3
+94.1
+UEM [41] (OOD)
+77.5
+1.4
+99.5
+UEM [41] (LLR)
+83.8
+0.8
+99.7
+KITTI-POC (Seen OOD)
+Ours
+82.0
+4.5
+99.2
+GoD
+88.4
+1.3
+99.7
+UNO [10]
+77.5
+87.3
+90.4
+UEM [41] (IDD)
+37.5
+28.2
+93.9
+UEM [41] (OOD)
+90.8
+0.6
+99.6
+UEM [41] (LLR)
+93.3
+0.4
+99.9
+11
+
+
+0
+2.5
+5
+7.5
+10
+Share of training pixels (%)
+ADE150
+COCO-Stuff
+8.64%
+6.16%
+Native void area
+0
+25
+50
+75
+100
+Share of native void (%)
+81.62%
+18.96%
+Annotation coverage within void
+0
+0.25
+0.5
+0.75
+1
+Share of native void (%)
+ADE150
+COCO-Stuff
+0.7744%
+0.4968%
+Mapped ADE-OOD pixels in void
+0
+0.02
+0.04
+0.06
+0.08
+Share of training pixels (%)
+0.0669%
+0.0306%
+Mapped ADE-OOD pixels in void
+Figure S1. Native void area, annotation coverage, and observed overlap with mapped ADE-OOD [13] test concepts in ADE150 [43]
+and COCO-Stuff [26]. The comparison uses aligned full ADE847 annotations for ADE150 and LVIS [19] instance masks for
+COCO-Stuff. The bottom panels report the same overlap as a share of native void and as a share of all training pixels, respectively.
+Table S3. Native void in COCO-Stuff [26] 2017 training masks
+at their stored resolution. Void is defined as pixel value 255.
+Statistic
+Value
+Training images with masks
+118,287
+Total pixels
+32,638,816,177
+Void pixels
+2,011,493,361
+Void share of all pixels
+6.16%
+Void pixels per image, mean
+17,005
+Void pixels per image, median
+3,350
+Per-image void share, mean
+6.13%
+Per-image void share, median
+1.25%
+Per-image void share, 90th percentile
+18.11%
+Per-image void share, 95th percentile
+30.30%
+Images with zero void pixels
+1,415
+Images with over half void pixels
+2,048
+Images entirely void
+7
+S3. ADE20K-only training with leakage fil-
+tering
+To make the comparison with the methods trained on
+ADE20K [43] in Table S5 as direct as possible, we
+match their inlier training dataset and train this vari-
+ant on ADE20K alone. The ADE-150 semantic labels
+provide inlier supervision, and native void pixels in the
+ADE-150 masks are candidates for pseudo-outlier su-
+pervision.
+To filter annotated overlap with ADE-OOD [13],
+we align the full ADE20K annotations with the ADE-
+150 training masks.
+The full ADE20K release con-
+Table S4.
+Native COCO-Stuff [26] void pixels covered by
+LVIS [19] annotations for the ADE-OOD [13] test classes.
+Both columns use unique LVIS-labeled void pixels in the nu-
+merator. The denominators are all image pixels and all native
+void pixels, respectively, across the full COCO-Stuff training
+set. The total is a union across classes.
+Class
+All pixels (%)
+Void pixels (%)
+handcart
+0.0014
+0.0225
+shopping-cart
+0.0009
+0.0138
+gravestone
+0.0007
+0.0112
+kettle
+0.0003
+0.0053
+microphone
+0.0005
+0.0086
+boom-microphone
+0.0000
+0.0002
+blender
+0.0178
+0.2886
+fire-extinguisher
+0.0001
+0.0016
+coffeepot
+0.0002
+0.0027
+coffee-maker
+0.0029
+0.0470
+army-tank
+0.0000
+0.0005
+camera-lens
+0.0005
+0.0082
+television-camera
+0.0002
+0.0039
+windmill
+0.0000
+0.0005
+tricycle
+0.0000
+0.0007
+tripod
+0.0004
+0.0065
+camera
+0.0034
+0.0557
+fume-hood
+0.0016
+0.0254
+Any ADE-OOD class
+0.0306
+0.4968
+tains 3,688 category entries, including the labels used in
+ADE-150. We map the 18 ADE-OOD test concepts to
+object IDs in the full vocabulary. Where an exact match
+12
+
+
+Table S5. Results on the ADE-OOD [13] benchmark. ADE in-
+lier indicates whether ADE20K [43] was used for inlier train-
+ing (✓for yes, × for no).
+Method
+ADE
+inlier
+AUPR↑
+FPR95↓
+M2A
+✓
+18.23
+86.53
+Maskomaly
+✓
+28.23
+82.68
+GMMSeg
+✓
+47.6
+43.5
+cDNP
+✓
+62.35
+39.20
+RbA
+✓
+66.82
+82.42
+Diffusion [13]
+✓
+63.03
+36.50
+Ours (ADE anti-leakage)
+✓
+72.10
+31.97
+Clipomaly [33]
+×
+60.03
+41.22
+Ours
+×
+67.42
+28.71
+is unavailable, we use a broader label. We exclude each
+ADE-150 void pixel whose aligned full annotation car-
+ries one of the mapped IDs from the outlier loss. In
+images with reliable alignment, all remaining ADE-150
+void pixels provide pseudo-outlier supervision. We dis-
+able void supervision for images whose annotations can-
+not be reliably aligned.
+To get our validation split for training, we exclude the
+27 ADE-150 validation images shared with ADE-OOD,
+leaving 1,973 validation images.
+Table S5 compares this setup with our COCO-Stuff-
+trained [26] model and with other anomaly segmenta-
+tion methods.
+ADE20K training with leakage filter-
+ing increases AUPR from 67.42% to 72.10%. FPR95
+is 28.71% for the COCO-Stuff variant and 31.97% for
+the ADE-trained variant. This shows that even using
+the very same inlier training data without any outlier
+class leakage our method performs better than Diffusion
+(ADE-OOD [13]).
+S4. Changes in the inlier vocabulary at in-
+ference
+We test whether our model trained with one set of la-
+beled outliers can detect anomalies from a different set
+of categories at inference. During training, we hold out
+38 ADE-150 classes [43] from semantic inlier classifi-
+cation and use their pixels to supervise the energy (log-
+sum-exp) loss. Native void pixels are ignored in this
+loss. Table S12 lists the selected classes, which account
+for 6.16% of the originally labeled training pixels.
+We evaluate the same checkpoint on the 27 ADE-
+OOD [13] test images that have original ADE-150 se-
+mantic masks. In the first evaluation, we treat pixels
+from the 38 held-out classes as outliers, ignore native
+void, and use the remaining 112 ADE20K classes as in-
+ference vocabulary.
+In the second evaluation, we use the official ADE-
+Table S6. Pixel-level anomaly detection on the same 27 ADE-
+OOD [13] test images with ADE-150 [43] semantic masks.
+Both evaluations use the checkpoint trained with the 38 held-
+out ADE-150 classes as outliers. AP, AUROC, and FPR95 are
+percentages.
+Evaluation outliers
+AP AUROC FPR95
+38 held-out classes
+77.71
+96.39
+21.32
+ADE-OOD anomalies 76.00
+88.77
+43.06
+OOD anomaly masks and all 150 ADE20K classes as
+inference vocabulary. The model achieves 77.71% AP
+on the held-out classes and 76.00% AP on the bench-
+mark anomalies (Table S6). On this matched subset, the
+same checkpoint remains effective when the inlier vo-
+cabulary and the outlier categories change at inference.
+S5. Sensitivity to the training objective
+We examine the weighting and margins of the energy
+loss on the KITTI-POC validation set to discuss our pa-
+rameter choices.
+S5.1. Outlier loss weight
+The plots in Table S7 show the sweep over λood. The
+sweep peaks at 0.30, which yields 74.6% AUPRC and
+3.0% FPR95. Relative to the main-paper setting of 0.27,
+it improves AUPRC by 3.8 points and lowers FPR95 by
+1.3 points.
+S5.2. Energy loss weight and margins.
+For the remaining studies, we fix λood = 0.25. The plots
+in Table S8 show that λenergy = 0.10 performs best for
+all three reported metrics in its sweep. Increasing this
+weight to 1.0 lowers AUPRC from 71.7% to 50.2%. The
+plots in Table S9 show the sweep over (τid, τood). Shift-
+ing the margins from (0, 1) to (−1, 0) preserves their
+separation and raises AUPRC from 71.7% to 73.5%.
+The pair (−1, 1) yields the lowest FPR95 at 3.6%.
+S5.3. Conclusion
+The sensitivity analysis places the main-paper configu-
+ration among the strongest settings on KITTI-POC vali-
+dation, within 3.8 percentage points of the best AUPRC
+in the outlier-weight sweep. We selected this configura-
+tion before the expanded sweeps and kept it fixed across
+the test benchmarks, including ADE-OOD. The results
+show that a single configuration performs well across
+datasets without tuning specifically to fully maximize
+the KITTI-POC validation score.
+13
+
+
+S6. Open-vocabulary semantic segmenta-
+tion
+To check how anomaly supervision affects semantic seg-
+mentation, we evaluate with task-specific vocabularies
+on ADE20K [43], PASCAL Context (59 classes) [28],
+and PASCAL VOC (20 classes) [12]. Table S10 shows
+that the scores differ from CAT-Seg [8] by at most 0.1
+mIoU points on these three datasets.
+These results
+show that our model supports anomaly segmentation
+while open-vocabulary semantic segmentation perfor-
+mance remains comparable to CAT-Seg.
+14
+
+
+Table S7. Sensitivity to the outlier loss weight on KITTI-POC validation. Orange rings mark the main-paper setting λood = 0.27.
+0.01 0.025 0.05 0.10 0.25 0.27 0.30 0.50
+1.0
+Tested λood
+45
+60
+75
+AUPRC (%) ↑
+Outlier loss weight
+0.01 0.025 0.05 0.10 0.25 0.27 0.30 0.50
+1.0
+Tested λood
+0
+20
+40
+FPR95 (%) ↓
+Outlier loss weight
+0.01 0.025 0.05 0.10 0.25 0.27 0.30 0.50
+1.0
+Tested λood
+80
+90
+100
+AUROC (%) ↑
+Outlier loss weight
+Table S8. Sensitivity to the energy loss weight on KITTI-POC validation, with λood = 0.25 and fixed energy margins. Orange
+rings mark the main-paper setting λenergy = 0.10.
+0.01
+0.10
+0.25
+1.0
+λenergy
+50
+60
+70
+AUPRC (%) ↑
+Energy loss weight
+0.01
+0.10
+0.25
+1.0
+λenergy
+4
+5
+6
+FPR95 (%) ↓
+Energy loss weight
+0.01
+0.10
+0.25
+1.0
+λenergy
+97.5
+98.5
+99.5
+AUROC (%) ↑
+Energy loss weight
+Table S9. Sensitivity to the energy margins on KITTI-POC validation. Orange rings mark the main-paper margins (τid, τood) =
+(0, 1).
+(0, 1)
+(−1, 0)
+(−1, 1)
+(τid, τood)
+68
+71
+74
+AUPRC (%) ↑
+Energy margins
+(0, 1)
+(−1, 0)
+(−1, 1)
+(τid, τood)
+3.5
+4.0
+4.5
+FPR95 (%) ↓
+Energy margins
+(0, 1)
+(−1, 0)
+(−1, 1)
+(τid, τood)
+98.9
+99.1
+99.3
+AUROC (%) ↑
+Energy margins
+Table S10. Open-vocabulary semantic segmentation perfor-
+mance (mIoU, %) on ADE20K [43], PC-59 [28], and VOC-
+20 [12].
+Method
+ADE20K
+PC-59
+VOC-20
+CAT-Seg
+31.8
+57.5
+94.6
+Ours
+31.7
+57.6
+94.6
+S6.1. CAT-Seg implementation details.
+We use CAT-Seg [8] with CLIP ViT-B/16, 384 × 384
+CLIP inputs, and attention fine-tuning. We encode each
+class name using a single fixed template, A photo
+of a {} in the scene.
+The COCO-Stuff and
+leakage-filtered ADE150 variants use training vocabu-
+laries of 171 and 150 classes, respectively. For ADE-
+OOD evaluation, we set the vocabulary to the ADE150
+class names. For Mapillary-POC [30], KITTI POC [17],
+RoadAnomaly [27] and SMIYC [4] results we set the
+vocabulary to Cityscapes [9] class names. Both training
+runs use AdamW with a base learning rate of 2 × 10−4,
+a CLIP learning-rate multiplier of 0.01, and a batch size
+of four. The schedule is configured for 80,000 iterations
+with cosine decay. For the energy-loss pass, we detach
+the CLIP features and visual guidance before passing
+them to the segmentation head.
+S7. GPU Memory and Runtime Compari-
+son
+Table S11 shows inference latency and peak GPU mem-
+ory on RoadAnomaly19 [27]. On a single Tesla T4, our
+model processes images 1.76 to 1.78× faster than the
+two UNO variants. It uses 4.64 GiB of peak GPU mem-
+ory, compared with 2.50 to 2.52 GiB for UNO [10].
+S8. Qualitative comparisons
+Table S13 shows ADE-OOD [13] anomaly predictions
+and open-vocabulary segmentation. Tables S14 and S17
+compare our model with UEM (LLR) [41] on driv-
+ing scenes.
+Our method localizes anomalies well in
+the qualitative examples from ADE-OOD and the other
+benchmarks. On ACDC-POC [34], however, it some-
+times struggles under severe weather conditions. One
+15
+
+
+Table S11. Inference cost on 60 RoadAnomaly19 [27] images on one NVIDIA Tesla T4 (FP32, batch size 1, five warm-up images
+per method). Timing includes anomaly-map computation. Peak memory is PyTorch’s maximum allocation, including model
+tensors. Each method uses its native pipeline, with 19 fixed Cityscapes prompts for ours.
+Method
+Mean ± SD (ms)
+Median (ms)
+P95 (ms)
+Total (s)
+Images/s
+Peak GPU (GiB)
+Ours (COCO-Stuff)
+771.8 ± 5.1
+772.4
+778.3
+46.31
+1.30
+4.64
+UNO (COCO-Stuff)
+1356.0 ± 11.1
+1355.3
+1371.9
+81.36
+0.74
+2.50
+UNO (Cityscapes + Vistas)
+1376.7 ± 10.8
+1378.9
+1390.7
+82.60
+0.73
+2.52
+Table S12. The 38 ADE150 [43] classes held out from inlier training. Image counts are measured over 20,210 training images.
+Pixel shares use all originally labeled training pixels as the denominator. The union covers 268,060,685 pixels across 8,944 images.
+Raw ID
+ADE150 class
+Images
+Pixel share (%)
+Raw ID
+ADE150 class
+Images
+Pixel share (%)
+26
+house
+667
+0.651
+70
+bench
+658
+0.139
+30
+field
+479
+0.481
+73
+palm
+369
+0.132
+34
+desk
+698
+0.340
+74
+kitchen island
+144
+0.129
+36
+wardrobe
+378
+0.320
+77
+boat
+304
+0.105
+38
+bathtub
+404
+0.260
+79
+arcade machine
+68
+0.100
+45
+chest of drawers
+549
+0.207
+80
+hovel
+65
+0.094
+47
+sand
+310
+0.197
+81
+bus
+247
+0.094
+49
+skyscraper
+287
+0.192
+84
+truck
+440
+0.090
+50
+fireplace
+468
+0.194
+85
+tower
+135
+0.084
+51
+refrigerator
+402
+0.192
+86
+chandelier
+583
+0.081
+52
+grandstand
+130
+0.199
+89
+booth
+71
+0.080
+55
+runway
+84
+0.171
+91
+airplane
+133
+0.078
+56
+display case
+172
+0.182
+101
+poster
+354
+0.066
+57
+pool table
+198
+0.181
+103
+van
+556
+0.066
+61
+river
+320
+0.167
+109
+plaything (toy)
+340
+0.059
+62
+bridge
+261
+0.164
+112
+barrel
+50
+0.059
+63
+bookcase
+275
+0.160
+114
+waterfall
+80
+0.053
+66
+toilet
+395
+0.151
+120
+ball
+136
+0.054
+69
+hill
+266
+0.144
+130
+dishwasher
+246
+0.041
+possible explanation is the limited coverage of such con-
+ditions in our training data.
+16
+
+
+Table S13. Qualitative comparisons on ADE-OOD [13]. Red shows high anomaly scores in the prediction panels and annotated
+anomalies in the ground-truth column. The last column overlays our anomaly scores on our open-vocabulary segmentation.
+Image
+ADE-OOD [13]
+(diffusion)
+Ours
+Ground truth
+Ours open-vocabulary
+segmentation + scores
+17
+
+
+Table S13 (continued)
+Image
+ADE-OOD [13]
+(diffusion)
+Ours
+Ground truth
+Ours open-vocabulary
+segmentation + scores
+18
+
+
+Table S13 (continued)
+Image
+ADE-OOD [13]
+(diffusion)
+Ours
+Ground truth
+Ours open-vocabulary
+segmentation + scores
+19
+
+
+Table S14. Road Anomaly examples between our method and UEM [41]. Red shows high anomaly scores in the prediction columns
+and annotated anomalies in the ground-truth column.
+Image
+UEM [41]
+Ours
+Ground truth
+Table S15. Mapillary-POC comparisons between our method and UEM. Red shows high anomaly scores in the prediction columns
+and annotated anomalies in the ground-truth column.
+Image
+UEM [41]
+Ours
+Ground truth
+20
+
+
+Table S16. KITTI-POC examples: Red shows high anomaly scores in the prediction columns and annotated anomalies in the
+ground-truth column.
+Image
+UEM [41]
+Ours
+Ground truth
+Table S17. ACDC-POC [34] examples: Red shows high anomaly scores in the prediction columns and annotated anomalies in the
+ground-truth column. UEM [41] achieves higher per-image AP than our model on some of these examples, including the mattress
+on the street.
+Image
+UEM [41]
+Ours
+Ground truth
+21
+
+
+References
+[1] Ackermann et al. Maskomaly: Zero-shot mask anomaly
+segmentation.
+In British Machine Vision Conference
+(BMVC), 2023.
+[2] akafourteenSeven. AnomDINO. GitHub repository, n.d.
+Accessed November 24, 2026.
+[3] Caron et al. Emerging properties in self-supervised vi-
+sion transformers. In ICCV, 2021.
+[4] Chan et al.
+Segmentmeifyoucan:
+A benchmark for
+anomaly segmentation. In NeurIPS 2021, 2021.
+[5] Prithvijit Chattopadhyay, Kartik Sarangmath, Vivek Vi-
+jaykumar, and Judy Hoffman. Pasta: Proportional ampli-
+tude spectrum training augmentation for syn-to-real do-
+main generalization. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV),
+2023.
+[6] Liang-Chieh Chen, Yukun Zhu, George Papandreou, Flo-
+rian Schroff, and Hartwig Adam. Encoder-decoder with
+atrous separable convolution for semantic image segmen-
+tation. In Proceedings of the European Conference on
+Computer Vision (ECCV), pages 801–818, 2018.
+[7] Cheng et al. Masked-attention mask transformer for uni-
+versal image segmentation. In CVPR, 2022.
+[8] Cho et al. Cat-seg: Cost aggregation for open-vocabulary
+semantic segmentation. In CVPR, 2024.
+[9] Cordts et al. The cityscapes dataset. In CVPR Workshops,
+2015.
+[10] Deli´c et al. Outlier detection by ensembling uncertainty
+with negative objectness. In 35th British Machine Vision
+Conference (BMVC), 2024.
+[11] Hssan Driss, Silvio Galesso, and Thomas Brox. Placing
+objects in context via inpainting for out-of-distribution
+segmentation.
+In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition
+(CVPR), 2024.
+[12] Mark Everingham, Luc Van Gool, Christopher KI
+Williams, John Winn, and Andrew Zisserman. The pas-
+cal visual object classes (voc) challenge. International
+journal of computer vision (IJCV), 88(2):303–338, 2010.
+[13] Silvio Galesso, Philipp Schr¨oppel, Hssan Driss, and
+Thomas Brox. Diffusion for out-of-distribution detection
+on road scenes and beyond. In European Conference on
+Computer Vision (ECCV). Springer, 2024.
+[14] Aditya Gandhamal, Aniruddh Sikdar, and Suresh Sun-
+daram. Ov-coast: Cost aggregation with optimal trans-
+port for open-vocabulary semantic segmentation. arXiv,
+2025.
+[15] Zhitong Gao, Mathieu Salzmann, and Xuming He.
+Atta: Anomaly-aware test-time adaptation for out-of-
+distribution detection in segmentation.
+In Advances
+in Neural Information Processing Systems (NeurIPS),
+2023.
+[16] Zhitong Gao, Bingnan Li, Mathieu Salzmann, and Xum-
+ing He.
+Generalize or detect?
+towards robust se-
+mantic segmentation under multiple distribution shifts.
+In Advances in Neural Information Processing Systems
+(NeurIPS), 2024.
+[17] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are
+we ready for autonomous driving?
+the KITTI vision
+benchmark suite. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition (CVPR),
+pages 3354–3361, 2012.
+[18] Grci´c et al. Hybrid open-set segmentation with synthetic
+negative data. arXiv:2301.08555, 2023.
+[19] Agrim Gupta, Piotr Dollar, and Ross Girshick. LVIS: A
+dataset for large vocabulary instance segmentation. In
+Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 5092–
+5101, 2019.
+[20] Hendrycks et al. Scaling out-of-distribution detection for
+real-world settings. In ICML, 2022.
+[21] Xun Huang and Serge Belongie. Arbitrary style transfer
+in real-time with adaptive instance normalization. In Pro-
+ceedings of the IEEE International Conference on Com-
+puter Vision (ICCV), 2017.
+[22] Jung et al. Standardized max logits: A simple yet effec-
+tive approach for identifying unexpected road obstacles
+in urban-scene segmentation. In ICCV, 2021.
+[23] Alina Kuznetsova, Hassan Rom, Neil Alldrin, Jasper Ui-
+jlings, Ivan Krasin, Jordi Pont-Tuset, Shahab Kamali,
+Stefan Popov, Matteo Malloci, Tom Duerig, and Vittorio
+Ferrari. The open images dataset v4: Unified image clas-
+sification, object detection, and visual relationship detec-
+tion at scale. International Journal of Computer Vision
+(IJCV), 128(7):1956–1981, 2020.
+[24] Lee et al.
+Flowclas:
+Enhancing normalizing flow
+via contrastive learning for anomaly segmentation.
+arXiv:2411.19888, 2024.
+[25] Liang et al.
+Open-vocabulary semantic segmentation
+with mask-adapted clip. In CVPR, 2023.
+[26] Lin et al. Microsoft coco: Common objects in context.
+In Proceedings of the European Conference on Computer
+Vision (ECCV), 2014.
+[27] Lis et al. Detecting the unexpected via image resynthesis.
+In ICCV, 2019.
+[28] Roozbeh Mottaghi, Xianjie Chen, Xiaobai Liu, Nam-
+Gyu Cho, Seong-Whan Lee, Sanja Fidler, Raquel Ur-
+tasun, and Alan Yuille. The role of context for object
+detection and semantic segmentation in the wild. In Pro-
+ceedings of the IEEE conference on computer vision and
+pattern recognition (CVPR), pages 891–898, 2014.
+[29] Nayal et al. Rba: Segmenting unknown regions rejected
+by all. In ICCV, 2023.
+[30] Gerhard Neuhold, Tobias Ollmann, Samuel Rota Bul`o,
+and Peter Kontschieder. The Mapillary Vistas dataset for
+semantic understanding of street scenes. In Proceedings
+of the IEEE International Conference on Computer Vi-
+sion (ICCV), pages 4990–4999, 2017.
+[31] Radford et al. Learning transferable visual models from
+natural language supervision. In 38th ICML, 2021.
+[32] Rai et al. Mask2anomaly: Mask transformer for univer-
+sal open-set segmentation. In ICCV, 2023.
+[33] Klara Reichard, Nikolas Brasch, Nassir Navab, and Fed-
+erico Tombari.
+Language-guided open-world anomaly
+segmentation. arXiv preprint arXiv:2512.01427, 2025.
+22
+
+
+[34] Christos Sakaridis, Dengxin Dai, and Luc Van Gool.
+Acdc: The adverse conditions dataset with correspon-
+dences for semantic driving scene understanding. In Pro-
+ceedings of the IEEE/CVF International Conference on
+Computer Vision (ICCV), 2021.
+[35] Manuel Schwonberg and Hanno Gottschalk.
+Domain
+generalization for semantic segmentation:
+A survey.
+In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR) Work-
+shops, 2025.
+[36] Yu Tian, Yuyuan Liu, Guansong Pang, Fengbei Liu,
+Yuanhong Chen, and Gustavo Carneiro.
+Pixel-wise
+energy-biased abstention learning for anomaly segmen-
+tation on complex urban driving scenes.
+In European
+Conference on Computer Vision (ECCV), pages 246–
+263. Springer, 2022.
+[37] Zhixiang Wei, Lin Chen, Yi Jin, Xiaoxiao Ma, Tianle
+Liu, Pengyang Ling, Ben Wang, Huaian Chen, and Jinjin
+Zheng. Stronger, fewer, & superior: Harnessing vision
+foundation models for domain generalized semantic seg-
+mentation. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR),
+2024.
+[38] Xu et al. Side adapter network for open-vocabulary se-
+mantic segmentation. In CVPR, 2023.
+[39] Qihang Yu, Ju He, Xueqing Deng, Xiaohui Shen, and
+Liang-Chieh Chen.
+Convolutions die hard:
+Open-
+vocabulary segmentation with single frozen convolu-
+tional clip. In Advances in Neural Information Process-
+ing Systems (NeurIPS), 2023.
+[40] Yuyang Zhao, Zhun Zhong, Na Zhao, Nicu Sebe, and
+Gim Hee Lee.
+Style-hallucinated dual consistency
+learning for domain generalized semantic segmentation.
+In European Conference on Computer Vision (ECCV).
+Springer, 2022.
+[41] Zheng et al.
+Segmenting objectiveness and task-
+awareness unknown region for autonomous driving. In
+33rd ACM Int. Conf. on Multimedia (MM ’25), 2025.
+[42] Zhong et al. Vl4ad: Vision-language models improve
+pixel-wise anomaly detection. In ECCV 2024 Workshop
+on Vision-Centric Autonomous Driving, 2024.
+[43] Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela
+Barriuso, and Antonio Torralba. Scene parsing through
+ade20k dataset. In Proceedings of the IEEE conference
+on computer vision and pattern recognition (CVPR),
+pages 633–641, 2017.
+23

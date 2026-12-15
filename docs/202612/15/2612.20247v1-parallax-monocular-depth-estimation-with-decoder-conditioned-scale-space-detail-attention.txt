@@ -1,0 +1,1451 @@
+1
+Parallax: Monocular Depth Estimation with
+Decoder-Conditioned Scale-Space Detail Attention
+Lovejeet Matharu
+Abstract—Monocular depth estimation aims to recover the spatial
+structure of a scene from a single RGB image. Changes in
+lighting, weather, and surface appearance can make the same
+geometry look very different. In this paper, I introduce Parallax,
+a model for monocular relative depth estimation across diverse
+indoor and outdoor environments. Parallax integrates interme-
+diate features from a frozen DINOv2 transformer at four levels
+of a convolutional encoder. I propose scale-space detail attention
+(SSDA), a mechanism that uses decoder context to select among
+several spatial scales at each skip connection. This design allows
+the decoder to draw on scene context when reconstructing fine
+structures and object boundaries. Training combined measured
+depth, synthetic geometry, and teacher-generated targets for real
+photographs, with over nine million images across development
+stages. The objective combines masked absolute error, depth-
+gradient matching, and structural similarity. In qualitative tests
+during development, Parallax produced coherent depth maps for
+daytime and nighttime scenes, including photographs taken in
+rain. Predictions placed the sky behind foreground objects and
+distinguished the outlines of glass and reflective surfaces. These
+observations illustrate how scene layout and local detail can be
+recovered together under varied imaging conditions.
+Index Terms—Monocular relative depth estimation, depth bound-
+aries, attention, feature fusion, pseudo-labeling.
+I. INTRODUCTION
+A road can look very different in daylight, at night, and after
+rain. Lane markings fade in low light, headlights introduce
+bright reflections, and wet pavement can mirror buildings or
+the sky. Yet the spatial relationships that matter for depth
+estimation remain the same. A nearby vehicle still lies in front
+of the buildings, and the road still recedes toward the horizon.
+A general-purpose monocular depth model should preserve
+these relationships as the appearance of the scene changes.
+The problem extends beyond changes in illumination. Indoors,
+a glass door may reveal a room behind it while reflecting
+objects in front of it. Outdoors, a region of sky may offer
+almost no texture from which to infer distance. In both cases,
+local appearance alone provides an ambiguous depth cue. The
+surrounding scene can help determine which surfaces are in
+front, which are farther away, and where one ends and another
+begins. A single relative-depth score per pixel can represent
+a chosen surface, but it cannot describe every layer visible
+through glass.
+Parallax estimates relative depth from one RGB photograph.
+Its goal is to recover the broad layout of a scene, the ordering
+of objects within it, and the fine structures that separate them.
+These properties matter at different scales. A depth-based
+view shift depends on the ordering of entire surfaces, whereas
+blurring the background can reveal even a small displacement
+of an object contour. For a vertical depth step of height ∆
+spanning the full height of an image of width W, a horizontal
+displacement of k pixels contributes |k|∆/W to the mean
+absolute error when both steps lie inside the image. A visually
+conspicuous error can therefore have little effect on the average
+score.
+I use a U-Net [1] with a frozen DINOv2-Small transformer [2]
+to combine scene context with local spatial detail. Four learned
+projections inject transformer features into the convolutional
+encoder. During reconstruction, the decoder uses its coarser
+features to determine how much context to draw from each
+skip connection. I call this operation scale-space detail atten-
+tion (SSDA). Its parallel convolutions operate on the same grid
+but sample their surroundings at different intervals. This lets
+the network use context when deciding whether a visible line
+marks a change in depth or a change in surface appearance.
+The choice of supervision also affects transfer across en-
+vironments. Measured depth provides direct observations of
+real scenes, rendered geometry supplies dense targets, and
+teacher predictions extend supervision to photographs for
+which measured depth is unavailable. I combined these sources
+in stages to broaden the range of objects, layouts, and imaging
+conditions seen during development. The qualitative analysis
+examines how these cues appear in individual predictions.
+Establishing accuracy across lighting and weather conditions
+requires independent depth measurements for each condition.
+My contributions are
+1) a hybrid encoder that combines four intermediate DI-
+NOv2 representations with a full-resolution convolu-
+tional path for relative depth estimation,
+2) a decoder-conditioned attention mechanism that selects
+spatial scales for skip features, together with an analysis
+of its gradients and computational cost,
+3) a staged training approach combining geometric and
+teacher-generated supervision under an explicit relative-
+depth convention, and
+4) a distributed implementation and a qualitative study of
+scene layout, object ordering, and fine detail across
+varied environments.
+II. RELATED WORK
+A. Depth Discontinuities and Supervision
+Koch et al. [3] introduced criteria for examining depth bound-
+aries separately from global prediction error. SharpNet [4]
+predicts occluding contours and surface normals alongside
+depth and encourages consistency among these outputs. Depth
+Pro [5] also evaluates the sharpness of predicted boundaries.
+Parallax predicts one scalar field. Its boundary supervision
+arXiv:2612.20247v1  [cs.CV]  12 Dec 2026
+
+
+2
+comes from spatial derivatives of the target depth, so it requires
+no separate contour labels.
+MiDaS [6] addresses the difficulty of combining depth su-
+pervision across datasets through objectives that account for
+differences in scale and offset. Depth Anything V2 [7] com-
+bines precise synthetic supervision with pseudo-labels for real
+photographs. In Parallax, target preparation determines the
+numerical scale before training. The loss then compares scores
+directly. This makes the direction and normalization of each
+source part of the learning problem.
+B. Feature Fusion and Skip Attention
+Dense Prediction Transformers [8] reassemble intermediate
+token sequences into spatial features for dense decoding.
+Parallax projects these features into a trainable convolutional
+encoder. An addition at an intermediate level affects both
+the corresponding skip and the deeper features produced by
+subsequent pooling. Zero-initialized projections, also used to
+connect networks in ControlNet [9], allow a new branch to
+start with zero contribution.
+Attention U-Net [10] uses coarse context to gate encoder
+features. Dilated convolutions [11] and atrous spatial pyramid
+pooling [12] provide multiple spatial supports. Squeeze-and-
+excitation [13] uses pooled descriptors to recalibrate chan-
+nels, and selective kernels [14] introduce competition among
+branches. SSDA draws its selection weights from the decoder
+while applying the branches to the encoder. The mixed re-
+sponse helps construct a mask. The tensor sent to the decoder
+retains a direct path from the original encoder feature.
+Table I compares the information used to construct each
+attention or fusion operation. The distinction matters at a skip
+connection because the decoder already contains information
+from deeper levels, whereas the encoder retains the spatial
+resolution needed to locate a boundary.
+III. PROBLEM FORMULATION AND LEARNING STRATEGY
+For a color image I ∈[0, 1]H×W ×3, Parallax predicts a scalar
+field
+ˆ︁Q = fΘ(I; Φ) ∈[0.5, 10]H×W .
+(1)
+The parameters Φ belong to the frozen transformer. The
+trainable parameters Θ include the convolutional encoder and
+decoder, feature projections, attention modules, and output
+head. The desired ordering is ˆqi > ˆqj when the surface at
+pixel i is closer to the camera than the surface at pixel j.
+The output also encodes the spacing between scores within an
+image. Recovering this spacing is a stronger requirement than
+ranking pixels alone.
+A training example pairs I with a prepared target Q. For
+measured or rendered depth D, I write Q = ND(D). For
+teacher T, the target is Q = NT (T(I)). The two transforma-
+tions account for the direction and range of the source maps.
+In particular, a teacher that already assigns larger values to
+nearer surfaces needs a different transformation from a sensor
+that reports distance.
+Let Ds denote the prepared pairs available in stage s. The
+empirical objective at that stage is
+ˆ︁Rs(Θ; Φ) =
+1
+|Ds|
+∑︂
+(I,Q)∈Ds
+L
+(︁
+Q, fΘ(I; Φ)
+)︁
+.
+(2)
+Training minimizes (2) over Θ with Φ fixed. When successive
+stages share parameters, the later stage can start from the
+preceding weights. This sequence differs from training on
+a fixed mixture of all sources. For instance, a late stage
+containing only photographic pseudo-labels supplies no direct
+gradient from an earlier geometric target.
+The transformer and the depth teachers play different roles
+in this formulation. DINOv2 provides features each time the
+model runs. The teachers supply offline labels and are absent
+from the student forward pass. Consequently, changing a
+teacher changes the targets used for optimization, whereas
+changing the frozen backbone changes the representation used
+at inference.
+IV. DATA AND TARGET REPRESENTATION
+A. Progressive Training Data
+Table II summarizes the eight datasets used across the training
+stages. The reported counts total approximately 9.24 million
+images, excluding transformer pretraining. SceneNet RGB-D
+supplied just over half of this total. The four photographic
+datasets together contributed approximately 3.96 million im-
+ages with teacher-generated depth. The counts describe the
+combined training collection across stages and do not account
+for repeated passes over the same images.
+I used Depth Anything V2 [7] as the principal teacher and
+Depth Pro [5] for a smaller auxiliary set of approximately
+8,000 images. Open Images V7 and Places365 serve comple-
+mentary purposes. Selecting photographs by object category
+changes which foreground subjects appear in the data. Se-
+lecting them by scene category changes the spatial context in
+which those subjects appear. For instance, the same type of
+vehicle can occupy much of the frame in a garage or a small
+part of a distant street.
+Table III summarizes the development sequence. I also ex-
+perimented with MegaDepth [24] during early development
+of Model 2. The rows describe changes in both architecture
+and data, so comparisons between them cannot isolate a single
+intervention.
+B. Paired Augmentation in Early Experiments
+An earlier NYU Depth V2 pipeline first cropped a 426 × 560
+region at offset (44, 40) when the input dimensions allowed
+it. With probability 0.9, it enlarged the pair by a random
+factor in [1.05, 1.15] and took a shared random crop. RGB
+values were interpolated bilinearly, while depth used nearest-
+neighbor sampling to avoid averaging across a discontinuity.
+A horizontal flip with probability 0.5 acted on both arrays.
+Sampling these transformations jointly keeps the projected
+location of a boundary consistent between image and target.
+Brightness, contrast, saturation, and hue perturbations acted
+on RGB alone. The contrast and saturation factors lay in
+
+
+3
+TABLE I
+HOW PARALLAX USES ESTABLISHED ATTENTION AND FEATURE FUSION MECHANISMS.
+Mechanism
+Operation in the cited work
+Use in Parallax
+Attention U-Net [10]
+A coarse gating signal modulates the encoder skip.
+A second logit from the full skip grid refines the spatial gate
+before the sigmoid.
+Selective kernels [14]
+Aggregated branch features determine a softmax
+over receptive fields.
+The coarser decoder state determines the scale weights applied
+to encoder features.
+Atrous pooling [12]
+Parallel filters sample context at several dilation
+rates.
+The branch mixture contributes to a scalar mask that controls
+a residual correction.
+DPT [8]
+Reassembled tokens supply spatial features for dense
+decoding.
+Projected tokens enter the convolutional encoder before sub-
+sequent pooling and skip processing.
+TABLE II
+NUMBER OF IMAGES USED FOR TRAINING FROM EACH DATASET, IMAGE CONTENT, AND THE ROLE OF EACH DATASET IN DEPTH ESTIMATION.
+Dataset
+Images
+Image content
+Role in depth estimation
+Measured depth
+NYU Depth V2 [15]
+52,000
+Indoor RGB-D views of homes and offices.
+Learn the relative positions of furniture, walls, and
+floors.
+DIODE [16]
+∼25,000
+Indoor and outdoor photographs with laser-
+scanned depth.
+Extend measured supervision to outdoor structures
+at greater distances.
+ScanNet [17]
+∼200,000
+RGB-D frames of rooms viewed from multiple
+camera positions.
+Capture changes in perspective and occlusion
+across indoor views.
+Rendered depth
+SceneNet RGB-D [18]
+∼5,000,000
+Synthetic views of furnished rooms with dense
+depth maps.
+Learn planar surfaces and depth transitions at
+object contours.
+Teacher-generated depth
+COCO 2017 [19]
+∼160,000
+Everyday scenes with overlapping people, ani-
+mals, and objects.
+Separate foreground objects from partially oc-
+cluded backgrounds.
+Google Landmarks Dataset
+v2 [20]
+1,500,000
+Buildings, monuments, and natural landmarks
+seen from varied viewpoints.
+Relate nearby objects to distant structures in large
+outdoor scenes.
+Places365 [21]
+1,200,000
+Photographs from 365 scene categories, includ-
+ing cities, forests, and deserts.
+Broaden coverage of spatial layouts from enclosed
+interiors to open landscapes.
+Open Images V7 [22], [23]
+∼1,100,000
+Cluttered scenes containing people, vehicles,
+animals, and vegetation.
+Vary foreground shapes, sizes, and the contexts in
+which they appear.
+Total
+∼9.24 M
+Combined count across the eight sources, rounded.
+[0.9, 1.1], and the maximum hue shift was 0.02. The brightness
+adjustment of at most 0.1 preceded division by 255, so
+its maximum change on the unit scale was 0.1/255. These
+settings describe the early augmentation experiment. The later
+input pipeline reads prepared image–target pairs directly.
+C. Geometric Targets and Relative Scale
+Let di denote a geometric depth that increases with distance,
+with dmin and dmax the per-image extrema on valid pixels.
+One way to express the convention that nearer points receive
+higher scores is
+qi = 0.5 + 9.5
+dmax −di
+dmax −dmin + ϵ.
+(3)
+Here ϵ > 0 stabilizes division. A constant map receives
+the lower bound. This transformation reverses a linear depth
+scale. Taking the reciprocal 1/di would give different spacings
+between surfaces, even though it would induce the same
+ordering.
+For a nonconstant map, neglecting ϵ and holding the valid set
+fixed, a change of units and origin d′
+i = adi + b with a > 0
+leaves the target unchanged because
+d′
+max −d′
+i
+d′max −d′
+min
+=
+a(dmax −di)
+a(dmax −dmin) =
+dmax −di
+dmax −dmin
+.
+(4)
+The normalization removes the two parameters required to
+recover physical distances. It also couples the target at each
+pixel to both extrema. For two surfaces separated by a fixed
+depth difference, doubling the image depth range halves their
+score difference. A single distant outlier can therefore weaken
+the gradient target at an otherwise unchanged foreground
+boundary.
+D. Offline Teacher Supervision
+Teacher outputs that already increase toward the camera re-
+quire an order-preserving transformation. For example, the
+Landmarks pipeline uses the relative-depth mode of Depth
+Anything V2 Base on a 518 × 518 view. After resizing the
+teacher map t to 256 × 256, it stores
+qT
+i = 0.5 + 9.5
+ti −tmin
+tmax −tmin + 10−7 .
+(5)
+In this pipeline, the teacher processes batches of photographs
+and writes paired arrays for later student training. The Land-
+
+
+4
+TABLE III
+DEVELOPMENT SEQUENCE AND THE PURPOSE OF EACH CHANGE. THE LAST ROW DESCRIBES A COMPARISON VARIANT.
+Stage
+Change
+Purpose
+Baseline
+Attention U-Net on NYU Depth V2
+Establish dense reconstruction from measured indoor depth.
+SSDA
+Wider convolutional blocks, revised skips, and additional
+RGB-D sources
+Condition the processing of fine detail on the coarser decoder
+state.
+Synthetic data
+Rendered RGB and depth pairs from SceneNet RGB-D
+Study depth transitions using geometry available directly from
+rendered scenes.
+Photo supervision
+Teacher targets for COCO and Google Landmarks Dataset
+v2, then Open Images V7 and Places365
+Extend coverage to new object categories, outdoor structures,
+and scene types.
+DINOv2 fusion
+Initial deep feature fusion followed by four encoder pro-
+jections
+Supply context to both deeper encoder features and interme-
+diate skips.
+DINOv3 comparison
+Alternative frozen features with the same decoder design
+Examine how the backbone choice affects average error and
+the appearance of contours.
+marks preparation grouped up to 3,500 source paths per chunk.
+One Open Images selection requested 250,000 images contain-
+ing selected object categories. A sampling request describes
+the intended selection and does not establish how many distinct
+images passed decoding and filtering.
+Equations (3) and (5) share a range but have opposite slopes
+with respect to their inputs. The early NYU preparation
+retained the direction of the source depth. Equation (3) il-
+lustrates how to reverse that direction when a larger score
+should indicate a nearer point. A simple consistency check
+is to choose a pair of pixels with known foreground and
+background order and verify the sign of their score difference
+after conversion. Even when this check passes, a nonlinear
+teacher response can change the magnitude of the gradients
+used for supervision. The preparation of earlier sources varied,
+which limits direct comparisons across stages.
+E. Boundary Quality of the Targets
+During development, predictions from the early RGB-D stages
+appeared smoother at some contours than predictions from
+later stages using synthetic and teacher supervision. Several
+mechanisms could account for the difference. Missing mea-
+surements can remove supervision at an occlusion, and a small
+registration error can place a valid depth step on the wrong side
+of a color edge. Rendering avoids sensor registration errors but
+does not prevent interpolation during resizing. A teacher can
+produce a visually sharp step at an incorrect location. These
+mechanisms motivate examining how the loss treats both the
+position and amplitude of a transition.
+V. PARALLAX ARCHITECTURE
+A single RGB photograph supplies both branches of Parallax.
+The convolutional path preserves the input dimensions at its
+output. Figure 1 shows the connections, and Table IV gives
+the tensor sizes for the selected architecture.
+A. Convolutional Encoder
+Each convolutional block applies two same-padded 3 × 3
+convolutions, each followed by batch normalization (BN) and
+a rectified linear unit (ReLU). Between blocks, 2 × 2 max
+pooling halves the spatial dimensions. Spatial dropout then
+drops entire feature channels with probabilities 0.1, 0.2, 0.3,
+TABLE IV
+ENCODER DIMENSIONS AT BOTH SPATIAL RESOLUTIONS. THE LAST
+COLUMN GIVES THE TRANSFORMER BLOCK USED AT EACH LEVEL.
+Level
+256 grid
+512 grid
+Channels
+Block
+Encoder 1
+2562
+5122
+96
+—
+Encoder 2
+1282
+2562
+192
+3
+Encoder 3
+642
+1282
+384
+6
+Encoder 4
+322
+642
+768
+9
+Bottleneck
+162
+322
+1024
+12
+and 0.5 from the shallowest to the deepest encoder level. The
+first block preserves a full-resolution convolutional skip.
+Let Ej denote the two-convolution block at level j, P max
+pooling, and Dj spatial dropout. I distinguish the convolutional
+output Cj from the feature Xj after transformer fusion. The
+encoder features follow the recurrence
+X1 = C1 = E1(I),
+(6)
+Cj+1 = Ej+1
+(︁
+Dj(P(Xj))
+)︁
+,
+1 ≤j ≤4.
+(7)
+The feature Xj branches before pooling. One copy supplies the
+skip at its native resolution, and the other advances through (7).
+The deepest block produces C5 at one sixteenth of the input
+height and width.
+B. Token Reassembly and Feature Fusion
+The frozen DINOv2-Small branch supplies the outputs of
+blocks k ∈{3, 6, 9, 12}. Its patch size is 14 × 14 [25].
+The feature extractor uses the last 1,296 tokens of each
+sequence, excluding the prefix token, and reshapes them into
+a 36×36×384 tensor Fk. The embedding grid corresponds to
+504 × 504 pixels of complete patches. Thus, all four features
+have the same native spatial resolution. Their different depths
+in the transformer determine how many blocks have processed
+each descriptor.
+For transformer block k, let Zk contain n0 prefix tokens
+followed by hpwp patch tokens of width d. The class token
+and any register tokens have no individual patch location. With
+zero-based indexing and row-major patch order, reassembly is
+Fk[u, v, :] = Zk[n0 + uwp + v, :],
+(8)
+where 0 ≤u < hp and 0 ≤v < wp. For the selected DINOv2
+branch, hp = wp = 36 and d = 384. The DINOv3 comparison
+
+
+5
+Fig. 1. Parallax encoder (left), bottleneck (bottom), and decoder (right). Blue bars represent convolutional layers, and the numbers give channel counts. Black
+arrows mark additive fusion of projected DINOv2 features. Each red circle receives a horizontal skip and a signal from the next coarser level. The decoder
+concatenates the SSDA output with its upsampled features. The final single-channel prediction head is omitted.
+computes the grid from the image dimensions and patch size
+and removes the class and register tokens before reshaping.
+At levels j = 2, . . . , 5, the encoder combines the two repre-
+sentations by addition,
+Xj = Cj + Pj
+(︁
+Rj(F3(j−1))
+)︁
+,
+(9)
+where Rj performs bilinear resizing to the grid of Cj and Pj
+is a learned 1×1 convolution. The next encoder block receives
+the pooled and regularized Xj. Resizing a coarse token grid
+can supply context to a fine grid, but it cannot recover within-
+patch detail lost during tokenization. The full-resolution skip
+provides a separate source of that detail.
+C. Zero-Initialized Adapters
+The kernel and bias of each new projection start at zero. To
+see why the projection can still learn, write Pj(f) = Wjf +bj
+and let δp be the loss gradient at position p of Xj. For the
+resized feature vector fp, the kernel gradient is
+∂L
+∂Wj
+=
+∑︂
+p
+δpf T
+p ,
+∂L
+∂bj
+=
+∑︂
+p
+δp.
+(10)
+Neither expression contains a factor of Wj. A new adapter
+therefore contributes zero on its first forward pass but can
+receive a nonzero gradient on its first backward pass. The
+feature extractor stays frozen. At a resolution of hj × wj with
+output width cj, projecting the resized descriptors requires
+hjwjdcj multiply–accumulates. The four DINOv2 projections
+together contain (384+1)(192+384+768+1024) = 911,680
+weights and biases, independent of the destination grid sizes.
+D. Recursive Decoding and Prediction
+Set the initial decoder state to Y5 = X5. At levels j =
+4, 3, 2, 1, the decoder uses the recurrence
+Gj = ReLU(BN(Vj ∗Yj+1)),
+(11)
+X′
+j = SSDAj(Xj, Gj),
+(12)
+Uj = ReLU(Kj ∗U2(Yj+1)),
+(13)
+Yj = Bj([Uj, X′
+j]).
+(14)
+Here Vj is a 1 × 1 projection, U2 doubles each spatial dimen-
+sion by bilinear interpolation, and Kj is a 3 × 3 convolution.
+Brackets denote channel concatenation. The two-convolution
+block Bj maps the concatenated tensor back to the width of
+Xj. The gate Gj comes from the state before upsampling, so
+its spatial dimensions are half those of the skip.
+A 1 × 1 convolution maps Y1 to a scalar logit zi at each pixel
+i. The output activation
+ˆqi = 5.25 + 4.75 tanh(zi)
+(15)
+
+
+6
+maps the prediction to the target interval. Its derivative is
+∂ˆqi
+∂zi
+= 4.75
+(︁
+1 −tanh2(zi)
+)︁
+.
+(16)
+The slope is largest at the midpoint of the score range and
+approaches zero near either bound. For the same upstream
+gradient, a saturated prediction therefore sends a smaller
+gradient to the final convolution.
+VI. SCALE-SPACE DETAIL ATTENTION
+Consider a skip X of size h × w × C and its gating feature
+G of size (h/2) × (w/2) × C. SSDA uses G twice. Its spatial
+arrangement guides a coarse map of relevant locations, and
+its channel averages guide the selection of spatial scales. Both
+paths contribute logits to a single mask at the resolution of X.
+A. Coarse Spatial Context
+A stride-two 1×1 convolution θ samples X on the grid of G.
+A second 1 × 1 convolution ϕ projects G to the same width.
+After addition and rectification, a scalar projection ψ produces
+a one-channel map on the coarse grid,
+S = Unn
+(︁
+ψ
+(︁
+ReLU(θ(X) + ϕ(G))
+)︁)︁
+.
+(17)
+Nearest-neighbor upsampling Unn replicates each logit over
+a 2 × 2 region. Consequently, this path alone assigns the
+same logit to all four positions. A second path can distinguish
+positions within that region.
+B. Channel-Wise Selection of Spatial Support
+Four parallel 3 × 3 convolutions operate directly on X. For
+dilation r ∈R = {1, 2, 4, 8}, the branch output is
+Hr = ReLU(BNr(Kr ∗r X)) ,
+(18)
+where ∗r denotes convolution with dilation r and padding that
+preserves the grid. Each branch returns C channels. The nine
+samples of a kernel span 2r + 1 positions along each axis,
+giving widths of 3, 5, 9, and 17 grid cells. These are spans
+of sparse kernels. Even the widest branch samples only nine
+locations per input channel at an interior pixel.
+Global average pooling of G produces a vector g of length C.
+Two affine layers, with a ReLU between them, map g through
+a hidden width of C/4 to 4C logits. Reshaping gives a matrix
+ℓ∈R4×C. For channel c at position p,
+ar,c =
+exp(ℓr,c)
+∑︁
+s∈R exp(ℓs,c),
+(19)
+Dp,c =
+∑︂
+r∈R
+ar,cHr,p,c.
+(20)
+The softmax runs over scales separately for each channel.
+Because the coefficients are positive and sum to one, the
+mixture satisfies
+min
+r∈R Hr,p,c ≤Dp,c ≤max
+r∈R Hr,p,c.
+(21)
+This bound applies before projection to a scalar logit. The
+coefficients can vary between images and channels. Within a
+single channel of one image, every position uses the same four
+coefficients.
+C. Learning to Select a Scale
+Holding the branch responses fixed, the derivative of the
+softmax with respect to a logit for scale s is
+∂ar,c
+∂ℓs,c
+= ar,c(1[r = s] −as,c).
+(22)
+Substitution into (20) gives
+∂Dp,c
+∂ℓs,c
+= as,c(Hs,p,c −Dp,c).
+(23)
+Thus a branch can change the mixture only where it differs
+from the weighted response. If all four branches agree at a lo-
+cation, adjusting the scale logits cannot change that location’s
+response. For the loss of one image, the shared weights give
+∂L
+∂ℓs,c
+= as,c
+∑︂
+p
+∂L
+∂Dp,c
+(Hs,p,c −Dp,c).
+(24)
+Two locations can contribute gradients of opposite sign. For
+example, a wide support may help estimate the interior of
+a large surface while mixing responses from opposite sides
+of a thin object. The pooled selector must reconcile these
+contributions within a channel. The spatial path can still vary
+its response locally.
+D. Residual Modulation
+A learned 1 × 1 projection ρ reduces D to one logit per
+location. The complete transformation is
+Ap = σ(Sp + ρ(Dp)) ,
+(25)
+X′
+p = BN(Xp + Po(ApXp)) ,
+(26)
+where σ is the logistic sigmoid and Po is a 1 × 1 convolution
+with C outputs. The decoder receives X′. While the scale
+weights vary by channel, Ap is a single scalar shared by all
+channels. For neighboring pixels within one replicated cell of
+S, the difference in their pre-sigmoid logits comes entirely
+from ρ(Dp). Thus, even a contour narrower than a coarse cell
+can affect the mask.
+Writing Po(v) = Wov + bo makes the residual behavior
+explicit. Before normalization, the transformed feature is
+(IC +ApWo)Xp+bo, where IC is the identity matrix. A small
+gate weakens the learned channel transformation while leaving
+the additive path from Xp intact. A large gate can amplify or
+attenuate individual components through Wo. Thus, the mask
+measures the strength of a learned correction. It has no direct
+interpretation as the probability of a depth edge.
+E. Gradient Flow Through the Residual Path
+Let ¯Xp denote the feature immediately before the final BN
+in (26). Holding G fixed, the partial Jacobian between output
+position p and input position q is
+∂¯Xp
+∂Xq
+= 1[p = q](IC + ApWo) + (WoXp)(∇XqAp)T. (27)
+The first term includes the identity contribution of the residual
+path. The second term describes how an input location can
+affect a different output location through the gate. This term
+
+
+7
+can be nonzero even when p̸ = q, since a dilated filter at p
+may sample Xq. The full network also has derivatives through
+G and the final normalization. Equation (27) describes the
+local skip transformation and gives no guarantee about the
+magnitude of gradients through the entire network.
+F. Computational Cost
+At each level the four branches contain 36C2 kernel weights
+and require 36hwC2 multiply–accumulates (MACs) under
+dense convolution counting. Between consecutive encoder
+levels, the area falls by four and the channel count doubles.
+These effects cancel in the MAC count. Thus each level
+contributes the same number of MACs, although the deepest
+skip contains the most weights.
+Across the four skips, the dilated kernels alone contain ap-
+proximately 28.2 million weights and require 347.9 billion
+MACs for a 512 × 512 image. Halving both input dimensions
+reduces this count to 87.0 billion MACs without changing the
+kernels. These analytical counts exclude the gating projections,
+normalization, encoder, decoder, and transformer. All four
+branches run before selection, even if one weight dominates.
+VII. TRAINING OBJECTIVE
+A. Pixel, Gradient, and Structural Terms
+For a target Q and prediction ˆ︁Q, let Mi = 1[qi > 0] and
+N = ∑︁
+i Mi+ϵ. Define the masked residual E = M⊙( ˆ︁Q−Q),
+with ⊙denoting element-wise multiplication. The pixel and
+gradient terms are
+Lpix = ∥E∥1
+N
+,
+(28)
+Lgrad = ∥Kx ∗E∥1 + ∥Ky ∗E∥1
+2N
+,
+(29)
+The norms sum absolute values over the image. Kx and Ky
+are the horizontal and vertical Sobel filters. The denominator
+in (29) averages over the two directions. The structural term
+uses the same pair of masked maps.
+For the structural term, let s be the mean structural similarity
+(SSIM) [26] of M ⊙Q and M ⊙ˆ︁Q. The per-image objective
+is
+Lstr = clip[0,1]
+(︁
+(1 −s)/2
+)︁
+,
+(30)
+L = 0.3Lpix + 1.7Lgrad + 24Lstr.
+(31)
+The three coefficients apply to different numerical scales. Their
+values alone do not specify the share of the gradient that each
+term contributes during training.
+B. Absolute Error and the Earlier Reverse Huber Loss
+The pixel term in (31) is masked mean absolute error (MAE).
+Earlier experiments used the reverse Huber penalty [27], which
+assigns a quadratic penalty to large residuals. The absolute
+penalty has constant slope magnitude away from zero. For a
+nonzero error ei = ˆqi −qi, the pixel term gives
+∂Lpix
+∂ˆqi
+= Mi
+N sign(ei).
+(32)
+By comparison, the reverse Huber (BerHu) penalty with
+threshold c > 0 is
+ρc(e) =
+{︄
+|e|,
+|e| ≤c,
+(e2 + c2)/(2c),
+|e| > c.
+(33)
+For |e| > c its derivative is e/c. A badly misplaced foreground
+surface can therefore exert greater influence under BerHu than
+under MAE. This distinction matters for pseudo-labels because
+a large discrepancy can arise from an incorrect teacher target.
+BerHu remains useful as a diagnostic in development, but it
+contributes no separate term to (31).
+C. Signed Depth Gradients
+Up to the choice of axis orientation, the Sobel kernels are
+Kx =
+⎡
+⎣
+−1
+0
+1
+−2
+0
+2
+−1
+0
+1
+⎤
+⎦,
+Ky = KT
+x .
+(34)
+Linearity makes (29) equivalent to subtracting the corre-
+sponding signed derivatives of the masked maps. A constant
+prediction offset on a fully valid region contributes to the
+pixel term but vanishes under interior differentiation. Moving
+a depth step creates a mismatch at both its original and its
+predicted location. This term therefore penalizes misplaced
+transitions without requiring the prediction to follow every
+RGB edge. For example, if a predicted step has the correct
+location and magnitude but its foreground and background are
+reversed, its gradient has the opposite sign. Comparing only
+gradient magnitudes would miss this error. The component-
+wise difference in (29) penalizes it.
+D. Structural Similarity and Masking
+For corresponding windows x and y, let µx, µy be the local
+means, σ2
+x, σ2
+y the variances, and σxy the covariance. The local
+score is
+SSIM(x, y) =
+(2µxµy + C1)(2σxy + C2)
+(µ2x + µ2y + C1)(σ2x + σ2y + C2).
+(35)
+The scalar s in the structural term averages these values
+over windows. SSIM uses an 11 × 11 Gaussian window with
+standard deviation 1.5 and stabilization constants (0.01L)2 and
+(0.03L)2 [28]. The specified range argument L = 100 gives
+constants of 1 and 9, although the score interval spans only 9.5.
+These constants reduce sensitivity to small changes in local
+statistics, particularly in low-contrast regions. The coefficient
+24 must therefore be interpreted together with L.
+The positivity mask excludes zero targets from the pixel term.
+Sobel and SSIM still operate on neighborhoods that may
+contain masked pixels. If an invalid measurement was filled
+before normalization and received a positive score, the mask
+cannot identify it. A discontinuity introduced by filling or by a
+teacher can consequently influence the gradient term in exactly
+the same way as a true boundary. In particular, multiplying by
+M before taking derivatives can create a step at the boundary
+of a missing region. Retaining the original source mask would
+allow a separate validity test for each neighborhood.
+
+
+8
+TABLE V
+SETTINGS FOR THE 256 × 256 CONTINUATION STAGE. THE 512 × 512
+ARCHITECTURE IS DETAILED IN TABLE IV.
+Component
+Setting
+Image and target grids
+256 × 256
+Backbone view in DINOv3 test
+518 × 518
+Transformer blocks
+3, 6, 9, 12
+Backbone parameters
+Frozen
+Replicas / examples per replica
+8 / 5
+Global batch
+40
+Precision policy
+Mixed bfloat16
+Optimizer
+AdamW
+Learning rate / weight decay
+8 × 10−5 / 10−5
+MAE / Sobel / SSIM weights
+0.3 / 1.7 / 24
+SSIM range argument
+100
+E. Interpreting Teacher Agreement
+Let QT be a prepared teacher map and Q∗an independent
+reference in the same representation. On their common valid
+support, the triangle inequality gives
+∥ˆ︁Q −Q∗∥1 ≤∥ˆ︁Q −QT ∥1 + ∥QT −Q∗∥1.
+(36)
+Only the first term on the right is observable from the student
+and teacher alone. Applying the same fixed linear gradient
+operator to all three maps gives the corresponding statement
+for gradient error. A student can therefore match both the
+values and the sharp transitions of a teacher while inheriting
+its geometric mistakes. Independent depth measurements are
+needed to estimate that second source of error.
+VIII. TENSORFLOW AND TPU IMPLEMENTATION
+A. Distributed Execution
+Table V describes the continuation configuration. Model and
+optimizer variables are created within a TensorFlow TPU dis-
+tribution strategy. For R synchronous replicas and b examples
+per replica, the global batch contains B = Rb examples. The
+per-image objective in (31) gives the following batch mean for
+the empirical risk in (2),
+LB = 1
+Rb
+R
+∑︂
+r=1
+b
+∑︂
+n=1
+L(Qrn, ˆ︁Qrn).
+(37)
+Averaging the per-image ratios gives each image the same
+weight, even if the number of valid pixels varies. Pooling all
+residuals and dividing by the total valid count would instead
+give greater weight to densely labeled images. The custom loss
+returns a vector of per-image values. Equation (37) defines
+the intended mean, while the effective gradient scaling also
+depends on the distributed reduction applied by the training
+framework.
+B. Role of TPU Training
+The mixed bfloat16 policy uses reduced precision for eli-
+gible operations while typically retaining trainable variables
+in float32 [29]. Fixed-size batches allow the compiled com-
+putation to reuse the same tensor shapes across steps [30].
+Synchronous execution partitions the examples across replicas,
+with the replicas contributing gradients to a shared update.
+Each replica still evaluates the frozen transformer and all
+four dilated branches for its own images. This parallelism is
+intended to increase the number of examples processed per
+unit time. Estimating the speedup or its effect on prediction
+quality would require a matched hardware comparison.
+C. Data Preparation and Storage
+The input pipeline converts paired RGB and depth arrays into
+TFRecord shards. Each record keeps the photograph and its
+target together so that shuffling preserves their correspondence.
+Each TFRecord example stores three unsigned 8-bit color
+channels and one 16-bit floating-point depth channel. The
+uncompressed payload per pair is
+Bpair = HW(3 · 1 + 1 · 2) = 5HW bytes.
+(38)
+At 256 × 256, the payload is 327,680 bytes, compared with
+1,048,576 bytes for four float32 channels. At 512 × 512, it
+is 1,310,720 bytes in the packed representation. These sizes
+exclude record headers, shuffle buffers, and decoded tensors.
+The memory required for the accumulated records still grows
+with the number of examples even when raw archives are
+processed sequentially.
+D. Input Processing and Validation
+The input pipeline interleaves parallel record reads, shuffles
+the training stream, and repeats it across optimization steps.
+Parsing casts both arrays to float32 and divides the RGB values
+by 255. Prefetching overlaps input preparation with accelerator
+execution. Both training and validation discard an incomplete
+final batch. For n validation examples and global batch size
+B, this evaluates B⌊n/B⌋examples. If the order is shuffled
+before batching, the omitted examples can change between
+evaluations. A fixed evaluation list and an explicit sample
+count are therefore important for comparing checkpoints.
+E. Optimization and Checkpointing
+AdamW [31] applies weight decay separately from its adaptive
+gradient update. For trainable parameter vector Θt, bias-
+corrected moments ˆ︁mt, ˆ︁vt, learning rate ηt, and decay λ, the
+update has the form
+Θt+1 = (1 −ηtλ)Θt −ηt
+ˆ︁mt
+√ˆ︁vt + ϵopt
+.
+(39)
+The continuation setting scales the learning rate as 10−5R
+and uses λ = 10−5. This gives the values in Table V for eight
+replicas. Frozen backbone parameters are excluded from the
+update. Spatial dropout separately regularizes entire feature
+channels during training.
+Periodic model checkpoints and per-step histories support
+continuation across stages. When the architecture changes, the
+weight loader permits incompatible tensors to be skipped. A
+newly introduced adapter can consequently start at zero while
+compatible layers retain learned weights. Loading compatible
+parameters into a model with a new optimizer does not restore
+the preceding moment estimates. Reproducing a continuation
+requires identifying which tensors were restored, the optimizer
+state, and the preprocessing associated with the checkpoint.
+
+
+9
+F. Resolution and Backbone Variants
+The DINOv3-Small comparison [32] uses a 518 × 518 trans-
+former view. One variant resizes and clips the RGB input
+internally. A second accepts a separate view of the same
+photograph for the transformer. Each variant uses fixed resiz-
+ing layers at the fusion destinations in Table IV. Changing
+the spatial path from 256 to 512 pixels therefore requires
+changing those destinations as well. Enlarging a low-resolution
+photograph for the transformer cannot recreate detail lost in
+the initial downsampling. A backbone comparison should hold
+the spatial resolution and source imagery fixed.
+IX. RESULTS AND INTERPRETATION
+A. Research Questions and Evidence
+I consider three questions. Does decoder-conditioned selection
+improve the localization of depth steps? Does injecting trans-
+former features at several encoder levels improve reconstruc-
+tion beyond bottleneck fusion? Does broader photographic
+supervision improve transfer to new scenes? The develop-
+ment measurements summarize how the system evolved. The
+qualitative examples show where individual structures remain
+visible. Neither comparison varies just one factor, so Section X
+sets out separate tests for these questions.
+B. Development Measurements
+Table VI reports the four development configurations in
+chronological order. Absolute relative error (Abs Rel) and
+MAE quantify different aspects of prediction error. For a batch
+with pixel set P and positive targets Ω= {i ∈P : qi > 0},
+the evaluation functions compute
+Abs Rel =
+1
+|Ω| + ϵ
+∑︂
+i∈Ω
+|ˆqi −qi|
+qi
+,
+(40)
+MAE =
+1
+|P|
+∑︂
+i∈P
+|ˆqi −qi|.
+(41)
+The evaluation MAE function averages over all pixels, whereas
+the training pixel term excludes nonpositive targets. They
+agree up to numerical stabilization for fully positive maps.
+With higher scores for nearer points, a fixed absolute error at
+q = 0.5 contributes twenty times as much to the Abs Rel sum
+as the same error at q = 10. Both the choice of origin and
+the direction of the score therefore affect the interpretation of
+Abs Rel.
+Both reported errors decrease across the four configurations.
+However, model capacity, training data, and optimization
+changed together. A common evaluation split, target transform,
+and checkpoint selection rule cannot be established for all
+four rows. The difference between the first two rows therefore
+cannot be assigned to SSDA alone. Likewise, the last row
+describes the DINOv2 integration stage without certifying the
+performance of every subsequent checkpoint.
+For the pseudo-labeled COCO validation set, the reference is
+a teacher prediction. If the teacher places a pole at background
+depth, a student that repeats the error incurs no penalty there.
+These scores measure teacher agreement in relative units. Ge-
+ometric accuracy requires independent depth measurements.
+C. Backbone Selection
+In a separate development comparison, the DINOv3 variant
+achieved lower validation Abs Rel and MAE than the DINOv2
+variant. Visual inspection also revealed softer transitions at
+some object boundaries in the DINOv3 predictions. I favored
+DINOv2 because contour definition matters for compositing.
+Visual sharpness alone cannot establish which backbone lo-
+calizes depth discontinuities more accurately.
+D. What the Predictions Show
+Figures 2–4 show all 48 input–prediction pairs for the selected
+DINOv2 model. Yellow indicates nearer regions and purple
+indicates farther regions within each image. Examples run
+from left to right and top to bottom within each figure.
+Scene layout and illumination. In the hotel room (example 13),
+the depth map separates the two beds and follows their
+surfaces toward the back wall. In the nighttime street scene
+(example 30), the two pedestrians stand out against the more
+distant buildings. On the wet road in example 33, the predicted
+depth increases from the front of the truck along its side, and
+the streetlight remains distinct against the sky.
+Contours and surface texture. The map traces the aircraft’s
+wings, tail, and landing gear against the sky in example 4. At
+dusk (example 15), it follows the curved support between the
+traffic lights and the pole. In example 26, the overhead lines
+and their supports are visible above the train, while the painted
+stripe produces little variation in depth along the carriage. This
+distinction matters because both the wires and the stripe form
+strong edges in the photograph.
+Backlighting and terrain. In example 23, the backlit figure
+stands out against the horizon. The depth map varies smoothly
+across the beach despite the alternating bright and dark patches
+on the wet sand. In example 41, the map separates the skier’s
+torso and arms from the snow and shows the slope receding
+toward the ridge.
+Glass and reflections. In example 47, the outlines and stems of
+the two glasses remain distinct against the restaurant interior.
+The map places both glasses behind the plate. In example 46,
+the horse and carriage have clear silhouettes, down to the rims
+of the wheels. Their reflection in the water follows the depth
+gradient of the foreground. The map thus assigns different
+depths to the carriage and its reflected image.
+X. DISCUSSION AND FUTURE WORK
+A. Applications of Relative Depth
+Foreground selection and background blur rely on both object
+outlines and the ordering of surfaces. For example, a depth
+threshold can separate the aircraft from the sky in example 4,
+while a gradual change in blur can convey the recession of the
+beach in example 23. For image-based parallax, the relative
+scores can guide how far to shift each region. A separate
+reconstruction step must fill areas revealed by the change in
+viewpoint.
+The per-image normalization in (4) preserves depth order.
+Converting scores to meters requires independent calibration.
+For video, changes in the visible depth range can shift the
+
+
+10
+TABLE VI
+MODEL VERSIONS, TRAINING DATA, AND REPORTED DEVELOPMENT ERRORS. PARAMETER COUNTS ARE APPROXIMATE. LOWER MAE AND ABS REL
+INDICATE CLOSER AGREEMENT WITH THE CORRESPONDING TARGETS.
+Version
+Parameters
+Architecture
+Training data
+MAE ↓
+Abs Rel ↓
+Model 1
+36 M
+Baseline U-Net
+NYU Depth V2
+1.480
+0.342
+Model 2
+91 M
+U-Net with SSDA
+NYU Depth V2, DIODE, ScanNet
+1.390
+0.322
+Model 2 v2
+91 M
+SSDA with distillation
+SceneNet RGB-D, COCO 2017, Open Images V7,
+Google Landmarks Dataset v2
+0.940
+0.281
+Model 3
+120 M+
+Hybrid CNN with DINOv2
+and SSDA
+Combined collection in Table II, with further train-
+ing on Open Images V7 and Places365
+0.545
+0.180
+score of a stationary object between frames. A useful next test
+would track corresponding points across frames to measure
+this variation. For transparent objects, a single score describes
+one depth at each pixel. Evaluating the visible surface and the
+scene behind it separately would require a reference for each
+layer.
+B. Independent Geometric Evaluation
+A controlled test must exclude duplicate photographs and all
+scenes used for training or validation.
+For an independent reference Q∗in the same depth direction,
+raw score error and error after alignment answer different
+questions. The former tests the predicted numerical range.
+The latter measures agreement in shape after fitting scale and
+offset. For valid pixels Ω∗, one possible alignment is
+(a∗, b∗) = arg min
+a≥0, b
+∑︂
+i∈Ω∗
+(aˆqi + b −q∗
+i )2.
+(42)
+The nonnegative constraint prevents a reversal of predicted
+order. A fit with a∗= 0 collapses to a constant and should be
+flagged separately. Alignment uses the reference at evaluation
+time and cannot supply metric calibration for an unseen image.
+C. Proposed Boundary Evaluation
+To evaluate the visual preference for DINOv2, the reference
+contours must come from depth discontinuities. A texture
+edge alone provides no evidence of an occlusion. I propose
+extracting thin boundaries from depth gradients at a common
+resolution, excluding neighborhoods that intersect invalid ref-
+erence pixels. The gradient threshold, thinning procedure, and
+pixel tolerance τ would be fixed before comparing models.
+Let Ep and Er denote the predicted and reference boundary
+sets, respectively. Write dist(p, E) for the Euclidean distance
+in pixels from p to its closest point in E. For nonempty sets,
+the proposed precision, recall, and harmonic mean are
+Pτ = |{p ∈Ep : dist(p, Er) ≤τ}|
+|Ep|
+,
+(43)
+Rτ = |{r ∈Er : dist(r, Ep) ≤τ}|
+|Er|
+,
+(44)
+F1,τ = 2PτRτ
+Pτ + Rτ
+.
+(45)
+Precision measures the fraction of predicted boundary pixels
+near a reference edge. Recall reverses the direction of the
+query. Each pixel is evaluated independently, so several nearby
+pixels can share the same nearest neighbor. Thinning limits the
+influence of edge thickness. When neither set has a match,
+the score is zero. Pairs with exactly one empty set would also
+score zero, and pairs with both sets empty would be reported
+separately. Evaluating several predeclared tolerances would
+help distinguish displaced edges from missing structures.
+D. Controlled Ablations
+A comparison of ordinary skips, spatial gating alone, uniform
+mixing of the four dilated branches, and full SSDA would sep-
+arate the contributions of the two attention paths. In particular,
+fixing ar,c = 1/4 in (20) preserves the branch convolutions
+while removing learned scale selection. A separate variant
+would remove the additive Xp in (26) to test whether the
+direct path helps retain thin structures.
+Testing fusion requires a convolutional baseline, a bottleneck-
+only variant, and the four projections in (9). A loss comparison
+would remove one term of (31) at a time with the target scale
+and SSIM range held fixed. To test data diversity, the same
+architecture could be trained with and without the additional
+photographic sources under a matched update budget. The
+evaluation images must be disjoint from all training sources,
+including the unlabeled photographs used to generate teacher
+targets.
+These comparisons would use the same checkpoint selection
+rule and report results separately by resolution and illumina-
+tion. Multiple seeds would quantify optimization variability.
+For related frames, uncertainty should be estimated across
+scenes because adjacent frames share geometry. Boundary
+scores, teacher agreement, and independently measured depth
+errors answer different questions and should be reported
+separately. The present results contain no completed controlled
+ablation or timing benchmark.
+XI. CONCLUSION
+I developed Parallax to recover both the spatial layout of a
+scene and the fine detail that gives individual objects their
+shape. The model combines frozen DINOv2 features with
+a convolutional encoder and uses decoder-conditioned scale-
+space detail attention to guide reconstruction. Training across
+more than nine million images brought together measured
+depth, rendered geometry, and teacher-generated depth for a
+wide range of real photographs.
+Across the indoor and outdoor scenes examined, Parallax
+produced coherent relative-depth maps in daylight, at night,
+
+
+11
+and in rain. In the backlit waterfront scene, the prediction
+separates the person from the horizon and captures how the
+foreground recedes despite strong variations in surface texture.
+In the railway scene, the map preserves fine overhead lines
+while keeping the painted markings on the train at the depth
+of the surrounding surface. The model also places the sky
+behind the aircraft and traces the contours of its wings and
+tail.
+Glass, reflections, and textured surfaces illustrate why scene
+context matters. The predictions preserve the outlines of
+drinking glasses against a visible background and distinguish
+reflective objects from their surroundings. Taken together,
+these examples show how Parallax can preserve fine edges
+while maintaining a consistent sense of depth across surfaces
+that differ in texture, illumination, and material.
+XII. QUALITATIVE RESULTS GALLERY
+The following gallery shows the input image on the left and the
+corresponding depth prediction on the right. Each row contains
+three input–prediction pairs from the selected DINOv2-based
+model.
+REFERENCES
+[1] O. Ronneberger, P. Fischer, and T. Brox, “U-Net: Convolutional net-
+works for biomedical image segmentation,” in Proc. MICCAI, 2015, pp.
+234–241.
+[2] M. Oquab et al., “DINOv2: Learning robust visual features without
+supervision,” arXiv:2304.07193, 2023.
+[3] T. Koch, L. Liebel, F. Fraundorfer, and M. K¨orner, “Evaluation of
+CNN-based single-image depth estimation methods,” in Proc. ECCV
+Workshops, 2018.
+[4] M. Ramamonjisoa and V. Lepetit, “SharpNet: Fast and accurate recovery
+of occluding contours in monocular depth estimation,” in Proc. ICCV
+Workshops, 2019.
+[5] A. Bochkovskii et al., “Depth Pro: Sharp monocular metric depth in less
+than a second,” arXiv:2410.02073, 2024.
+[6] R. Ranftl, K. Lasinger, D. Hafner, K. Schindler, and V. Koltun, “Towards
+robust monocular depth estimation: Mixing datasets for zero-shot cross-
+dataset transfer,” IEEE Trans. Pattern Anal. Mach. Intell., vol. 44, no.
+3, pp. 1623–1637, 2022.
+[7] L. Yang et al., “Depth Anything V2,” in Advances in Neural Information
+Processing Systems, vol. 37, 2024.
+[8] R. Ranftl, A. Bochkovskiy, and V. Koltun, “Vision transformers for dense
+prediction,” in Proc. ICCV, 2021.
+[9] L. Zhang, A. Rao, and M. Agrawala, “Adding conditional control to
+text-to-image diffusion models,” in Proc. ICCV, 2023.
+[10] O. Oktay et al., “Attention U-Net: Learning where to look for the
+pancreas,” arXiv:1804.03999, 2018.
+[11] F. Yu and V. Koltun, “Multi-scale context aggregation by dilated
+convolutions,” in Proc. ICLR, 2016.
+[12] L.-C. Chen, G. Papandreou, F. Schroff, and H. Adam, “Rethinking atrous
+convolution for semantic image segmentation,” arXiv:1706.05587, 2017.
+[13] J. Hu, L. Shen, and G. Sun, “Squeeze-and-excitation networks,” in Proc.
+CVPR, 2018, pp. 7132–7141.
+[14] X. Li, W. Wang, X. Hu, and J. Yang, “Selective kernel networks,” in
+Proc. CVPR, 2019.
+[15] N. Silberman, D. Hoiem, P. Kohli, and R. Fergus, “Indoor segmentation
+and support inference from RGBD images,” in Proc. ECCV, 2012, pp.
+746–760.
+[16] I. Vasiljevic et al., “DIODE: A dense indoor and outdoor DEpth dataset,”
+arXiv:1908.00463, 2019.
+[17] A. Dai et al., “ScanNet: Richly-annotated 3D reconstructions of indoor
+scenes,” in Proc. CVPR, 2017.
+[18] J. McCormac, A. Handa, S. Leutenegger, and A. J. Davison, “SceneNet
+RGB-D: Can 5M synthetic images beat generic ImageNet pre-training
+on indoor segmentation?” in Proc. ICCV, 2017.
+[19] T.-Y. Lin et al., “Microsoft COCO: Common objects in context,” in
+Proc. ECCV, 2014.
+[20] T. Weyand, A. Araujo, B. Cao, and J. Sim, “Google Landmarks
+Dataset v2—A large-scale benchmark for instance-level recognition and
+retrieval,” in Proc. CVPR, 2020.
+[21] B. Zhou, A. Lapedriza, A. Khosla, A. Oliva, and A. Torralba, “Places: A
+10 million image database for scene recognition,” IEEE Trans. Pattern
+Anal. Mach. Intell., vol. 40, no. 6, pp. 1452–1464, 2018.
+[22] A. Kuznetsova et al., “The Open Images Dataset V4: Unified image
+classification, object detection, and visual relationship detection at
+scale,” Int. J. Comput. Vis., vol. 128, pp. 1956–1981, 2020.
+[23] Open Images, “Open Images V7,” dataset documentation. https://storage.
+googleapis.com/openimages/web/index.html.
+[24] Z. Li and N. Snavely, “MegaDepth: Learning single-view depth predic-
+tion from Internet photos,” in Proc. CVPR, 2018.
+[25] Keras, “DINOV2Backbone model,” KerasHub API. [Online]. Available:
+https://keras.io/keras hub/api/models/dinov2/dinov2 backbone/
+[26] Z. Wang, A. C. Bovik, H. R. Sheikh, and E. P. Simoncelli, “Image
+quality assessment: From error visibility to structural similarity,” IEEE
+Trans. Image Process., vol. 13, no. 4, pp. 600–612, 2004.
+[27] I. Laina, C. Rupprecht, V. Belagiannis, F. Tombari, and N. Navab,
+“Deeper depth prediction with fully convolutional residual networks,”
+in Proc. 3DV, 2016, pp. 239–248.
+[28] TensorFlow, “tf.image.ssim,” TensorFlow Core API reference. [Online].
+Available: https://www.tensorflow.org/api docs/python/tf/image/ssim.
+[29] TensorFlow, “Mixed precision,” TensorFlow Core documentation. https:
+//www.tensorflow.org/guide/mixed precision.
+[30] TensorFlow, “Use TPUs,” TensorFlow Core documentation. https://
+www.tensorflow.org/guide/tpu.
+[31] I. Loshchilov and F. Hutter, “Decoupled weight decay regularization,”
+in Proc. ICLR, 2019.
+[32] O. Sim´eoni et al., “DINOv3,” arXiv:2508.10104, 2025.
+
+
+12
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Fig. 2. Qualitative depth predictions, examples 1–18. Each pair shows the input (left) and its predicted depth map (right).
+
+
+13
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Fig. 3. Qualitative depth predictions, examples 19–36. Each pair shows the input (left) and its predicted depth map (right).
+
+
+14
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Input
+Depth
+Fig. 4. Qualitative depth predictions, examples 37–48. Each pair shows the input (left) and its predicted depth map (right).

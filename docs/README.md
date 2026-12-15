@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-14</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-15</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 4 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>3</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>3</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-14 10:10:26 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 15:12:31 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日速读3篇图像与视频分割论文，聚焦生成式分割与无监督零样本方向。最值得看的是7.0分的PGSeg，用颜色提示加调色板引导精修做生成式分割；另有统一视频分割与理解的自适应记忆增强多模态模型，以及基于双邻接转置图的无监督零样本分割。普通读者可优先读PGSeg，重点看颜色提示与精修如何配合提升分割效果。</p>
+<p>今日围绕单目深度估计与开放词汇分割完成 4 篇论文梳理，其中 3 篇精读、1 篇速读。最值得看的是《Parallax》（9.0 分）提出的解码器条件化尺度-空间细节注意力，以及《Functional Evidence Routing》（8.0 分）在检索增强开放词汇分割上的证据路由思路，速读的《Robust Open Vocabulary Anomaly Segmentation》（6.0 分）可作跨域与语义偏移鲁棒性的补充视角。普通读者建议优先读 Parallax 的尺度细节设计，再对比两篇开放词汇分割方法的证据组织方式，并留意异常分割在域偏移下的实际表现。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">0 篇</strong>
+    <strong class="dpr-home-dashboard-count">3 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Parallax: Monocular Depth Estimation with Decoder-Conditioned Scale-Space Detail Attention">Parallax: Monocular Depth Estimation with Decoder-Conditioned Scale-Space Detail Attention</span></li><li><span class="dpr-home-dashboard-paper-title" title="Functional Evidence Routing for Retrieval-Augmented Open-Vocabulary Segmentation">Functional Evidence Routing for Retrieval-Augmented Open-Vocabulary Segmentation</span></li><li><span class="dpr-home-dashboard-paper-title" title="ADEPT: Robust Generative Depth Estimation from Any Depth Prompt">ADEPT: Robust Generative Depth Estimation from Any Depth Prompt</span></li></ul>
   </div>
-
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>2</strong></span><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">3 篇</strong>
+    <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PGSeg: Color-Prompted Generative Segmentation with Palette-Guided Refinement">PGSeg: Color-Prompted Generative Segmentation with Palette-Guided Refinement</span></li><li><span class="dpr-home-dashboard-paper-title" title="Adaptive Memory-Augmented Large Multimodal Model for Unified Video Segmentation and Understanding">Adaptive Memory-Augmented Large Multimodal Model for Unified Video Segmentation and Understanding</span></li><li><span class="dpr-home-dashboard-paper-title" title="TCut: Biadjacency Transpose Graphs and Degree-Based Cluster Estimation for Unsupervised Zero-Shot Image Segmentation">TCut: Biadjacency Transpose Graphs and Degree-Based Cluster Estimation for Unsupervised Zero-Shot Image Segmentation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Robust Open Vocabulary Anomaly Segmentation Across Domain and Semantic Shifts">Robust Open Vocabulary Anomaly Segmentation Across Domain and Semantic Shifts</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
 </section>
 </div>
 
