@@ -1,0 +1,1290 @@
+MONOCULAR VISION-BASED FLOOD DEPTH ASSESSMENT FOR
+AUTONOMOUS AERIAL SEARCH AND RESCUE: A UNIFIED
+SEGMENTATION AND DEPTH ESTIMATION FRAMEWORK
+Zarin Anjum Madhiha
+Dept. of Electrical and Electronic Engineering
+Brac University
+Dhaka 1212, Bangladesh
+zarin.anjum.madhiha@g.bracu.ac.bd
+Antar Mazumder
+Dept. of Mechanical Engineering
+Colorado School of Mines
+Golden, CO 80401, USA
+antar_mazumder@mines.edu
+Amirul Islam
+Dept. of Electrical and Electronic Engineering
+Brac University
+Dhaka 1212, Bangladesh
+amirul.islam@bracu.ac.bd
+Md. Ashraful Alam
+Dept. of Computer Science and Engineering
+Brac University
+Dhaka 1212, Bangladesh
+ashraful.alam@bracu.ac.bd
+ABSTRACT
+Autonomous aerial vehicles, such as drones, show great promise for search-and-rescue missions in
+flooded or waterlogged regions. However, they face a significant challenge in maintaining a healthy
+balance between drone payload and flight time. Advanced depth sensors, such as Light Detection
+and Ranging (LiDARs) and Red, Green, Blue plus Depth (RGB-D) cameras, can provide depth
+information about subjects of interest relative to flood levels, which can be crucial for autonomous
+rescue planning, prioritizing victims, and reconstructing the affected zone for planning simulations.
+Carrying these heavy sensors, however, drains batteries faster, reducing flight time and covering
+fewer areas in search and rescue operations. Moreover, the amount of data such sensors produce
+is computationally expensive to process, which makes three-dimensional (3D) object detection
+impractical in the time-critical scenarios that are common in flood-affected zones. In contrast,
+approaches that rely only on lightweight 2D cameras with onboard real-time detection algorithms
+consume less power and sustain longer flight times, but the absence of depth information hampers
+autonomous path planning, since the system cannot distinguish the relative heights of subjects of
+interest in order to prioritize rescue. In this paper, we address these gaps with a joint segmentation
+and 3D-mapping framework based on monocular depth estimation, which requires only the drone’s
+image feed to recover the relative depth of victims and artifacts in flood-affected regions. Our
+pipeline, in parallel, segments four classes in 3D, such as flood, human, vehicle, and house, and
+computes per-class relative height statistics to support autonomous path planning in 3D space for
+search-and-rescue missions. For precise offline 3D maps, we use Roboflow Detection Transformer
+Segmentation (RF-DETR-Seg-Medium), which achieves the highest mask mAP@50–95 of 67.2%
+(51.3% on the human class), while the You Only Look Once Segmentation model (YOLO11l-seg)
+enables real-time onboard inference for autonomous search-and-rescue decision-making.
+Keywords UAVs · Monocular Depth Estimation · Flood Segmentation · Segmented 3D Reconstruction · Search and
+Rescue
+1
+Introduction
+Floods remain unarguably one of the most frequent natural disasters throughout human history. Beyond the debate
+over natural versus man-made causes, there is no doubt that they are among the most human-caused natural disasters to
+arXiv:2612.18392v1  [cs.CV]  11 Dec 2026
+
+
+date. According to the United Nations Office for Disaster Risk Reduction, floods and similar water hazards resulted in
+roughly 45% of the total disaster-causing annual deaths reported worldwide in the years 2020-2024 [1]. Furthermore, a
+prior study shows that Asian regions accounted for almost 41% of global flood occurrences during the three decades
+1976-2005 [2], and almost 76.9% of global flood fatalities between 1951-2020 [3]. A particularly vulnerable region
+among these Asian countries is South Asia, comprising Bangladesh, India, and Pakistan [2]. Due to their geographical
+location within river basins and the significant number of rivers crisscrossing these countries, they experience floods
+almost every monsoon season. However, these are also among the most populous countries, with relatively weaker
+financial support for disaster management infrastructure. As a result, the majority of search-and-rescue efforts after
+a flood are conducted by people and watercraft, such as small local boats. But flooded or waterlogged regions pose
+significant challenges for search and rescue (SAR), as traditional ground rescue vehicles cannot access the affected
+areas. Even with medium- to large-sized watercraft, there may be zones with dense housing where access through them
+is often infeasible for first responders, who must therefore resort to small boats or rafts, which are extremely inefficient
+and are often associated with high mortality in similar disasters. In recent years, small aerial vehicles, such as drones,
+have shown notable potential for primary search and rescue [4], [5], as they are not constrained by waterlogged ground,
+are fast, can cover large areas in minimal time, and even transport emergency supplies such as medicines to the affected
+population [6]. This makes such platforms extremely useful for scanning a large affected area to identify the most
+vulnerable zones and detect victims in life-threatening conditions. However, existing autonomous drone-based search
+and rescue operations face a critical challenge in balancing flight time versus payload constraints. As discussed in
+Section 1.1, this caused a dichotomy where drones with advanced depth sensors show reduced flight time, as such
+sensors weigh more. On the other hand, drones with simple 2D cameras can fly longer but lack depth estimation, which
+is critical for prioritizing victims in waterlogged zones.
+1.1
+Related Work
+Most aerial drone-based search and area analysis approaches in flooded, waterlogged, or similar disaster areas use
+three-dimensional (3D) depth sensors, such as Light Detection and Ranging (LiDARs) and depth cameras, or Infrared
+Radiation (IR) cameras, or 2D sensors, such as thermal cameras or regular 2D monocular cameras[7]. For example, an
+early notable work used a LiDAR sensor stream fused with an IR camera to locate humans in disaster areas [8]. In [9],
+the authors used a DJI Zenmuse L2 LiDAR to inspect flood areas and reconstruct the affected scene in 3D. In [10],
+LiDAR sensors, Global Positioning System (GPS) systems, and image processing were used to locate and map people
+in flooded areas. In [7], the authors reported that depth cameras enhanced environmental perception in Unmanned
+Aerial Vehicle (UAV) operations, particularly for victim detection in a rescue region. They proposed a design that uses
+RGB-D cameras with stereoscopic capability to monitor floods in open settings [11]. The authors of [12] constructed an
+image-based dataset using an Forward-Looking Infrared (FLIR) M232 IR camera for remote target detection in a rescue
+environment. The researchers implemented a single Near-Infrared Radiation (NIR) camera on a fully autonomous
+UAV for SAR operations [8]. Despite the metric-scale 3D reconstruction these sensors provide, they are rarely used in
+real-time applications and consume more power than 2D cameras, reducing flight time. For instance, a LiDAR unit
+alone can draw several times as much power as a compact Red, Green, and Blue (RGB) camera. This difference directly
+cuts into the limited battery budget of small SAR-class UAVs.
+Compared to 3D sensors, 2D cameras are less power-hungry and lighter as payloads, facilitating longer flight times, and
+are better suited for real-time search-and-rescue missions. For instance, in [13], the authors applied a Haar cascade
+classifier and a custom neural network to classify flooded regions, achieving an accuracy above 90%. Another study
+introduced a Pyramid Scene Parsing Network (PSPNet) + Residual Network (152 layers) (ResNet152) architecture
+to segment flooded areas in 2D drone images of flood-affected scenes, achieving a Mean Intersection over Union
+(mIoU) of approximately 56% [14]. In [15], the authors presented a 2D image dataset to implement various deep
+learning-based computer vision techniques. Four state-of-the-art object detectors: Faster Region-based Convolutional
+Neural Network (R-CNN), RetinaNet, EfficientDet, and You Only Look Once version 5 (YOLOv5) were evaluated
+on their[15] dataset to determine the best detector, with a precision score of 74%, that could be used in search and
+rescue operations. According to the authors [16], CNNs were used for edge classification, while 2D cameras were
+employed to monitor the flood situation. This paper [17] described its methodology to highlight the inadequacy of 2D
+cameras for search-and-rescue missions, and discussed using Single Shot MultiBox Detector (SSD), YOLO, and Fast
+R-CNN neural network models to identify victims in post-disaster settings. To construct a flood monitoring and rescue
+system, the proposed framework [18] integrated IoT and AI technologies. In [19], the study focused on semantic image
+segmentation using two deep learning architectures: U-Net, which is a fully convolutional network, and DeepLabv3, to
+evaluate UAV aerial photos for flood segmentation. In [20], they presented a multi-head encoder-decoder deep learning
+architecture that efficiently integrated SAR data with UAV optical imagery captured by 2D cameras to enhance flood
+segmentation and mapping. The Fully Convolutional Network with an 8-pixel prediction stride (FCN-8s) architecture
+[21], designed for semantic segmentation, served as the foundation for the deep learning approach used for 2D flood
+2
+
+
+mapping. Before superimposing the findings onto the 3D point cloud produced by Structure from Motion (SfM), the
+model was refined to classify flooded areas from 2D images, achieving 97% classification accuracy for inundated
+regions. To estimate flood levels, the model architecture in [22] analyzed flood photos using Vision Transformers
+(ViTs) and CNNs. According to the authors [23], to properly segment and classify various land-cover types, including
+water, buildings, vegetation, and roads, from UAV data, this study [23] used a Fully Convolutional Network with a
+16-pixel stride prediction layer (FCN-16s) model to produce a 2D class map. The proposed flood image recognition
+Mask R-CNN deep learning architecture demonstrated the efficacy of 2D camera images for precisely identifying flood
+occurrences, achieving a precision of 60.6%, a recall of 92.2%, and an F1 score of 73.1 for the flood category [24]. In
+this paper [25], they concentrated on Generative Adversarial Networks (GAN), which comprised two primary parts: a
+discriminator (D) that assessed the authenticity of the generated images by comparing them with reference masks (RM)
+of the flooded zones and 2D cameras, and a generator (G) that generates synthetic images (SI) from original images (OI)
+containing flooded zones. According to the authors [26], images from these 2D cameras were systematically captured
+by an intelligent, automated system, which then used a Deep CNN to detect flood events and notify a ground station for
+early warning. The usefulness of both architectures for flood detection was demonstrated by the test results, which
+showed that GoogleNet achieved the highest accuracy of 92.50%, and AlexNet followed closely with 92.20%.
+However, compared to 3D sensors, they cannot provide 3D context, e.g., the flood levels relative to submerged artifacts
+such as houses, vehicles, or humans.
+Table 1: Comparison of related works with the proposed approach for aerial UAV-based flood search and rescue. No.
+denotes the reference number of the work as listed in the bibliography. †3D context via monocular depth estimation (no
+active depth sensor required).
+No.
+Year
+Sensor Type
+Detection Capability
+System Properties
+Mono. LiDAR
+Depth/IR
+Flood Seg.
+Victim Det.
+Multi-class
+3D Reconstr.
+3D Context
+Real-Time
+Long Flight
+[8]
+2016
+✗
+✓
+✓
+✗
+✓
+✗
+✗
+✓
+✗
+✗
+[21]
+2020
+✓
+✗
+✗
+✓
+✗
+✗
+✗
+✗
+✗
+✓
+[13]
+2021
+✓
+✗
+✗
+✓
+✗
+✗
+✗
+✗
+✓
+✓
+[10]
+2022
+✗
+✓
+✗
+✗
+✓
+✗
+✗
+✓
+✗
+✗
+[14]
+2022
+✓
+✗
+✗
+✓
+✗
+✗
+✗
+✗
+✓
+✓
+[15]
+2022
+✓
+✗
+✗
+✗
+✓
+✗
+✗
+✗
+✓
+✓
+[7]
+2023
+✗
+✗
+✓
+✗
+✓
+✗
+✗
+✓
+✗
+✗
+[19]
+2024
+✓
+✗
+✗
+✓
+✗
+✗
+✗
+✗
+✓
+✓
+[20]
+2024
+✓
+✗
+✗
+✓
+✗
+✗
+✗
+✗
+✓
+✓
+[24]
+2024
+✓
+✗
+✗
+✓
+✓
+✗
+✗
+✗
+✓
+✓
+[26]
+2024
+✓
+✗
+✗
+✓
+✗
+✗
+✗
+✗
+✓
+✓
+[9]
+2025
+✗
+✓
+✗
+✓
+✗
+✗
+✓
+✓
+✗
+✗
+[22]
+2025
+✓
+✗
+✗
+✓
+✗
+✗
+✗
+✗
+✓
+✓
+Proposed
+2026
+✓
+✗
+✗
+✓
+✓
+✓
+✓
+✓†
+✓
+✓
+N.B.: Mono. = Monocular Depth Estimation, Seg. = Segmentation, Det. = Detection, Reconstr. = Reconstruction.
+1.2
+Research Gaps
+Existing literature shows that drones equipped with bulky LiDAR sensors for scanning tend to have shorter flight times.
+On the other hand, drones with simple 2D cameras can operate for longer but cannot scan in 3D. This trade-off is a
+critical shortcoming for drones deployed for search and rescue. Figure 1 illustrates this payload-performance trade-off
+and highlights the operational limitations of both heavy-sensor (Config A) and light-sensor (Config B) are mentioned in
+Figure 1, drone configurations for autonomous aerial search and rescue missions:
+1. SAR drones need to operate longer to cover large and complex affected landscapes
+2. It is difficult to determine from 2D images which infrastructure, such as houses and victims, is more vulnerable
+and thus requires prioritization when the drone is autonomous.
+1.3
+Contribution
+This research intends to compensate for the aforementioned research gap by:
+3
+
+
+Figure 1: Overview illustration of the payload-performance trade-off in autonomous drone configurations for flood
+search and rescue operations, highlighting the limitations of heavy sensor drones (Config A) in operational duration and
+light sensor drones (Config B) in situational awareness, including challenges in victim prioritization and safe 3D path
+planning.
+1. We propose a monocular depth estimation (MDE [27])-based, simultaneously segmented 3D reconstruction
+pipeline that creates a 3D scene from aerial 2D images and segments objects of interest, such as flooded
+areas, human victims, structures, and vehicles, in the same scene, providing a 3D context for intelligent and
+autonomous search-and-rescue decision-making.
+2. We present a benchmarking segmented 3D mapping that operates in real-time with moderate precision and
+offline with high precision.
+3. A thorough comparison investigating the performance of state-of-the-art segmentation algorithms in flood-
+affected or waterlogged scenes
+4. We further provide per-scene instance counts and per-instance 3D geometric coordinates for the three distinct,
+safety-critical categories: human, house, and vehicle.
+Table 1 summarizes contemporary studies that address only a subset of these capabilities, either relying on heavier
+LiDAR or depth sensors for 3D context or restricting 2D camera-based methods to single-class detection without 3D
+reconstruction. In contrast, the proposed framework simultaneously achieves flood segmentation, multi-class victim
+and asset detection, and monocular 3D reconstruction while retaining real-time, long-duration flight capability, closing
+the gap left by existing approaches.
+The rest of the paper is organized as follows: Section 2 describes the methodology and system architecture used in
+this paper. Section 3 presents the results, whereas Section 4 discusses the results and the limitations of the proposed
+approach. Finally, Section 5 and 6 conclude this paper and discuss the directions for future work.
+2
+Methodology
+In this section, the proposed method is described in three parts: the datasets we used for training and evaluation,
+as mentioned in Section 2.1; the training configuration in Section 2.2; and, in Section 2.3, our end-to-end system
+architecture is presented. The complete inference procedure is then summarized as a single algorithm at the end in
+Section 2.3.9.
+4
+
+
+2.1
+Datasets
+We evaluate our proposed framework on a unified flood-disaster dataset, which is assembled by merging six domain-
+specific sources from the Roboflow platform, since no single publicly available dataset covers all four target classes,
+such as flood (inundated terrain), human (affected persons), vehicle (submerged or partially submerged vehicles), and
+house (submerged or partially submerged structures) simultaneously. There are three single-class sources to fill the
+gap in labeled people and vehicles in flood imagery: vehicle-segmentation dataset [28] (vehicles), person dataset [29]
+(people), and Human segmentation from Crowd Dataset [30] (people). The remaining three sources are flood detection
+dataset [31], flood dataset [32], and Flood Dataset [33], which provide multi-class coverage across all four classes.
+To support instance-level polygon-mask annotation, all sources were exported in COCO-segmentation format; the
+train/validation/test split for each source is listed in Table 2. The merged dataset consists of 5,021 images, divided
+into 3,866 training, 434 validation, and 721 test images. Before training, all images were standardized to a uniform
+resolution of 432 × 432 pixels, and the polygon-mask coordinates were rescaled accordingly.
+Table 2: Summary of the six constituent datasets merged into the unified training corpus. Train/Val/Test splits and total
+image counts are shown per source.
+Datasets
+Classes
+Train
+Val
+Test
+Total
+vehicle-segmentation Dataset[28]
+Vehicle
+645
+79
+63
+787
+person dataset[29]
+Human
+147
+78
+82
+307
+Human segmentation from Crowd Dataset[30]
+Human
+338
+49
+96
+483
+flood detection dataset[31]
+Flood, Human, Vehicle, House
+946
+112
+115
+1,173
+flood dataset[32]
+Flood, Human, Vehicle, House
+196
+29
+56
+281
+Flood Dataset[33]
+Flood, Human, Vehicle, House
+1,594
+87
+309
+1,990
+Combined
+All four classes
+3,866
+434
+721
+5,021
+2.2
+Training Configuration
+We used five segmentation models, YOLOv8l-seg [34], YOLOv9e-seg [35], YOLO11l-seg [36], YOLO26l-seg [37],
+and RF-DETR-Seg-Medium [38], which were fine-tuned on the merged dataset of 5,021 images at an input resolution
+of 432 × 432 pixels for 100 epochs under identical training conditions, ensuring a fair and reproducible comparison.
+Depth Anything 3 (DA3) [39] is used off-the-shelf without fine-tuning; this choice is justified in Section 2.3.1.
+2.3
+System Architecture
+Our end-to-end flood level detection pipeline is depicted in Figure 2. For monocular depth estimation[27], a single RGB
+image from a real-time drone feed or offline data passes through Depth Anything 3 (DA3)[39] for depth estimation
+and camera intrinsic prediction; for instance segmentation (e.g., house, human, flood, and vehicles), we implement
+RF-DETR-Seg-Medium[38] and four YOLO models. A semantically labeled 3D point cloud is generated by fusing the
+depth map and segmentation masks through confidence-filtered back-projection. This is converted into a triangular
+mesh output as a .glb file for interactive online viewing, along with per-class relative height information, via a Poisson
+surface reconstruction[40] stage.
+2.3.1
+Depth Estimation
+A single input RGB image from our merged dataset, I ∈RH×W ×3 that is demonstrated in Figure 2 mentioned in
+Branch A: Monocular Depth Estimation, is processed at an internal resolution of (H′, W ′), where DA3 produces four
+outputs:
+(D, K, C, S) = fDA3(I; θDA3)
+(1)
+where D ∈RH′×W ′ is the relative depth map, whose values are proportional to scene distance but not measured in
+absolute metric units. K ∈R3×3 is the predicted pinhole intrinsic matrix, C ∈[0, 1]H′×W ′ is a per-pixel random
+confidence map, and S ∈{0, 1}H′×W ′ is a binary sky mask. The main advantages of DA3[39] are that K can be
+predicted directly from the image instead of being obtained through calibration, and that depth values are internally
+5
+
+
+Figure 2: Pipeline Overview: End-to-end flood-level detection pipeline, showing the complete processing workflow
+from multiple images as input to the final 3D flood model and height statistics.
+consistent within an image, enabling robust geometric comparisons between different regions. We chose DA3 because
+it outperforms other state-of-the-art architectures in monocular depth estimation, as described in Table 3 and reproduced
+from[39]. Therefore, no fine-tuning was applied to DA3; the metrics presented in[39] are consistent with the expected
+performance of DA3 in the various scenes shown in the dataset.
+Table 3: Monocular Depth Comparisons (δ1 ↑). Reproduced from [39].
+Method
+KITTI
+NYU
+SINTEL
+ETH3D
+DIODE
+Rank
+DA2
+94.6
+97.9
+77.2
+86.5
+95.2
+2.60
+VGGT
+91.7
+97.9
+67.9
+97.5
+95.3
+3.75
+DA3
+95.3
+97.4
+75.5
+98.6
+95.4
+2.20
+Teacher
+97.2
+97.9
+81.4
+99.8
+96.6
+1.00
+2.3.2
+Instance Segmentation
+From the pipeline overview as depicted in Figure 2 we can see a second branch, which is instance segmentation, that
+parallelly work with the monocular depth estimation section, where a detection-segmentation vision-based transformer
+model, RF-DETR-Seg-Medium[38], and YOLO segmentation variants are used and fine-tuned on our dataset that
+contains the classes of interest (e.g. flood, human, vehicle, and house). Given I, the model generates:
+D = {(bi, ℓi, si, Mi)}N
+i=1
+(2)
+where bi is the predicted bounding box, ℓi ∈Z≥0 the class label, si ∈[0, 1] the detection confidence score, and
+Mi ∈{0, 1}H×W the binary instance mask. The predictions are satisfied, when si ≥τdet are maintained. In
+Equation (2), these detections establish a defined set D, and where τdet is a user-configurable threshold.
+2.3.3
+Target-Class Counting
+Not all four segmented classes correspond to countable, safety-critical entities: flood denotes a contiguous inundated
+region rather than discrete objects, whereas human, house, and vehicle are the entities an autonomous rescue system
+6
+
+
+must count and prioritize. We therefore define the SAR-critical target set T = {human, house, vehicle} in Equation
+(3) and Equation (4) due to our segmentation models are fine-tuned across six heterogeneous datasets whose label
+vocabularies differ (a victim may be annotated as “person”, “people”, or “pedestrian”), each target t ∈T is associated
+with a synonym keyword set Kt. A detection i with class name name(ℓi) is assigned to the first target whose keyword
+set matches a substring of that name:
+assign(i) = arg first
+t∈T
+⊮[∃k ∈Kt : k ⊆name(ℓi)]
+(3)
+and the per-class instance count is
+nt = |{ i : assign(i) = t }| ,
+t ∈T .
+(4)
+Each detection is assigned to at most one target class. Counting operates directly on the confidence-filtered detection set
+(detections with si ≥τdet) and is independent of depth, so the victim and asset-load estimate {nhuman, nhouse, nvehicle}
+is available even before 3D reconstruction and can be streamed to the ground station as an early situational summary.
+2.3.4
+Confidence-Filtered Back-Projection
+A valid pixel mask V ∈{0, 1}H′×W ′ and the confidence threshold respectively is computed as:
+Vu,v = ⊮[Du,v > 0] · ⊮[Su,v = 0] · ⊮[Cu,v ≥τconf]
+(5)
+τconf = min(pctα(C[Vdepth]), pct90(C[Vdepth]))
+(6)
+where pctα is the α-th percentile calculated over non-sky, valid-depth pixels. α (default 10), permitting tunable rejection
+of low-confidence and sky regions, uses random values that are drawn in the Fusion section of Figure 2. Each valid
+pixel (u, v) is back-projected to 3D camera coordinates following DA3’s formulation. A unit ray is formed by applying
+the inverse intrinsic matrix, then scaled by the depth value:
+ru,v = K−1
+[︄u
+v
+1
+]︄
+(7)
+pu,v = ru,v · Du,v
+(8)
+This generates a dense point cloud P = {(pu,v, cu,v)} where cu,v denotes the RGB colour from the image processed
+by DA3’s, which predicts K directly from the image without requiring external sources.
+2.3.5
+Mask Alignment and Label Transfer
+The RF-DETR-Seg-Medium and YOLO output masks at the original image resolution of (H, W), while back-projection
+operates at DA3’s resolution (H′, W ′). We resize masks using nearest-neighbour interpolation to preserve hard
+boundaries from Equation (9). The label of the highest-confidence overlapping detection builds a label map L ∈ZH′×W ′
+for each assigned pixel. Our system processes detections in order of increasing confidence, permitting higher-confidence
+masks that replace lower-confidence masks. We assign the background label ℓ= −1 to pixels not covered by any
+detection. Each 3D point pu,v assumes the corresponding label Lu,v, and colour-tints the points belonging to detected
+classes for visualization, as designed in Figure 2.
+˜Mi = resizeNN(Mi, H′, W ′)
+(9)
+ˆc = 0.6 corig + 0.4 cclass
+(10)
+where cclass is a predefined per-class colour in Equation (10) (blue for flood, yellow for house, red for human. and
+orange for vehicle).
+2.3.6
+Per-Instance 3D Geometric Localization
+Counting establishes how many target entities are present; localization builds where each one lies in the scene. To
+distinguish two detections of the same class, we construct an instance-index map Linst ∈ZH′×W ′ alongside the
+class-label map L, assigning each valid pixel the index of its source detection under the same ascending-confidence
+overwrite rule (background pixels receive −1). For every detection i, let be its back-projected point subset-
+Pi = { pu,v ∈P : (Linst)u,v = i }
+(11)
+7
+
+
+when Pi̸ = ∅, we compute its centroid, physical extent, and camera-relative distance in the camera frame (X = right,
+Y = down, Z = forward depth), whose origin is the camera centre:
+γi =
+1
+|Pi|
+∑︂
+p∈Pi
+p
+(12)
+δi = max
+p∈Pi p −min
+p∈Pi p
+(13)
+ρi = ∥γi∥2
+(14)
+where the max / min are taken element-wise, so δi is the axis-aligned 3D bounding-box extent (width × height × depth)
+and ρi is the Euclidean distance of the instance centroid from the camera. Detections whose pixels fall entirely within
+sky or low-confidence regions yield Pi = ∅in Equation (11), and are retained with null geometry, so that the reported
+count and the localizable subset remain mutually consistent. Per target class, we additionally aggregate the instance
+count, mean centroid, and mean/min/max distance. Because the depth map D is relative, not metric, γi, δi, and ρi
+share accordingly in Equations (12), (13), and (14), the same arbitrary scale as D; they are therefore used comparatively,
+e.g., ranking victims by proximity ρi or ordering rooftops by exposure, rather than as absolute measurements. This
+per-instance geometry, reported for the three SAR-critical target classes, forms the spatial layer on which autonomous
+triage prioritization operates.
+2.3.7
+Relative Height Statistics
+Depth values are self-consistent within a single image because of DA3; differences between depths provide relative
+height in Equation (15) offsets between various scene regions. The 95th percentile of all valid depth values is referred
+to as a ground reference, where a robust estimation of the farthest visible surface, such as ground or water, and the
+relative height in Equation (16) of each valid point is:
+dgnd = pct95({Du,v : Vu,v = 1})
+(15)
+hu,v = dgnd −Du,v
+(16)
+when h ≈0, points are at ground or water-surface level; points that extend toward the camera, for instance, rooftops
+or elevated floodwater, have h > 0, as defined in Figure 2. These are relative, not metric values; they indicate the
+proximity of a point to the camera relative to the reference surface, using the same arbitrary units as D. We measure
+per-class statistics {µℓ, ˜hℓ, hmin
+ℓ
+, hmax
+ℓ
+, σℓ} for each label ℓ. From these pairwise differentials ∆hℓ1,ℓ2 = |µℓ1 −µℓ2|,
+we can indicate the level of the flood water surface that appears relative to the base of a nearby structure within the
+same image.
+2.3.8
+Surface Reconstruction and GLB Export
+After evaluating the relative height from the image, a triangle mesh is created from the labeled point cloud P by using
+Poisson surface reconstruction[40] in Equation (17). The coordinate system is first transformed from camera convention
+(Y-down, Z-forward) to the glTF/GLB viewer convention (Y-up, Z-toward-viewer) by negating both Y and Z:
+˜p =
+[︄x
+−y
+−z
+]︄
+(17)
+We determine and orient point normals toward the camera origin before reconstruction, and ensure that the viewer-facing
+surface is correctly lit. The octree resolution: lower values yield faster, coarser meshes; higher values produce finer
+geometric detail, all of which are controlled by the Poisson depth parameter d ∈{6, . . . , 12}. To remove boundary
+artifacts, vertices below the 5th percentile of reconstruction density are eliminated. The Open3D mesh is converted
+into trimesh and enhanced with per-class floating text billboards: double-sided textured quads rendered using
+PIL (class name, coloured background) and positioned 1.2 wbb above each class centroid along the Y-axis, where
+wbb = 0.12 × max(scene extent). Finally, we export the complete scene as a single .glb file for in-browser rendering
+using Gradio’s Model3D App, it demonstrated in Interactive 3D Scene section of Figure 2.
+2.3.9
+Algorithm Summary
+Algorithm 1 summarises the inference procedure. The pipeline accepts a single RGB image I from the datasets along
+with three scalar hyper-parameters, such as detection threshold τdet, confidence percentile α, and Poisson depth d,
+8
+
+
+Algorithm 1 Flood Level Detection Pipeline
+Require: Image I, seg weights, thresholds τdet, α, Poisson depth d
+Ensure: GLB mesh, relative height statistics, target counts {nt}, per-instance 3D locations
+1: D, K, C, S ←fDA3(I)
+2: D ←fSeg(I; τdet)
+3: {nt} ←COUNTTARGETS(D)
+▷human / house / vehicle
+4: Build valid mask V from D, C, S, α
+5: P ←{(K−1u · Du,v, cu,v) : Vu,v = 1}
+6: Resize masks ˜Mi; build label map L and instance map Linst
+7: Assign labels and class colours to P
+8: for each instance i: γi ←mean(Pi), δi ←max −min(Pi), ρi ←∥γi∥2
+▷3D locations
+9: Compute dgnd; derive per-class relative heights
+10: Flip axes; orient normals toward camera origin
+11: Poisson reconstruction at depth d; prune low-density vertices
+12: Attach floating text billboards at class centroids
+13: Export scene as .glb
+and generates a semantically labeled .glb mesh together with per-class relative height statistics, the target counts
+{nt}, and per-instance 3D locations. Processing begins with two parallel inference calls (lines 1–2): DA3 determines
+the relative depth map D, predicted intrinsic matrix K, per-pixel confidence C, and binary sky mask S, whereas
+RF-DETR-Seg-Medium returns all instance detections whose confidence exceeds τdet. From these detections, the three
+SAR-critical target classes are enumerated (line 3, Eq. (4)), producing a victim- and asset-load estimate that does not
+depend on depth. An adaptive confidence threshold τconf, derived from the α-th and 90th percentiles of C, defines the
+valid pixel mask V together with positivity and sky conditions (line 4). Each valid pixel is back-projected through K−1
+and scaled by its depth value to yield a dense, coloured 3D point cloud P (line 5). Segmentation masks are resampled
+to DA3’s internal resolution via nearest-neighbour interpolation, from which a class-label map L and an instance-index
+map Linst are built by iterating detections in ascending confidence order so that higher-confidence masks overwrite
+lower-confidence ones in overlapping regions (line 6). Each point in P inherits its label colour through a weighted
+blend of its source RGB value and a predefined class colour (line 7). For every detected instance, the points sharing
+its index in Linst are aggregated into a 3D centroid γi, an axis-aligned bounding-box extent δi, and a camera-relative
+distance ρi (in line 8; Equations. (12)–(14)); this per-instance geometry is retained for the three target classes to drive
+downstream prioritization. A robust ground-reference depth dgnd is estimated as the 95th percentile of all valid depth
+values, from which per-point relative heights hu,v are computed and aggregated into per-class descriptive statistics
+{µℓ, ˜hℓ, hmin
+ℓ
+, hmax
+ℓ
+, σℓ} (line 9). Then, point coordinates are flipped to the glTF axis convention and surface normals
+are oriented toward the camera origin (line 10); Poisson surface reconstruction[40] at depth d converts P into a triangle
+mesh M, with low-density boundary vertices pruned at the 5th percentile of reconstruction density (line 11). Finally,
+floating text billboards are stabilized above each class centroid, and the complete scene is exported as a single .glb
+file for interactive in-browser visualization (lines 12–13). For real-time applications, the drone in question can act as
+soon as the target counts and per-instance locations (lines 3 and 8) are available. For more detailed path planning in
+post-processing, the final mesh output might be required for simulation purposes.
+3
+Results
+In this section, we evaluate our proposed framework across two categories: (A) Segmentation Performance, comparing
+five deep learning architectures on pixel-level delineation of four classes, such as human (affected persons), vehicle
+(submerged or partially submerged vehicles), house (submerged or partially submerged houses), and flood (inundated
+terrain regions); and (B) 3D Reconstruction Performance, assessing the geometric fidelity and semantic coherence of
+the resulting point cloud. Furthermore, in Section 3.2.1, we characterize our pipeline’s structured outputs for per-scene
+target counts and per-instance 3D localization.
+3.1
+Segmentation Performance
+All five models are compared under identical settings: each was fine-tuned for 100 epochs on the merged 5,027-
+image corpus at an input resolution of 432 × 432 and evaluated on the held-out 721-image test split, so that the
+differences reported below are attributable to architecture rather than to data or training schedule. Accuracy is reported
+as COCO-style mask mAP, both at a fixed IoU of 0.50 (mAP@50) and averaged over IoU = 0.50–0.95 in steps of
+9
+
+
+Figure 3: Overall mask mAP@50 (left) and mAP@50-95 (right). RF-DETR-Medium leads decisively on both; the four
+YOLO variants cluster within 2.6 pp of each other on mAP@50 and within 1.8 pp on mAP@50-95.
+0.05 (mAP@50-95); precision, recall, and F1 are computed on the same masks at the default detection threshold
+τdet. Efficiency is measured as single-image latency at batch size 1 on a GPU, from which FPS = 1000 / latency,
+while parameter counts and checkpoint sizes refer to the fine-tuned weights. Table 4 summarizes overall and per-class
+instance segmentation metrics together with model complexity and inference speed, providing a single reference for all
+comparisons that follow.
+Table 4: Segmentation performance and efficiency summary. mAP values in %; H/V/Ho/F = per-class mask mAP@50-
+95 for Human/Vehicle/House/Flood. Bold indicates the best value per column.
+Model
+mAP@50
+mAP@50-95
+Prec.
+Recall
+F1
+H
+V
+Ho
+F
+Params (M)
+Size (MB)
+Latency (ms)
+FPS
+YOLOv8l-seg [34]
+86.7
+53.9
+95.8
+88.7
+92.1
+25.3
+57.2
+58.1
+79.3
+45.9
+92.3
+35.2
+28
+YOLOv9e-seg [35]
+86.1
+52.6
+93.2
+90.0
+91.5
+23.9
+56.0
+57.0
+78.0
+59.7
+121.9
+32.6
+31
+YOLO26l-seg [37]
+84.1
+52.1
+93.4
+87.9
+90.6
+21.5
+56.0
+57.1
+78.8
+27.9
+63.4
+34.7
+29
+YOLO11l-seg [36]
+84.6
+52.1
+87.3
+80.6
+83.8
+21.1
+56.4
+57.3
+79.0
+27.6
+55.9
+6.4
+156
+RF-DETR-Medium [38]
+94.6
+67.2
+96.4
+92.1
+94.2
+51.3
+73.5
+73.8
+78.6
+35.7
+429.2†
+121.4
+8
+A deployable ONNX export would be substantially smaller. FPS = 1000 / latency (ms), measured at batch size = 1 on a GPU.
+3.1.1
+Mask Quality
+RF-DETR-Seg-Medium[38] achieves a mask mAP@50-95 of 67.2%, outperforming the YOLO cluster that accounts
+for 52.1–53.9% by 13.3–15.1 percentage points and leading on mAP@50 (94.6%) by 7.9–10.5 pp (percentage points).
+It also records the highest F1-score, which is 94.2%, and the best precision among all five models. The four YOLO
+models are closely aligned, extending across only 1.8 pp in mAP@50-95, which indicates that architectural differences
+within the YOLO family have limited influence on this combined dataset. YOLO11l-seg[36] is the weakest within the
+cluster in terms of precision 87.3% and recall which is at 80.6%, while producing the lowest F1-score that holds 83.8%,
+and suggests its detection threshold requires further calibration for this domain.
+Figure 3 makes this separation visually explicit across the two overall mask metrics. In the left panel (mAP@50),
+the four YOLO variants form a tight band spanning 84.1–86.7%, whereas RF-DETR-Seg-Medium rises to 94.6%,
+clearing the best YOLO model (YOLOv8l-seg) by 7.9 pp. The right panel (mAP@50-95) preserves the same ordering
+but widens the gap markedly: the YOLO band compresses to 52.1–53.9% while RF-DETR-Seg-Medium reaches
+67.2%, a lead of 13.3 pp over YOLOv8l-seg. That the margin nearly doubles when moving from the loose IoU = 0.50
+criterion to the averaged 0.50–0.95 criterion indicates that the transformer’s advantage lies less in finding objects than
+in delineating their boundaries precisely: all five models localize the coarse object footprint comparably, but only
+RF-DETR-Seg-Medium sustains mask agreement as the IoU requirement tightens. The near-flatness of the YOLO bars
+in both panels reinforces the observation that architectural revisions within the YOLO family transfer little benefit to
+this domain. Figure 4 extends the comparison to nine accuracy axes, such as precision, recall, F1, mask mAP@50, mask
+10
+
+
+Figure 4: Multi-metric radar chart over nine accuracy axes (precision, recall, F1, mask mAP@50, mask mAP@50-95,
+and the four per-class mask mAP@50-95 scores). RF-DETR-Seg-Medium (purple) encloses the YOLO cluster on
+every axis except flood mAP, with the widest margin on the human axis. YOLO11l-seg (red) tracks the cluster on the
+per-class axes but falls inside it on precision, recall, and F1. Speed is not shown here; see Fig. 5.
+mAP@50-95, and the four per-class mask mAP@50-95 scores, and exposes the shape of each model’s competence
+rather than a single scalar ranking. The RF-DETR-Seg-Medium envelope (purple) encloses the entire YOLO cluster on
+eight of the nine axes; the sole exception is the flood axis, where it retracts marginally inside the cluster at 78.6% against
+79.3% for YOLOv8l-seg, confirming that its advantage is not uniform but concentrated in the classes that demand
+global context. The radial separation is widest along the human axis, where the purple envelope stands roughly twice
+as far from the centre as any YOLO polygon (51.3% vs. 21.1–25.3%), and remains pronounced on the vehicle and
+house axes; along the flood and mAP@50 axes, by contrast, all five polygons nearly coincide. Within the cluster itself,
+YOLOv8l-seg, YOLOv9e-seg, and YOLO26l-seg trace almost coincident outlines on every axis, whereas YOLO11l-seg
+(red) pulls visibly inward on the precision, recall, and F1 axes while remaining level with its peers on the four per-class
+axes, a shape that localizes its deficit to detection-threshold calibration rather than to mask quality. Since the radar plot
+is confined to accuracy, the speed dimension that offsets this deficit is treated separately in Section 3.1.3 and Figure 5.
+3.1.2
+Per-Class Performance
+Three distinct performance patterns emerge across the four classes.
+11
+
+
+Figure 5: Speed–accuracy and parameter efficiency trade-offs across five segmentation models. (a) RF-DETR-Seg-
+Medium achieves the highest mask mAP@50-95 (67.2%) at 8 FPS, while YOLO11l-seg delivers real-time inference at
+156 FPS with the most compact footprint (27.6M parameters); The remaining YOLO variants cluster at 28–31 FPS and
+52.1–53.9% mAP@50-95. (b) RF-DETR-Seg-Medium attains superior accuracy despite fewer parameters (35.7M)
+than YOLOv9e-seg (59.7M, 52.6%), demonstrating strong parameter efficiency.
+Human:
+Among the four classes, this is the most challenging class because victims are small, may be partially
+submerged, occluded, or wearing dark clothing. RF-DETR-Seg-Medium scores 51.3%, more than doubling the
+performance of the best YOLO model, YOLOv8l-seg[34], which achieves 25.3%. The YOLO cluster expands only 4.2
+pp (21.1–25.3%), and notably, YOLO11l-seg[36] is 21.1%, despite its newer architecture, lags behind YOLOv8l-seg,
+suggesting the latter’s training plan is better suited to small-instance detection on this dataset.
+Vehicle:
+RF-DETR-Seg-Medium gains 73.5%, which outperforms the YOLO cluster (56.0–57.2%) by 16–18 pp.
+Its higher-range self-attention provides global context that aids boundary visual representation for large objects with
+diverse geometries. Within the YOLO cluster, YOLOv8l-seg accounts for 57.2%, leading narrowly over YOLO11l-seg
+(56.4%), with the remaining two variants tied at 56.0%.
+Flood and House:
+The flood class is the easiest for all architectures; the scores span only 78.0–79.3% with 1.3
+pp, indicating near-saturation at the current resolution. Interestingly, RF-DETR-Seg-Medium stands at 78.6% and
+positions fourth in this class, above only YOLOv9e-seg[35] (78.0%), which confirms that local texture cues available to
+convolutional models are sufficient here and that transformer global attention confers no advantage. House segmentation
+follows a similar pattern, with RF-DETR-Seg-Medium leading at 73.8% by a wider margin than on flood (57.0–58.1%
+for YOLO variants), reflecting the benefit of global context for structured, partially submerged buildings.
+3.1.3
+Inference Efficiency and Deployment Trade-off
+YOLO11l-seg achieves 156 FPS with 6.4 ms/image, which is 5× faster than the other YOLO variants (28–31 FPS) and
+approximately 19× quicker than RF-DETR-Medium (8 FPS), while remaining the most compact model (27.6M param-
+eters, 55.9 MB). RF-DETR-Seg-Medium, with only 35.7M parameters, achieves 67.2% mAP@50-95, outperforming
+the larger YOLOv9e-seg (59.7M, 52.6%) despite its higher inference latency of 121.4 ms. Figure 5 depicts the speed–
+accuracy trade-off across all models. In Figure 5(a), it plots mask mAP@50-95 against inference speed on a logarithmic
+FPS axis and partitions the five models into a high-accuracy zone occupied solely by RF-DETR-Seg-Medium (67.2% at
+8 FPS) and a high-speed zone occupied solely by YOLO11l-seg (52.1% at 156 FPS), with the remaining three YOLO
+variants clustered in between at 28–31 FPS. Figure 5(b) replots the same accuracy against parameter count and shows
+that this trade-off is not merely a consequence of model size: RF-DETR-Seg-Medium sits highest on the accuracy axis
+with 35.7M parameters, well to the left of YOLOv9e-seg (59.7M), while YOLO11l-seg and YOLO26l-seg occupy the
+lower-left corner at roughly 28M. Read together, the two panels confirm that no single model dominates both axes,
+which is the empirical basis for the dual-regime deployment strategy adopted in Section 4.4.
+12
+
+
+Table 5: Per-class instance counts produced for the scene of Fig. 7(a). The table details the number of instances for
+classes: House, Human, Vehicle, and the total count of 34. The Three discrete object classes are additionally localized
+in 3D (Table 6).
+Class
+Count
+House
+8
+Human
+22
+Vehicle
+4
+Total
+34
+3.2
+3D Reconstruction Performance
+Figure 6 shows representative outputs of the segmented 3D reconstruction pipeline across scenes with varying degrees
+of inundation. The relative depth between the flooded surface and the partially submerged structures (rooftops, walls) is
+visually pronounced and consistent across scenes: flooded pixels are assigned near-zero relative height h ≈0, while
+protruding structures exhibit clearly positive h values, validating the ground-reference estimation. Novel-view synthesis
+by rotating the reconstructed scene confirms geometric coherence; features visible from the original viewpoint remain
+spatially consistent when viewed from alternative angles, demonstrating that the pipeline produces self-consistent 3D
+representations from a single RGB image. The reconstructed meshes are not photorealistic compared to photogrammetric
+multi-view approaches, as monocular depth values are relative rather than metric. Nevertheless, the pairwise depth
+differentials ∆hℓ1,ℓ2 between classes provide actionable relative submergence estimates sufficient for autonomous
+triage decisions, for example, identifying which rooftop is most exposed or which victim appears closest to the camera.
+This qualitative utility is the pipeline’s primary goal and is consistently demonstrated across all test scenes.
+3.2.1
+Targets Counting
+Our pipeline first emits a per-scene target count, thereby converting segmentation into an immediate situational summary.
+The target counter reports the number of human, house, and vehicle instances {nhuman, nhouse, nvehicle} passing the
+detection threshold, providing an immediate victim and asset-load estimate for the scene in Section 2.3.3. Because
+counting depends only on detection confidence and is independent of depth, this estimate is available before 3D
+reconstruction and can be streamed to the ground station as an early situational summary. Table 5 presents this output
+for a representative flood scene. From a single aerial frame, the pipeline reports 22 human, 8 house, and 4 vehicle
+instances (34 detections in total).
+3.2.2
+Targets 3D Localization
+The pipeline localizes every detected instance of the three safety-critical classes in 3D. For each such instance, the
+pipeline computes a 3D centroid γi, an axis-aligned bounding box of extent δi, and a camera-relative distance ρi
+in Section 2.3.6, expressed in the camera coordinate frame and exported alongside the labeled .glb scene and the
+per-class height statistics. On the representative scene, the pipeline localizes each of the 34 discrete objects in 3D.
+The recovered layout is directly interpretable: the human instances cluster at small depth (z ≈1.4–9 in relative units),
+consistent with the crowd traversing the foreground causeway, whereas the house instances lie far from the camera
+(z ≈18–24) in the background, and the highest-confidence victim (human_1, 0.93) is also the nearest (z = 1.37),
+precisely the instance an autonomous triage policy would surface first. The point-support column further exposes
+reliability: foreground victims are backed by thousands of points, whereas distant, partially occluded structures are
+supported by only a few hundred, providing a natural confidence proxy for downstream decisions. Because depth is
+relative, these coordinates are pseudo-metric and are used for ordering and comparison rather than absolute positioning;
+nonetheless, the per-instance separation in depth and lateral offset is sufficient to rank victims by proximity and to
+distinguish foreground casualties from background structures without any active depth sensor.
+Figure 6 shows these instances embedded in the reconstructed scenes: each target occupies a spatially coherent region
+whose centroid and extent track the object’s position and size and remain consistent under novel-view synthesis,
+confirming that the localization is geometrically stable rather than a 2D artifact. Because the depth is relative, the
+reported coordinates and distances are pseudo-metric and are consumed comparatively, for example, ordering victims
+by ascending ρi to surface the nearest person, or comparing instance centroids against the ground reference dgnd to
+flag the most exposed rooftop. Instances whose pixels fall entirely within masked sky or low-confidence regions are
+still counted but reported with null geometry, keeping the count and the localizable subset mutually consistent. This
+13
+
+
+Figure 6: Qualitative evaluation of the segmented 3D reconstruction pipeline. (a) Input RGB image captured from
+a UAV aerial perspective, (b) semantically labeled dense point cloud with per-class colour encoding (flood = blue,
+house = yellow, human = red, vehicle = orange), (c) Poisson-reconstructed triangular mesh rendered from an alternative
+viewpoint to demonstrate geometric coherence, and (d) novel-view consistency. Relative height differentials between
+the inundated surface and emergent structures are clearly distinguishable across all representative scenes.
+14
+
+
+Figure 7: End-to-end output of the pipeline on a representative flood scene. (a) The single RGB input image. (b) The
+semantically segmented 3D reconstruction recovered from that input, with per-class colour encoding (flood = blue,
+house = yellow, human = red, vehicle = orange). The corresponding per-class instance counts and per-instance 3D
+geometric localization for this scene are reported in Table 5 and Table 6, respectively.
+Table 6: Representative per-instance 3D geometric localization for the three discrete classes in the scene of Fig. 7
+(excerpt of the 34 localized instances, ordered by detection confidence). Coordinates and sizes are in relative depth
+units (the same arbitrary scale as D); Pts is the number of back-projected points supporting the instance.
+Instance
+Conf.
+Centroid (x, y, z)
+Size (w × h × d)
+Pts
+human_1
+0.93
+(−0.48, 0.64, 1.37)
+0.92 × 0.74 × 2.05
+6,561
+human_4
+0.87
+(0.55, 0.64, 2.93)
+1.02 × 0.93 × 4.38
+3,976
+human_10
+0.81
+(1.28, 0.01, 7.19)
+1.83 × 0.91 × 9.75
+488
+vehicle_1
+0.81
+(−0.04, 1.04, 1.99)
+0.31 × 0.34 × 0.63
+2,388
+vehicle_2
+0.73
+(0.17, 0.32, 2.66)
+0.23 × 0.42 × 0.35
+1,881
+human_15
+0.74
+(5.41, −0.66, 13.46)
+3.26 × 1.38 × 7.37
+246
+house_1
+0.77
+(−7.76, −2.45, 24.45)
+1.43 × 0.93 × 1.48
+187
+house_5
+0.66
+(8.67, −1.77, 18.32)
+4.35 × 2.02 × 8.61
+512
+house_6
+0.63
+(−12.01, −2.12, 24.27)
+1.72 × 0.74 × 1.91
+361
+vehicle_4
+0.59
+(4.98, −0.80, 9.08)
+10.39 × 1.56 × 19.47
+208
+human_21
+0.51
+(−1.00, −1.60, 24.14)
+0.24 × 0.81 × 0.47
+75
+per-instance output serves as the pipeline’s bridge from semantic segmentation to autonomous prioritization, and it is
+generated without any additional sensing beyond the single input image.
+4
+Discussion
+The experimental findings reveal significant variations in segmentation accuracy, convergence behavior, and com-
+putational efficiency across the five examined models. This section analyses the architectural factors behind these
+patterns (A–B), evaluates how the counting and 3D-localization stages convert segmentation into actionable targets (C),
+derives practical deployment guidelines (D), and concludes by acknowledging a key limitation (E).
+15
+
+
+4.1
+RF-DETR-Medium Outperforms on Mask Quality
+RF-DETR-Medium’s transformer model provides two structural advantages over convolutional YOLO models for this
+task:
+1. Global self-attention: Flood imagery often contains objects whose appearance depends heavily on the
+surrounding context; a person may be partially submerged, or a vehicle barely visible above the waterline.
+Self-attention layers enable the model to condition each pixel’s segmentation on the entire image rather than a
+limited convolutional region receptive field, which is particularly beneficial for the small, context-dependent
+human class.
+2. DINOv2 [41] pre-training: The backbone was pre-trained via self-supervised learning on diverse internet
+imagery, yielding rich and generalizable representations. Fine-tuning on the flood dataset allows these features
+to adapt effectively to the target domain, accounting for the large human-class gain, which is 51.3% vs.
+21.1–25.3% for YOLO variants.
+The selection of RF-DETR-Seg-Medium as the primary segmentation backbone in our proposed framework is explained
+by these two properties: it yields the most accurate instance masks across the most critical classes for SAR decision-
+making, such as a human and a vehicle, which directly determines the quality of the downstream 3D semantic
+reconstruction and relative height statistics. Simultaneously, the segmentation stage is designed as a modular component,
+and depending on the operational decision, any of the evaluated models can be exchanged. As a result, from real-time
+onboard inference using YOLO11l-seg, the framework can be operated across the full latency spectrum, to balanced
+ground-station processing through the medium-level YOLO variants, and high-precision post-mission analysis that uses
+RF-DETR-Seg-Medium, without making any changes to the pipeline.
+4.2
+YOLO11l-seg: Speed at Competitive Flood-Class Accuracy
+YOLO11l-seg depicts a significant architectural advancement within the YOLO family. Its redesigned C3k2 blocks
+and reduced feature pyramid provide 156 FPS throughput, which is 19× faster than RF-DETR-Seg-Medium and 5×
+quicker than the other YOLO models. However, it has the lowest overall mAP@50-95 among the YOLO clusters,
+around 52.1%, which is the same as YOLO26l-seg[37]. Specifically, on the flood class, it scores second, at 79.0%,
+and demonstrates effective large-region segmentation despite its compact parameter count. The precision is weaker, at
+87.3%, and the recall is 80.6%, which is compared to other YOLO models such as YOLOv8-Seg, YOLOv9-Seg, and
+YOLO26-Seg, indicating that further calibration of the detection threshold is needed, and domain-specific augmentation,
+especially for the small human class, would improve performance. All five models converge very closely on the flood
+class (78.0-79.3%, a difference of only 1.3 pp), which points to near-saturation at the current image resolution. Flooded
+areas are large, smooth, and spectrally distinct from dry land, making them the easiest classes for both convolutional
+network and vision-transformer-based architectures. From the negligible differences between the models, we can
+understand that further improvement in this class will require high-resolution imagery or multi-temporal image analysis
+rather than architectural changes.
+4.3
+Counting and 3D Localization
+The segmentation metrics of Section 3.1 are especially a means to an operational end: an autonomous SAR drone
+must decide where to look and whom to reach first. The computation and 3D-localization stages transform the per-
+pixel masks into exactly the two quantities that are needed for such decisions: how many targets are present, and
+where each object is located relative to the camera. This leads to two consequences. First, since both products are
+computed downstream of the instance mask, their reliability in safety-critical classes is limited by the quality of the
+segmentation; this is why the huge advantage of RF-DETR-Seg-Medium in the human class at 51.3% vs. 21.1-25.3%,
+in Section 3.1.2, it becomes disproportionately important, as an unidentified victim is missing from both the count and
+location sets, whereas a simple flood mask has little impact on triage. Second, the relative (non-metric) depth of the
+pipeline limits how these outputs can be used: the counts are precise, but the centroids and distances are pseudo-metric
+and therefore support ordering and comparison, which is the closest prey or the most exposed structure, rather than
+absolute positions. This distinction directly motivates the metric-anchoring approach that is mentioned in section 4.5,
+where scattered GPS-altitude or atmospheric pressure signals can elevate the relative ρi to an absolute distance limit
+for path planning. It is particularly noteworthy that the count depends only on the reliability of the detection and is
+available before back-projection, so that a rough estimate of the number of victims can be streamed to the ground
+station within the segmentation latency, where the full 3D position is determined for each instance once the scene is
+reconstructed. Together, these two stages allow the same modular pipeline to act as both a fast prioritization counter
+and a location-aware classifier, depending on the operational level chosen as shown in Section 4.4.
+16
+
+
+4.4
+Practical Deployment
+As explained in Section 3.1.3, three distinct operational regimes that are suited to different stages of an autonomous
+aerial SAR mission and observed the speed–accuracy trade-off:
+• Drone-onboard real-time processing (<10 ms latency): Only YOLO11l-seg satisfies this constraint at 6.4
+ms with 156 FPS, along with a compact footprint of 27.6M parameters and 55.9 MB, which is suitable for
+memory-constrained edge hardware aboard the UAV.
+• Ground control station processing (<40 ms latency): YOLOv8l-seg, YOLOv9e-seg, and YOLO26l-seg all
+justify this constraint at 28–31 FPS. Any of these models can provide segmentation masks to the pipeline at
+this latency level.
+• Post-mission precision analysis (latency unconstrained): All five models are usable; the appropriate choice
+depends on the accuracy requirements of the specific analysis task. RF-DETR-Seg-Medium provides the
+highest mask quality, which accounts for 67.2% mAP@50-95 at a latency of 121.4 milliseconds, while the
+YOLO variants supply a balance between accuracy and speed at 28-156 FPS.
+In practice, these layers are combined into two operational systems designed for our framework. For the real-time
+on-board system, YOLO11l-seg is used with medium mask precision that stands at 52.1% mAP@50-95 and real-time
+throughput (156 FPS), whereas for offline post-mission analysis, RF-DETR-Seg-Medium is used with very high
+precision at 67.2% mAP@50-95, as latency is no longer a constraint. The same downstream pipeline for depth
+estimation, back-projection, target counting, per-instance 3D localization, and mesh export is used for both systems, so
+switching between them only requires changing the segmentation model.
+4.5
+Limitation: Depth Validation on Flood-Domain Data
+Since, to the best of the authors’ knowledge, no pixel-level depth-annotated dataset exists for aerial flood scenes, this
+study relies on the benchmark results reported in the DA3 source paper [39] which are shown in Table 3 as evidence
+that DA3 is expected to outperform other state-of-the-art monocular depth estimation techniques [27]. Experimental
+verification of the effectiveness of depth estimation, especially on aerial flood imagery, is impossible until such annotated
+datasets become available, and is therefore acknowledged as a limitation of this paper.
+5
+Conclusions
+This paper introduced a monocular vision-based framework for flood depth assessment and semantic scene understanding
+in autonomous aerial SAR operations. By combining Depth Anything V3 (DA3) for single-image monocular depth
+estimation with RF-DETR-Seg-Medium for instance segmentation, the proposed pipeline generates semantically
+labeled 3D point clouds and surface meshes from a single RGB image, without requiring LiDAR, stereo cameras,
+or external calibration. This directly addresses the payload-performance trade-off that has previously forced UAV
+engineers to choose between extended operational duration and 3D situational awareness. The framework was trained
+on a unified corpus of 5,027 images assembled from six domain-specific datasets covering four operationally critical
+classes: flood, human, vehicle, and house. A systematic comparison of five segmentation architectures demonstrated
+that RF-DETR-Seg-Medium achieves superior overall mask quality (mAP@50-95: 67.2%) and decisively leads on the
+human class (51.3%), the most safety-critical category in disaster response, more than doubling the performance of
+the best YOLO variant. For resource-constrained onboard deployment, YOLO11l-seg offers a compelling alternative
+at 156 FPS with a 55.9 MB footprint, satisfying real-time edge inference constraints aboard the UAV. Because the
+segmentation stage is a modular, interchangeable component, the same pipeline operates in two regimes without any
+change to its downstream stages: real-time onboard mapping at moderate precision with YOLO11l-seg for immediate
+SAR classification, and offline mapping at very high precision with RF-DETR-Seg-Medium for detailed post-mission
+analysis. Beyond segmentation, the pipeline converts its masks into two structured category products for the three
+discrete, safety-critical classes (human, house, and vehicle): per-scene instance counts and per-instance 3D geometric
+coordinates (centroid, bounding-box extent, and camera-relative distance), while the flood class is treated as a continuous
+inundated region and excluded from this stage. Together with the per-class relative height differentials, whose qualitative
+validity across diverse flood scenes confirms their utility for actionable submergence estimation, these outputs provide
+an autonomous platform with a directly usable basis for victim and asset prioritization from a single RGB image.
+17
+
+
+6
+Future Work
+Several promising directions remain for future work. First, empirical validation of depth estimation performance on
+pixel-level depth-annotated aerial flood imagery remains an open problem; the construction of such a benchmark
+dataset would enable quantitative evaluation of the depth estimation stage and facilitate fine-tuning of DA3 for the
+aerial flood domain. Second, the current framework produces relative rather than metric depth values, so the reported
+3D coordinates and distances are pseudo-metric; integrating sparse metric anchors from GPS altitude or barometric
+sensors could upgrade them into absolute flood levels and standoff distances, substantially increasing operational utility.
+Third, extending the pipeline to multi-frame video sequences would allow temporal consistency enforcement and
+scene accumulation across drone passes, improving reconstruction completeness over large affected areas. Fourth,
+the modular segmentation stage could be extended to additional SAR-relevant classes, such as roads, vegetation, and
+stranded watercraft, broadening the framework’s prioritization capability. Finally, end-to-end deployment and field
+validation aboard a physical UAV platform in a realistic flood scenario remains an important step toward operational
+readiness.
+References
+[1] United Nations Office for Disaster Risk Reduction (UNDRR), “Floods,” 2025, global Assessment Report 2025,
+Hazard Exploration. [Online]. Available: https://www.undrr.org/gar/gar2025/hazard-exploration/floods
+[2] O. Singh and M. Kumar, “Flood events, fatalities and damages in india from 1978 to 2006,” Natural hazards,
+vol. 69, no. 3, pp. 1815–1834, 2013.
+[3] H. Hamidifar and M. Nones, “Spatiotemporal variations of riverine flood fatalities: 70 years global to regional
+perspective,” River, vol. 2, no. 2, pp. 222–238, 2023.
+[4] S. Gaur and J. S. Kumar, “UAV based human detection for search and rescue operations in flood,” in 2023 10th
+IEEE Uttar Pradesh Section International Conference on Electrical, Electronics and Computer Engineering
+(UPCON), vol. 10.
+IEEE, 2023, pp. 1038–1043.
+[5] P. U. Nehete, D. S. Dharrao, P. Pise, and A. Bongale, “Object detection and classification in human rescue
+operations: Deep learning strategies for flooded environments.” International Journal of Safety & Security
+Engineering, vol. 14, no. 2, 2024.
+[6] M. J. Kumar, D. Bitra, R. Titus, D. Jazz, and C. C. Kiliroor, “Utilizing AI-powered drones for efficient flood
+rescue operations,” in 2024 3rd International Conference on Automation, Computing and Renewable Systems
+(ICACRS).
+IEEE, 2024, pp. 957–964.
+[7] M. Lyu, Y. Zhao, C. Huang, and H. Huang, “Unmanned aerial vehicles for search and rescue: A survey,” Remote
+Sensing, vol. 15, no. 13, p. 3266, 2023.
+[8] S. Lee, D. Har, and D. Kum, “Drone-assisted disaster management: Finding victims via infrared camera and lidar
+sensor fusion,” in 2016 3rd asia-pacific world congress on computer science and engineering (APWC on CSE).
+IEEE, 2016, pp. 84–89.
+[9] A. Román, A. Tovar-Sánchez, M. Larrad, F. J. Rubiano-Sánchez, J. M. Zafra, R. Piñeiro, Á. Castillo, F. A. López,
+A. L. Vela, A. Allende et al., “UAV imagery in natural disasters: Real-time damage assessment of flash flooding
+events,” Ecological Informatics, p. 103433, 2025.
+[10] A. A. C. Illahi, C. S. Kitane, I. C. Lee, E. R. Minguez, and J. P. Señires, “A development of an autonomous
+unmanned aerial vehicle (UAV) that can locate and map people in flooded areas using image processing and gps
+technology,” in 2022 IEEE 14th International Conference on Humanoid, Nanotechnology, Information Technology,
+Communication and Control, Environment, and Management (HNICEM).
+IEEE, 2022, pp. 1–5.
+[11] O. R. Jan, H. S. Jo, R. S. Jo, and J. Kua, “Real-time flood monitoring with computer vision through edge
+computing-based internet of things,” Future Internet, vol. 14, no. 11, p. 308, 2022.
+[12] S.-J. Cheong, Y.-S. Lim, W.-H. Jung, and Y.-H. Park, “Infrared image-based remote target detection for maritime
+rescue utilizing a deep learning network and data augmentation,” in AI and Optical Data Sciences IV, vol. 12438.
+SPIE, 2023, pp. 154–162.
+[13] H. S. Munawar, F. Ullah, S. Qayyum, and A. Heravi, “Application of deep learning on UAV-based aerial images
+for flood detection,” Smart Cities, vol. 4, no. 3, pp. 1220–1242, 2021.
+[14] D. Hernández, J. M. Cecilia, J.-C. Cano, and C. T. Calafate, “Flood detection using real-time image segmentation
+from unmanned aerial vehicles on edge-computing platform,” remote Sensing, vol. 14, no. 1, p. 223, 2022.
+18
+
+
+[15] E. Mulcahy, P. Van de Ven, and J. Nelson, “Aerial object detection for water-based search & rescue,” in Irish
+Conference on Artificial Intelligence and Cognitive Science.
+Springer, 2022, pp. 344–354.
+[16] Z. Zafar, M. Awais, A. Jaleel, and F. Majeed, “A distributed framework of autonomous drones for planning and
+execution of relief operations during flood situations.” Int. Arab J. Inf. Technol., vol. 18, no. 1, pp. 16–24, 2021.
+[17] C. Cruz Ulloa, G. Prieto Sánchez, A. Barrientos, and J. Del Cerro, “Autonomous thermal vision robotic system for
+victims recognition in search and rescue missions,” Sensors, vol. 21, no. 21, p. 7346, 2021.
+[18] A. I. Pathan, M. A. P. Kulkarni, M. N. L. Gaikwad, M. P. M. Powar, and A. R. Surve, “An IoT and AI based flood
+monitoring and rescue system,” Int. J. Eng. Tech. Res, vol. 9, no. 9, pp. 564–567, 2020.
+[19] R. K. Sinha, M. Kushwaha, J. Choudhary, D. P. Singh, and M. Pandey, “Flood image segmentation of UAV aerial
+images using deep learning,” in 2024 IEEE International Students’ Conference on Electrical, Electronics and
+Computer Science (SCEECS).
+IEEE, 2024, pp. 1–6.
+[20] M. Fawakherji and L. Hashemi-Beni, “Multi-head encoder-decoder deep learning architecture for flood segmenta-
+tion and mapping through multi-sensor data fusion,” in IGARSS 2024-2024 IEEE International Geoscience and
+Remote Sensing Symposium.
+IEEE, 2024, pp. 1191–1195.
+[21] A. Gebrehiwot and L. Hashemi-Beni, “A method to generate flood maps in 3D using DEM and deep learning,”
+The International Archives of the Photogrammetry, Remote Sensing and Spatial Information Sciences, vol. 44, pp.
+25–28, 2020.
+[22] J. E. Mathew, M. M. Sharafudheen, A. Mahapatra et al., “Flood water level classification from UAV images
+using vision transformer,” in 2025 International Conference on Advancements in Smart, Secure and Intelligent
+Computing (ASSIC).
+IEEE, 2025, pp. 1–5.
+[23] A. Gebrehiwot, L. Hashemi-Beni, G. Thompson, P. Kordjamshidi, and T. E. Langan, “Deep convolutional neural
+network for flood extent mapping using unmanned aerial vehicles data,” Sensors, vol. 19, no. 7, p. 1486, 2019.
+[24] C.-L. Yang, “Developing a flood image detection model using deep learning algorithms,” European Geosciences
+Union General Assembly 2024 (EGU24), p. 3747, 2024.
+[25] D. Popescu, L. Ichim, and F. Stoican, “Flooded area segmentation from UAV images based on generative
+adversarial networks,” in 2018 15th International Conference on Control, Automation, Robotics and Vision
+(ICARCV).
+IEEE, 2018, pp. 1361–1366.
+[26] A. Hussain, G. Latif, J. Alghazo, and E. Kim, “Flood detection using deep learning methods from visual images,”
+in AIP conference proceedings, vol. 3034, no. 1.
+AIP Publishing LLC, 2024, p. 030004.
+[27] A. Bhoi, “Monocular depth estimation: A survey,” arXiv preprint arXiv:1901.09402, 2019.
+[28] zibot, “vehicle-segmentation dataset,” https://universe.roboflow.com/zibot/vehicle-segmentation-7picx, jan 2025,
+visited on 2026-08-26. [Online]. Available: https://universe.roboflow.com/zibot/vehicle-segmentation-7picx
+[29] SPICER, “Person dataset,” https://universe.roboflow.com/spicer-gitoc/person-ayyjk, jun 2024, visited on
+2026-08-26. [Online]. Available: https://universe.roboflow.com/spicer-gitoc/person-ayyjk
+[30] I.
+lab,
+“Human
+segmentation
+from
+crowd
+dataset,”
+https://universe.roboflow.com/icrl-lab/
+human-segmentation-from-crowd,
+aug
+2023,
+visited
+on
+2026-08-26.
+[Online].
+Available:
+https:
+//universe.roboflow.com/icrl-lab/human-segmentation-from-crowd
+[31] abcxyz, “Flood detection dataset,” https://universe.roboflow.com/abcxyz-j0s0m/flood-detection-zcluw, feb 2024,
+visited on 2026-08-26. [Online]. Available: https://universe.roboflow.com/abcxyz-j0s0m/flood-detection-zcluw
+[32] C. AI, “Flood dataset,” https://universe.roboflow.com/cib-ai/flood-4qmlk, nov 2024, visited on 2026-08-26.
+[Online]. Available: https://universe.roboflow.com/cib-ai/flood-4qmlk
+[33] L. N. Hoang, “Flood dataset,” https://universe.roboflow.com/long-nguyen-hoang-9ecmq/flood-4oe1x, feb 2024,
+visited on 2026-08-26. [Online]. Available: https://universe.roboflow.com/long-nguyen-hoang-9ecmq/flood-4oe1x
+[34] R. Sapkota and M. Karkee, “Ultralytics YOLO evolution: An overview of YOLO26, YOLO11, YOLOv8 and
+YOLOv5 object detectors for computer vision and pattern recognition,” arXiv preprint arXiv:2510.09653, 2025.
+[35] C.-Y. Wang, I.-H. Yeh, and H.-Y. Mark Liao, “Yolov9: Learning what you want to learn using programmable
+gradient information,” in European conference on computer vision.
+Springer, 2024, pp. 1–21.
+[36] R. Khanam and M. Hussain, “Yolov11: An overview of the key architectural enhancements,” arXiv preprint
+arXiv:2410.17725, 2024.
+[37] R. Sapkota, R. H. Cheppally, A. Sharda, and M. Karkee, “Yolo26: key architectural enhancements and performance
+benchmarking for real-time object detection,” arXiv preprint arXiv:2509.25164, 2025.
+19
+
+
+[38] I. Robinson, P. Robicheaux, M. Popov, D. Ramanan, and N. Peri, “RF-DETR: Neural architecture search for
+real-time detection transformers,” 2025. [Online]. Available: https://arxiv.org/abs/2511.09554
+[39] H. Lin, S. Chen, J. Liew, D. Y. Chen, Z. Li, G. Shi, J. Feng, and B. Kang, “Depth anything 3: Recovering the
+visual space from any views,” arXiv preprint arXiv:2511.10647, 2025.
+[40] M. Kazhdan, M. Bolitho, and H. Hoppe, “Poisson surface reconstruction,” in Proceedings of the fourth Eurograph-
+ics symposium on Geometry processing, vol. 7, no. 4, 2006.
+[41] M. Oquab, T. Darcet, T. Moutakanni, H. Vo, M. Szafraniec, V. Khalidov, P. Fernandez, D. Haziza, F. Massa, A. El-
+Nouby et al., “Dinov2: Learning robust visual features without supervision,” arXiv preprint arXiv:2304.07193,
+2023.
+20

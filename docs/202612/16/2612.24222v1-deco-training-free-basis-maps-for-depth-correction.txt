@@ -1,0 +1,2852 @@
+DeCo: Training-Free Basis Maps for Depth Correction
+Ludvig Dill´en1,2
+Sebastian Cavada1
+M˚arten Wadenb¨ack3
+Anders Heyden1
+Michael Felsberg3
+Magnus Oskarsson1
+Viktor Larsson1
+1Lund University
+2KTH Royal Institute of Technology
+3Link¨oping University
+45 images
+Transformer
+DPT head
+Depth Estimator
+frozen
+Feed-forward output
+Ours
+F1 @ 5 cm: 10.8%  (image)
+F1 @ 5 cm: 40.2%  (scene)
+F1 @ 5 cm: 87.2%  (image)
+F1 @ 5 cm: 58.0%  (scene)
+0
+5
+≥10
+distance to laser scan (cm)
+whitened last-layer features: basis zi,k
+βi,1
+zi,1
++
+βi,2
+zi,2
++
+βi,3
+zi,3
++⋯
+LM,  3.0 s
+logdi =loĝdi + Δci +
+ri
+∑
+k=1
+βi,k zi,k
+depth coefficients per image: [3, 30]
+❄
+Figure 1. Beyond affine depth alignment. DeCo represents spatially varying depth corrections using a low-rank basis extracted from a
+frozen depth network, without training a dedicated correction model. With few parameters per image, this representation supports joint
+refinement of depth and camera parameters within edge-alignment and bundle-adjustment pipelines using single- or multi-view depth
+predictions. On ETH3D, a median of four parameters per image improves scene-level F1 at 5 cm from 40.2% to 58.0% in 3.0 seconds.
+Abstract
+Feed-forward models can now predict dense depth directly
+from images, either from a single image (monodepth) or
+multiple views (feed-forward reconstruction). While robust,
+the predicted depth maps are not always multi-view con-
+sistent. The common approach of correcting them with an
+affine transform per image is often insufficient as depth er-
+rors depend nonlinearly on depth and vary across image re-
+gions. Alternatives either refine the depth densely, with mil-
+lions of parameters per image, or train a dedicated network
+to predict a low-dimensional depth basis. We show that such
+a basis can instead be extracted from off-the-shelf depth net-
+works without any training. Since these networks typically
+predict log depth as a linear combination of the features
+entering their last layer, dimensionality reduction on these
+features yields a compact, spatially varying depth parame-
+terization, which we call DeCo. We evaluate DeCo on depth
+completion using several monodepth models and integrate
+it into EPO, MP-SfM, and BLASt3R, improving depth ac-
+curacy with only a few parameters per image. The code is
+available at https://github.com/LudvigDillen/DeCo.
+1. Introduction
+Monocular depth estimation [2, 11, 14, 35] and feed-
+forward multi-view reconstruction [28, 29] can now predict
+dense depth directly from images, building on powerful pri-
+ors learned from large datasets. These models recover sur-
+face normals and local geometry reliably, but they fail at
+intra-image [32] and inter-image [37] scale consistency.
+Learned depth predictions are nevertheless attractive
+as geometric priors, for example in relative pose estima-
+tion [8, 37], Structure-from-Motion (SfM) [1, 18, 19], and
+refinement of feed-forward reconstructions [10], in partic-
+ular when multi-view constraints are weak or ambiguous.
+Incorporating these predictions, however, requires reconcil-
+ing their scale and local geometric errors with cross-view
+observations. The most common approach is to assume that
+each depth map is correct up to a scale or an affine transfor-
+mation (a ˆd ` b), which is then estimated together with the
+other unknowns [1, 8, 37].
+Recent work from Xiangli et al. [32] argues that pub-
+lic datasets often do not contain long-range depth mea-
+surements, and thus learned depth estimators are biased to-
+ward depth compression (we also illustrate this in Fig. 3).
+1
+arXiv:2612.24222v1  [cs.CV]  15 Dec 2026
+
+
+×
+Input
+N images Ii
+Feed-forward 3D Model
+    frozen
+Transformer
+DPT head
+1×1 conv
+one forward pass
+Features
+input to the last layer
+Fi ∈ℝ256×h×w
+loĝdi =Afi +c
+linear in fi
+Whitening
+per-image PCA
+fi
+zi
+zi =Λ−1/2
+i
+V⊤
+i (fi −μi)
+cov(fi)
+cov(zi)=I
+Low-rank Basis
+top-ri whitened directions
+ri: ρ of variance
+λi,k
+⋯zi,256
+Joint LM Refinement
+only ri+1 depth unknowns per image
+initial ̂di
+correction gi
+βi
+egi +Δci
+logdi =loĝdi +Δci + β⊤
+i zi
+Levenberg–Marquardt
+edge/reprojection/depth residuals
+over βi, Δci and cameras Ri,ti,fi
+Output
+refined depth di
+refined cameras
+initial depth ̂di and cameras (Ki,Ti)
+1
+2
+3
+4
+5
+❄
+zi,1
+zi,2
+zi,3
+zi,4
+zi,5
+zi,6
+zi,ri
+zi,ri +1
+Figure 2. Overview. A frozen feed-forward 3D model predicts depth (and optionally cameras if multi-view). We take the features entering
+its last 1ˆ1 layer, whiten them per image, and keep the top-ri principal directions as a basis tzi,ku. The log-depth correction is a weighted
+sum of these maps, βJ
+i zi ` ∆ci. A Levenberg–Marquardt solver optimises βi, ∆ci and the cameras jointly over multi-view residuals.
+These are non-linear effects, and the error of a depth map
+can therefore not be described by a single affine correc-
+tion. A second problem is the misalignment across image
+regions and depth discontinuities. This was identified by
+LASER [7], which applies different scale factors to differ-
+ent image segments. We observe that this arises in both
+single-view and multi-view depth estimation (see Fig. 4 and
+additional examples in Sec. D.3). Both observations show
+that we need to go beyond affine alignment (see Fig. 1).
+At the other extreme, methods such as EPO [10] and MP-
+SfM [18] refine the depth maps densely, either with a per-
+pixel scale and shift or with a full depth map constrained by
+monocular depth and normal priors. These parameteriza-
+tions are very expressive, but also highly overparametrized,
+with up to millions of unknowns per image and no spatial
+prior beyond what the regularization provides.
+Between these extremes, BLASt3R [12] trains a net-
+work to predict a basis of depth correction maps and op-
+timizes only their coefficients during bundle adjustment
+(BA), similar to earlier learned dense SLAM/SfM meth-
+ods [3, 4, 20, 26]. This drastically reduces the number of
+parameters per image, but requires training the networks
+specifically to allow the parameterization.
+In this paper, we show that a similar depth basis can
+be extracted from many off-the-shelf monodepth estima-
+tors and feed-forward reconstruction models, without any
+training. Our approach builds on the observation that these
+networks typically end in a linear layer that maps a dense
+feature map to log-depth.
+In the forward pass, the pre-
+dicted log-depth is thus an affine function of the feature
+channels, and correcting the weights of this last layer is
+equivalent to adding a linear combination of the feature
+maps to the predicted log-depth. The feature maps are high-
+dimensional and strongly correlated, but by applying di-
+mensionality reduction to them for each image, we obtain
+a low-dimensional parameterization of the depth correction
+with only a few parameters per image. Since the basis is
+derived from the network’s own features, the corrections
+vary spatially and follow the structure that the network has
+already learned to represent. We call our method DeCo:
+Depth Corrector. For an overview of our method, see Fig. 2.
+Our main contributions are as follows:
+(i) We show that the last-layer features of off-the-
+shelf monodepth and feed-forward reconstruction
+networks yield a low-rank depth basis without any
+training, and propose DeCo, a depth parametrization
+built on this basis that can be used for depth and pose
+refinement.
+(ii) We evaluate the basis through sparse depth comple-
+tion with several monodepth models, and demon-
+strate that DeCo can be integrated into edge-based
+refinement, incremental SfM, and bundle adjustment.
+(iii) We analyze the design choices underlying our method
+through ablations of the optimizer, basis rank, rank-
+selection strategy, and residual terms.
+2. Related Work
+Learned depth estimation.
+Monocular depth estimation
+aims to predict dense depth from a single image.
+Re-
+cent progress has been driven by increasingly diverse
+and large-scale supervision. MiDaS [22] enabled training
+across datasets with heterogeneous depth annotations, while
+Depth Anything and its successors expanded this approach
+through large-scale pseudo-labeling and synthetic depth su-
+pervision [14, 33, 34].
+Methods such as ZoeDepth [2],
+UniDepthV2 [21], MoGe-2 [30], and MoGe-3 [11] fur-
+ther combine learned geometric priors with metric super-
+vision to predict absolute depth. In the multi-view setting,
+DUSt3R [31] showed that large transformer-based architec-
+2
+
+
+1
+3
+10
+30
+100
+300
+1000
+3000
+GT distance (m)
+1
+1.5
+2
+2.5
+3
+s
+median and 25–75% of pixels
+ETH3D
+AerialMegaDepth
+Figure 3. Scale error between MoGe-3 and GT depth. For ev-
+ery valid pixel, let s “ dGT{dMoGe be the scale needed to align
+MoGe-3 to either the laser-scan depth in ETH3D [24] or the MVS
+depth in AerialMegaDepth [27], pooled over all ETH3D scenes
+(454 images) and the two test scenes of AMD (1185 images).
+tures can directly predict dense 3D geometry from pairs of
+images. VGGT [28] and its more recent variant VGGT-
+Ω[29] extend this to an arbitrary number of images, while
+additionally predicting the camera parameters.
+However, as discussed in Sec. 1, the predicted depths are
+not always consistent in scale, with distant structures col-
+lapsing towards the camera [32] and different scene layers
+receiving different scales [7].
+Multi-view depth correction.
+Methods that use learned
+depth as a geometric prior differ mainly in how the pre-
+dicted depth is corrected. For relative pose estimation, Yu et
+al. [37] and RePoseD [8] model each depth map up to an
+unknown scale or affine transformation. DGSfM [1] ex-
+tends this to global SfM by estimating a single scale per
+depth map, robustly averaging the pairwise scale ratios from
+RePoseD in log space, and uses the scaled depth maps
+to initialize the reconstruction. For streaming reconstruc-
+tion, LASER [7] aligns predictions across consecutive tem-
+poral windows and image segments. MP-SfM [18] com-
+bines depth and normal priors with multi-view constraints
+through uncertainty-aware estimation, and refines a full
+depth map per image using normal integration. EPO [10]
+instead refines feed-forward reconstructions through cross-
+view edge alignment. It backprojects image edges using
+predicted depths and optimizes their alignment using dis-
+tance transform fields, avoiding explicit feature tracks. EPO
+parameterizes depth updates through an affine correction at
+each sampled pixel, d “ a ˆd ` b. EPO and MP-SfM thus
+represent the dense end of the spectrum described in Sec. 1,
+and we integrate DeCo into both frameworks in Sec. 4.
+Compact depth representations.
+Learned dense SLAM
+and SfM methods have long used compact depth repre-
+sentations that can be optimized jointly with the camera
+poses [3, 4, 20, 26]. CodeSLAM [3] and DeepFactors [4]
+decode depth from a low-dimensional latent code condi-
+tioned on the image, while BA-Net [26] and BLASt3R [12]
+predict a set of basis maps whose linear combination is op-
+timized in bundle adjustment. DeCo is closest to the latter,
+but the basis is not learned for this purpose but instead taken
+from the last layer of a frozen depth network.
+3. Extracting a Basis for Depth Correction
+In this section, we describe how a low-rank depth basis is
+extracted from the last layer of a depth network. In Sec. 4,
+we then describe how the basis is integrated into different
+depth alignment frameworks.
+3.1. Correcting the Last Layer
+Consider a network that predicts a depth map ˆdi for an im-
+age Ii, either from the image alone (monodepth) or jointly
+with other images (feed-forward reconstruction).
+Many
+such networks end in an affine layer. On an h ˆ w grid
+of cells pu, vq, it maps a feature f P RC to the log-depths
+of the cell’s k pixels, ℓ“ Af ` c, A P RkˆC.1 We keep
+the features fixed and correct this layer per image. A full
+correction has kC ` k unknowns. Since the k outputs of
+a cell see the same feature, we share the correction across
+them and interpolate it bilinearly between cells:
+log dippq “ log ˆdippq ` ∆aJ
+i fippq ` ∆ci,
+(1)
+where fippq is the feature map sampled bilinearly at pixel
+p. This gives C ` 1 unknowns per image. The correction is
+zero at the network output, varies only in directions spanned
+by the network’s own features, and is a positive factor ap-
+plied to the depth. ∆ci alone is a per-image scale e∆ci. The
+correction is also linear in the unknowns, so its Jacobians
+are exact and cheap.
+In the paper, we evaluate with the multi-view feed-
+forward model VGGT-Ω[29] and the monodepth models
+DA3-Mono [14], UniDepthV2 [21], and MoGe-2 [30], but
+the construction can be extended to other depth estimators
+as well. As an example, the dense head of VGGT-Ωends
+in an affine layer that, on its quarter-resolution grid, maps a
+feature f P R256 to the log-depths of the cell’s 4 ˆ 4 pixels.
+A full correction then has 16 ¨ 256 ` 16 “ 4112 unknowns,
+while Eq. (1) has 257.
+3.2. Whitened Feature Basis
+Write the spatially varying part of the log-depth correction
+of image i at cell pu, vq as
+gipu, vq “ ∆aJ
+i ˆfi,uv,
+(2)
+1If the network instead decodes linear depth, the same construction ap-
+plies, with an additive rather than multiplicative correction.
+3
+
+
+Figure 4. Different image regions require different scale corrections. The scale error of MoGe-3 [11] varies both across and within
+image segments. We align MoGe-3 depth (b) to ETH3D laser-scan depth on a nearly planar wall. The required scale s “ dGT{dpred, (d):
+measured pixels; (e): filled from the nearest GT pixel within 10 px, changes from panel to panel on the same wall, closely following the
+SAM2 [23] segments in (c). Per-segment least-squares fits in each GT-depth bin (f) show that segments at the same depth need different
+scales, and that the scale still changes with depth within a segment. Colors in (d, e) are clipped to the 5th–95th percentile for display only.
+More examples in the Supplementary Materials Sec. D.3.
+where ˆfi,uv “ fi,uv´µi and µi is the mean feature of image
+i (subtracting it only moves the constant ∆aJ
+i µi into ∆ci).
+The raw channels can have very different magnitudes and
+be strongly correlated. We therefore express the centered
+features in an orthonormal basis of principal directions, in
+which the coordinates are uncorrelated, and the directions
+can be ranked by how much of the image’s feature variation
+they explain. Define xby “
+1
+hw
+řhw
+n“1 bn. Let
+Σi “ xˆfi,uvˆf J
+i,uvy “ ViΛiVJ
+i
+(3)
+be the feature covariance of image i and its eigendecompo-
+sition with Vi orthogonal, since Σi is real symmetric. We
+get the whitened features and their coefficients
+zi,uv “ Λ´1{2
+i
+VJ
+i ˆfi,uv P RC,
+(4)
+βi “ Λ1{2
+i
+VJ
+i ∆ai P RC.
+(5)
+This gives that zi,uv have zero mean and identity covariance
+over the image, xzizJ
+i y “ I, with two consequences,
+xgiy “ 0,
+(6)
+xgi d giy “ βJ
+i xzizJ
+i yβi “ ∥βi∥2,
+(7)
+since gipu, vq “ ∆aJ
+i ˆfi,uv “ βJ
+i zi,uv. So βi only changes
+the shape of the depth map (its mean log-correction is zero),
+while ∆ci alone carries the per-image log-scale.
+3.3. Low-rank Feature Basis
+Whitening gives every feature direction the same effect on
+the log-depth correction, including the many directions that
+explain little of the image’s feature variation. We therefore
+propose two ways to reduce the unknowns while keeping
+most of the feature variance. 1) We keep a fixed number of
+principal directions (ranked by the eigenvalues). 2) We keep
+only the fewest leading directions that explain a fraction ρ P
+p0, 1s of the variance,
+ri “ min
+!
+k :
+kÿ
+j“1
+λi,j ě ρ
+C
+ÿ
+j“1
+λi,j
+)
+,
+(8)
+where λi,1 ě λi,2 ě . . . are the eigenvalues of Σi, and
+use the leading ri eigenvectors and their eigenvalues in the
+whitening. An image whose features are dominated by a
+few directions thus gets few unknowns, while a more com-
+plex image gets more. ρ “ 1 recovers Eq. (1), and fixing
+ri “ 0 leaves only the per-image scale. The model for im-
+age i is
+log dippq “ log ˆdippq ` βJ
+i zippq ` ∆ci,
+(9)
+with zippq “ ř
+u,v buvppq zi,uv the whitened features inter-
+polated bilinearly (buvppq ě 0), and ri ` 1 unknowns per
+image. Stacking the feature-weighting unknowns as well as
+the feature basis of image i gives
+θi “
+„
+βi
+∆ci
+ȷ
+P Rri`1,
+ϕippq “
+„
+zippq
+1
+ȷ
+P Rri`1, (10)
+4
+
+
+and the refined log-depth on the grid is linear in θi,
+Lippq :“ log dippq “ log ˆdippq ` θJ
+i ϕippq.
+(11)
+Both log ˆdi and ϕi are fixed, so they are precomputed once.
+The basis uses internal features of the depth network to
+guide spatially varying corrections. Examples of the basis
+are shown in Fig. 2, and more visualizations are given in
+Sec. C. This low-dimensional basis of the depth map cap-
+tures the deformations that could be obtained by fine-tuning
+the last layer of the network.
+4. DeCo in Depth Alignment Frameworks
+To integrate the basis into an existing refinement frame-
+work, we replace the framework’s depth variables with θi
+and keep its residuals. The network predictions and feature
+bases remain fixed, and depth corrections are initialized to
+zero. We detail the integration into EPO [10], and briefly
+describe MP-SfM [18] and BLASt3R [12], which follow
+the same pattern, as well as sparse depth completion.
+4.1. Edge-based Pose and Depth Refinement (EPO)
+EPO [10] refines feed-forward reconstructions through
+cross-view edge alignment. It backprojects image edges us-
+ing the depths and optimizes their alignment using distance
+transform fields, avoiding explicit feature tracks. EPO pa-
+rameterizes depth updates through an affine correction at
+each sampled pixel, d “ a ˆd ` b, which we replace with
+Eq. (9).
+Given N images tIiuN
+i“1, we seek to refine their pre-
+dicted depth maps, camera poses, and focal lengths. For
+each image i, we assume an initial positive depth map ˆdi,
+camera intrinsics Ki (which may be shared across cam-
+eras), and a world-to-camera pose Ti “ pRi, tiq. We also
+optimize camera parameters
+ξi “
+„
+χi
+ωi
+ȷ
+P R6,
+γi “ log fi,
+(12)
+giving the complete set of optimization variables as Ω“
+tΩiuN
+i“1 with Ωi “ rθi; ξi; γis P Rri`8. See Sec. A.1 for
+how cameras are updated in LM.
+Edge (DTF) residual.
+Let Ei be the edge pixels de-
+tected in image i at image resolution and DTFjpqq the
+Euclidean distance from the projected point q to the near-
+est edge of image j, interpolated bilinearly.
+An edge
+pixel p P Ei is lifted with its corrected depth, dippq “
+ˆdippq exp
+`
+θJ
+i ϕippq
+˘
+. It is then mapped to q, and the resid-
+ual is the distance of its projection to the nearest edge of
+image j,
+edt
+ij ppq “ DTFjpqq,
+p P Ei.
+(13)
+Objective function.
+For our experiments, we use the EPO
+optimization objective over our parameters
+EpΩq “ wdt
+|Cdt|
+ÿ
+pi,j,pqPCdt
+hδ
+`
+minpedt
+ij ppq, τdtq
+˘
+,
+(14)
+where Cdt contains the valid projected samples, i.e., the
+triples pi, j, pq of a directed pair and a source sample whose
+projection into image j is valid. For the edge residuals, we
+use a per-residual clamp at τdt followed by a Huber loss,
+hδpeq “
+#
+1
+2e2,
+e ď δ,
+δ pe ´ 1
+2δq,
+e ą δ,
+(15)
+with δ “ 1 px (EPO) and δ “ 0.75 px (DeCo). The cut-
+off τdt decreases over the outer iterations from 10 to 6 px
+(EPO) and from 10 to 1.5 px (DeCo). In contrast to EPO,
+which only parameterizes the depth at the edge pixels, we
+recover full depth maps even if supervised only at sparse
+points. This allows for depth consistency (for points sam-
+pled anywhere) and normal preservation (the normals of the
+predicted initial point cloud are often accurate) residuals to
+be used. Further discussion can be found in Sec. A.
+Levenberg–Marquardt
+optimization.
+The
+low-
+rank depth parameterization enables us to replace the
+AdamW [16] optimizer used in EPO with the second-
+order Levenberg–Marquardt (LM) [13, 17] method as
+we only have ri ` 8 coefficients per image.
+LM forms
+the Gauss–Newton system over all residuals in every
+iteration, so its cost per iteration grows with the number of
+view-graph pairs, quadratically in the number of images for
+dense graphs, whereas Adam’s cost per step is fixed by its
+batch of 1024 pairs. When all pairs fit in one batch, we use
+the more accurate and efficient LM optimizer to converge
+in tens rather than thousands of steps. Otherwise, we fall
+back to using Adam. At each iteration, we linearize the
+residuals and solve
+`
+JJWJ ` µD
+˘
+δ “ ´JJWe,
+(16)
+where e is the residual vector, J its Jacobian, W contains
+the residual weights, and D “ diagpJJWJq.
+We ac-
+cept updates that decrease the robust objective and adapt
+the damping µ according to a gain ratio. We refine cam-
+era poses and log-focal lengths jointly with depth, updating
+poses on SEp3q. We fix one reference pose and its log-scale
+correction to remove the global gauge freedoms.
+In the
+Gauss–Newton model, iteratively reweighted least-squares
+weights are used to get the required least-squares objective.
+We leave all derivations to Sec. A.
+4.2. Incremental SfM (MP-SfM)
+MP-SfM [18] is a depth-guided incremental reconstruction
+system.
+Their method alternates bundle adjustment and
+5
+
+
+Table 1. Multi-view feed-forward depth refinement. For EPO, dense depth is the initial depth lifted from the optimized poses with its
+refined edge depths written in, or completed with Any2Full [38] (as implemented in the official EPO code), whose time is included. Times
+(in seconds) are measured on one A100 40 GB. Timings for VGGT-Ωare excluded because they are shared across all methods.
+ETH3D
+ScanNet++
+AerialMegaDepth
+Pose
+Depth F1 (%)
+Pose
+Depth F1 (%)
+Pose
+Depth F1 (%)
+Method
+5˝
+2 cm 5 cm 10 cm 20 cm Time
+5˝
+2 cm 5 cm 10 cm 20 cm Time
+5˝
+0.5 m 1 m 2 m 5 m Time
+VGGT-Ω
+66.3 24.0 53.4
+72.8
+84.6
+–
+47.8 48.8 68.5
+77.0
+86.7
+–
+70.9 23.9 47.2 71.8 90.2
+–
+VGGT-Ω+ BA
+84.6 23.5 55.2
+75.7
+85.8
+90.8
+67.2 53.5 83.5
+93.7
+97.9
+93.5
+77.8 23.6 42.0 59.8 79.0 169.4
+EPO
+78.2 21.4 54.4
+74.9
+85.2
+1.9
+87.6 60.4 89.6
+97.3
+99.4
+5.0
+86.5 30.2 52.5 72.3 89.3
+5.9
+EPO + Any2Full 78.2 19.3 48.5
+68.6
+80.7
+6.6
+87.6 50.9 78.2
+90.4
+96.3
+24.6
+86.5 33.5 55.4 74.2 89.2 30.3
+DeCo (ours)
+79.3 26.1 58.8
+76.4
+86.4
+2.5
+87.6 67.5 90.2
+96.9
+99.2
+5.1
+87.8 38.6 62.1 79.6 91.6
+5.0
+depth map refinement, where each depth is a free param-
+eter regularized with normal integration. We remove their
+depth refinement step and integrate DeCo directly into the
+bundle adjustment, optimizing poses, 3D points, and depth
+basis parameters jointly. Following the MP-SfM implemen-
+tation, the depth residual compares log-depths,
+Edepth “
+ÿ
+i
+ÿ
+pj,kqPOi
+ρreg
+ˆ`
+log zik ´ log dipxjq
+˘2
+σ2
+ij
+˙
+,
+(17)
+where Oi contains the pairs of keypoints xj in image i and
+their 3D points Xk, zik “ eJ
+z pRiXk ` tiq is the depth of
+Xk in camera i, σij is the relative uncertainty of the depth
+prior, and ρreg is the Cauchy loss. This term and a ridge
+term are added to the reprojection error. We use a fixed rank
+r, and with only r ` 1 unknowns per image, the depth pa-
+rameters can be optimized jointly with the poses and points,
+without alternating optimization.
+4.3. BA with a Depth Basis (BLASt3R)
+BLASt3R [12] predicts a learned basis of depth correction
+channels whose coefficients are optimized during BA. This
+formulation provides a natural setting for evaluating DeCo.
+We replace BLASt3R’s learned depth basis with a com-
+pact basis derived from frozen VGGT-Ω[29] features ex-
+tracted independently from each image, while retaining its
+tracks and optimization framework. This allows us to as-
+sess whether features learned without explicit supervision
+for depth correction can support geometric refinement.
+4.4. Sparse Depth Completion
+The simplest use of the basis is to fit it to K sparse depths
+d˚
+k measured at pixels pk of a single image, e.g., by a Li-
+DAR or from SfM points. We estimate θi “ pβi, ∆ciq by
+minimizing ř
+k h
+`
+log dippkq´log d˚
+k
+˘
+` λ
+2 ∥βi∥2 with LM,
+where h is a Huber loss (λ “ 10 is used), and apply the fit-
+ted correction at every pixel.
+5. Results and Discussion
+In this section, we start by showing how DeCo can be
+integrated into EPO [10] as a smooth low-dimensional
+depth corrector in multi-view refinement (Sec. 5.1). Next,
+we insert our basis into MP-SfM’s [18] incremental re-
+construction framework (Sec. 5.2). Subsequently, we re-
+place BLASt3R’s [12] learned depth basis with ours in a
+monocular depth setting (Sec. 5.3). Then, we demonstrate
+that DeCo can easily work with various MDEs for the sim-
+ple task of depth completion, beating affine correction in all
+cases (see Sec. 5.4). Lastly, we ablate our method in the
+multi-view refinement setting (see Sec. 5.5).
+Datasets and Evaluation.
+The datasets we evaluate on
+are ETH3D [24], ScanNet++ [36], AerialMegaDepth [27],
+and SMERF [9]. We use the area under the curve (AUC)
+at the maximum of the rotation and translation angles of
+the relative pose errors.
+For depth, we report F1 score
+(harmonic mean of completeness and accuracy) at multiple
+distance thresholds. Results are averaged over 13 ETH3D
+scenes, 20 ScanNet++ scenes, and 8 AerialMegaDepth sets
+of 150 images each taken from the two test scenes 0015 and
+0022. For all experiments using VGGT-Ω, we use the 1B-
+parameter 416-resolution checkpoint. Best and second -
+ranked results are highlighted.
+5.1. Alignment of Depth from Multi-view
+In Tab. 1, the results for multi-view feed-forward depth re-
+finement are given.
+For both pose and time, we are on
+par with or slightly better than EPO [10], while having
+significantly more accurate depth maps, especially at low
+thresholds. We generally have better poses than VGGT-Ω
++ BA while always having better depth and being 18–36
+times faster. For an example of the error maps of VGGT-Ω,
+EPO+Any2Full, and DeCo, see Fig. 5.
+5.2. Alignment of Depth in Incremental SfM
+We integrate DeCo into MP-SfM [18] as described in
+Sec. 4.2, and compare to their dense depth refinement. We
+6
+
+
+AMD · 0022_n150_d1
+0022_058.jpeg
+VGGT-Ω
+median error 0.4 m
+EPO + Any2Full
+median error 1.7 m
+Ours
+median error 0.1 m
+0
+1
+≥2
+dist. to GT surface (m)
+Figure 5. Depth map errors. Randomly sampled depth error maps from AerialMegaDepth [27] highlighting improvements for our multi-
+view method. See Sec. D.1 for additional examples.
+Table 2. Monocular depth refinement in MP-SfM. All rows run
+MP-SfM with SuperPoint+LightGlue [6, 15] and MoGe-2 depth,
+and differ only in the depth refinement. We compare per-image
+scale, the dense refinement in MP-SfM and DeCo (16 basis maps).
+Params/img is the number of depth unknowns per image.
+ETH3D
+SMERF
+ă30%
+All
+Low
+High
+Params.
+per image
+1˝
+5˝
+1˝
+5˝
+1˝
+5˝
+1˝
+5˝
+Scale
+1 53.2 77.4 70.6 87.2 5.5 25.1 33.6 63.0
+Dense 1.6M 56.9 79.5 73.9 88.3 5.6 25.2 43.2 68.1
+DeCo
+17 59.9 79.9 74.5 88.0 6.8 26.4 53.5 74.8
+consider the varying-overlap subsets on ETH3D [24] and
+SMERF [9] used for their evaluation [18], with the main
+difference being that we replaced the depth estimator with
+MoGe-2 [30]. We report the average results of three runs.
+The results are shown in Tab. 2.
+DeCo-based optimiza-
+tion generally outperforms their dense refinement while op-
+timizing far fewer parameters, and does not require alternat-
+ing optimization. More results are in Sec. B.
+5.3. Alignment of Depth from Single-view
+We evaluate DeCo within BLASt3R’s [12] bundle adjust-
+ment framework, keeping the multi-view tracks fixed across
+all variants.
+BLASt3R parameterizes each image’s ad-
+justable depth using learned multi-depth channels. In DeCo,
+we replace its monocular depth predictor with VGGT-Ωand
+derive a low-rank correction basis from the features entering
+the final depth layer. This tests whether a depth predictor
+trained without dedicated adjustment channels can never-
+theless provide an effective basis for depth refinement. For
+brevity, a compact subset of results is reported in Tab. 3 us-
+ing the same dataset splits as in Sec. 5.1. Increasing the
+basis rank generally improves point-cloud F1 relative to our
+r “ 0 configuration, while incurring additional computa-
+tional cost. More details and results are shown in Tab. 7
+(supplementary). These results demonstrate that features
+from a depth predictor trained without dedicated adjustment
+channels can support effective geometric refinement. By
+deriving the correction basis directly from internal features,
+DeCo can incorporate new depth predictors without training
+Table 3. Bundle adjustment with single-view depth. All rows
+use BLASt3R tracks and optimize affine log-depth parameters (0),
+plus 15 basis coefficients per image in rows marked (15). We show
+that a basis extracted from an off-the-shelf network (VGGT-Ω) can
+be leveraged in the BLASt3R framework without training specif-
+ically for it, and improves depth F1 over the affine-only baseline.
+As the depth networks differ, absolute numbers are not directly
+comparable between the two. Time is the mean per scene on one
+A100 80 GB. More results are in Sec. B.
+ETH3D
+ScanNet++
+Pose Depth F1 (%) Time
+Pose Depth F1 (%) Time
+Depth / rank
+1˝
+5 cm
+20 cm
+(s)
+1˝
+5 cm
+20 cm
+(s)
+BLASt3R (0)
+84.2
+66.1
+89.8
+60.6
+91.6
+92.7
+99.3
+334.3
+BLASt3R (15) 83.9
+72.3
+92.0
+69.0
+91.0
+95.1
+99.5
+376.1
+VGGT-Ω(0)
+84.2
+64.1
+88.8
+42.2
+91.6
+86.0
+98.8
+265.3
+VGGT-Ω(15)
+84.3
+65.9
+89.1
+48.9
+91.6
+88.8
+99.0
+315.5
+Table 4. Fitting monodepth to sparse GT depth on ETH3D.
+Each method is fit to K GT depths randomly sampled per image
+(DeCo: 17 unknowns, affine: 2), or to all valid GT pixels (All pts.).
+We report AbsRel (%) on held-out pixels or all pixels for All pts.
+UniDepth v2 and MoGe-2 are given the GT focal length. MoGe-
+2’s correction acts on its log-depth before its recovered shift.
+K “ 100
+K “ 500
+All pts.
+Model
+Affine DeCo
+Affine DeCo
+Affine DeCo
+VGGT-Ω[29]
+1.66
+1.38
+1.64
+1.28
+1.64
+1.23
+DA3-Mono [14]
+4.28
+4.03
+4.25
+3.48
+4.24
+3.35
+UniDepth v2 [21]
+3.02
+2.57
+3.00
+2.31
+2.99
+2.13
+MoGe-2 [30]
+2.84
+2.07
+2.81
+1.90
+2.81
+1.83
+a dedicated multi-depth prediction head.
+5.4. Depth Completion with Different Networks
+We demonstrate that DeCo surpasses affine alignment for
+depth completion for multiple depth estimators: VGGT-
+Ω[29], DA3-Mono [14], UniDepth v2 [21], and MoGe-
+2 [30]. Each depth estimator processes ETH3D images in-
+dependently. Affine fits a ˆd ` b to the prediction ˆd.
+We report AbsRel “
+1
+|P|
+ř
+pPP |dp´d˚
+p|{d˚
+p in %, where
+d is the fitted depth, d˚ is the GT depth, and P is the set of
+evaluation pixels. Table 4 shows the outcome and Fig. 6
+7
+
+
+MoGe-2 · ETH3D · kicker
+DSC_6505.jpg · 100 GT samples
+Affine
+AbsRel 3.41%
+Ours
+AbsRel 1.86%
+0
+2.5
+≥5
+rel. depth error (%)
+Figure 6. Depth completion error map. Depth error map after depth completion from 100 samples using affine correction and DeCo on
+ETH3D [24] for the monocular depth estimator MoGe-2 [30]. For additional examples, see Sec. D.2.
+visualizes an example. For more examples, see Sec. D.2.
+5.5. Ablation Study
+We perform an ablation study in the EPO framework (see
+Tab. 5). We evaluate the contribution of individual design
+choices in DeCo on ETH3D, changing one component at a
+time. Our default model uses LM when there are 1024 im-
+age pairs or fewer, and Adam otherwise. Thus, on ETH3D it
+defaults to LM on 12 scenes and Adam on 1. Furthermore,
+DeCo uses ρ “ 0.95, only DTF residuals, τdt “ 1.5 px,
+τh “ 0.75 px, and starts (as in EPO) by first optimizing
+only pose before jointly optimizing pose and depth.
+Optimizer.
+Clearly, using LM increases accuracy over
+Adam while costing more time. Our default version, how-
+ever, retains most of the accuracy of LM, while being sig-
+nificantly faster.
+Rank selection.
+Increasing the fixed basis rank improves
+pose accuracy, but its effect on depth quality depends on the
+evaluation threshold. Among fixed-rank variants, r “ 16
+achieves the highest F1 at 2 cm, whereas r “ 32 further
+improves pose accuracy and F1 at the three coarser thresh-
+olds. Using all components yields the highest pose accu-
+racy (83.5%), but reduces depth F1 at every threshold rel-
+ative to r “ 32 and increases runtime from 2.5 to 7.0 s.
+These results indicate that greater basis capacity benefits
+pose estimation without consistently improving depth qual-
+ity.
+We also evaluate adaptive rank selection, retaining
+enough components to explain a fraction ρ of each image’s
+channel variance. Increasing ρ improves both pose accuracy
+and depth F1 at all thresholds, while increasing runtime.
+Edge objective and schedule.
+Using EPO’s looser clamp
+and Huber thresholds instead of ours leads to worse metrics.
+We believe this is because we only have to fit around ten
+depth coefficients per image, causing it to suffice with less,
+but more accurate, supervision.
+Table 5. Ablation on ETH3D in EPO. Times are means over
+scenes (median of three runs), on an NVIDIA A100 40 GB.
+Pose
+Depth F1 (%)
+Variant
+5˝
+2 cm 5 cm 10 cm 20 cm Time (s)
+DeCo
+79.3 26.1 58.8
+76.4
+86.4
+2.5
+Optimizer
+Adam
+76.2 23.0 54.0
+73.3
+84.3
+1.9
+LM
+79.3 26.1 58.9
+76.5
+86.5
+3.4
+Basis rank (fixed)
+r “ 0
+76.6 24.9 57.4
+75.3
+85.4
+2.1
+r “ 1
+77.5 24.9 57.4
+75.1
+85.3
+2.3
+r “ 16
+80.2 26.1 59.1
+77.1
+86.7
+2.3
+r “ 32
+81.2 25.7 59.4
+78.2
+87.2
+2.5
+r “ 256 (all)
+83.5 23.6 57.4
+76.9
+87.1
+7.0
+Rank-selection strategy
+Adaptive (ρ “ 0.80)
+77.9 25.5 58.4
+76.1
+85.7
+2.2
+Adaptive (ρ “ 0.99)
+81.0 26.7 59.7
+78.0
+87.2
+3.1
+Edge objective and schedule
+τdt “ 6 px, τh “ 1 px 77.2 22.8 54.7
+73.8
+85.1
+2.5
+Depths free at start
+79.7 25.2 58.4
+77.5
+87.3
+2.4
+6. Conclusion
+We presented DeCo, a compact representation for spatially
+varying depth correction in monocular depth and multi-
+view feed-forward reconstruction settings. By reusing fea-
+tures entering the final depth prediction layer, DeCo con-
+structs an image-specific correction basis without additional
+training.
+Its low-dimensional parameterization supports
+joint optimization of depth and camera parameters within
+existing geometric refinement pipelines. Experiments on
+multi-view refinement, incremental SfM, bundle adjustment
+with monocular depth, and sparse depth completion demon-
+strate its applicability across settings, with improved depth
+accuracy and competitive camera estimation.
+8
+
+
+LLM Usage Statement
+We used Claude AI (Anthropic), Claude Code (Anthropic),
+ChatGPT (OpenAI), and Codex (OpenAI) to assist with:
+• manuscript editing and proofreading,
+• identifying and summarizing related work,
+• generating and revising experimental code, and
+• research methodology and experimental design.
+The suggested literature was checked by the authors. All
+AI-assisted code changes were reviewed by at least one
+author, and the resulting implementations were validated
+through testing and experiments. The authors take full re-
+sponsibility for the manuscript, method, code, claims, and
+experimental results.
+Acknowledgments
+This work was supported by the strategic research envi-
+ronment ELLIIT funded by the Swedish government, and
+the Wallenberg AI, Autonomous Systems and Software
+Program (WASP) funded by the Knut and Alice Wallen-
+berg Foundation. The computations were enabled by the
+Berzelius resource provided by the Knut and Alice Wallen-
+berg Foundation at the National Supercomputer Centre.
+References
+[1] Sithu Aung, Viktor Kocur, Yaqing Ding, Torsten Sattler, and
+Zuzana Kukelova. Dgsfm: Depth-guided scale-aware global
+structure-from-motion. In ACCV, 2026. 1, 3
+[2] Shariq Farooq Bhat, Reiner Birkl, Diana Wofk, Peter
+Wonka, and Matthias M¨uller.
+Zoedepth: Zero-shot trans-
+fer by combining relative and metric depth. arXiv preprint
+arXiv:2302.12288, 2023. 1, 2
+[3] Michael Bloesch, Jan Czarnowski, Ronald Clark, Stefan
+Leutenegger, and Andrew J Davison. CodeSLAM-Learning
+a compact, optimisable representation for dense visual
+SLAM. In CVPR, 2018. 2, 3
+[4] Jan Czarnowski, Tristan Laidlow, Ronald Clark, and An-
+drew J Davison. Deepfactors: Real-time probabilistic dense
+monocular slam. IEEE Robotics and Automation Letters, 5
+(2):721–728, 2020. 2, 3
+[5] Daniel DeTone, Tomasz Malisiewicz, and Andrew Rabi-
+novich. Superpoint: Self-supervised interest point detection
+and description. In 2018 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition Workshops (CVPRW),
+pages 337–33712, 2018. S7
+[6] Daniel DeTone, Tomasz Malisiewicz, and Andrew Rabi-
+novich. SuperPoint: Self-supervised interest point detection
+and description. In CVPRW, 2018. 7
+[7] Tianye Ding, Yiming Xie, Yiqing Liang, Moitreya Chatter-
+jee, Pedro Miraldo, and Huaizu Jiang. Laser: Layer-wise
+scale alignment for training-free streaming 4d reconstruc-
+tion. In CVPR, 2026. 2, 3
+[8] Yaqing Ding, Viktor Kocur, V´aclav V´avra, Zuzana Berger
+Haladov´a, Jian Yang, Torsten Sattler, and Zuzana Kukelova.
+Reposed:
+Efficient relative pose estimation with known
+depth information. In ICCV, 2025. 1, 3
+[9] Daniel Duckworth, Peter Hedman, Christian Reiser, Pe-
+ter Zhizhin, Jean-Franc¸ois Thibert, Mario Luˇci´c, Richard
+Szeliski, and Jonathan T Barron. Smerf: Streamable memory
+efficient radiance fields for real-time large-scene exploration.
+ACM Transactions on Graphics (TOG), 43(4):1–13, 2024. 6,
+7
+[10] Mattia D’Urso, Christian Sormann, Mattia Rossi, and
+Friedrich Fraundorfer. Boosting 3d foundation models with
+edge-based pose optimization. In ECCV, 2026. 1, 2, 3, 5, 6
+[11] Lingyu Kong, Ruicheng Li, Ruicheng Wang, Sicheng
+Xu, Chengtang Yao, Jianfeng Xiang, and Jiaolong Yang.
+MoGe-3: Fine-detail monocular geometry estimation with
+self-guided sparse volumetric refinement.
+arXiv preprint
+arXiv:2607.17967, 2026. 1, 2, 4
+[12] Vincent Leroy, Philippe Weinzaepfel, Lojze Zust, Yohann
+Cabon, and J´erˆome Revaud. Blast3r: Bundle adjustment of
+any image set with multi-view matching and monocular pri-
+ors. In ECCV, 2026. 2, 3, 5, 6, 7, S6
+[13] Kenneth Levenberg. A method for the solution of certain
+non-linear problems in least squares. Quarterly of applied
+mathematics, 2(2):164–168, 1944. 5
+[14] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth Any-
+thing 3: Recovering the Visual Space from Any Views. In
+ICLR, 2026. 1, 2, 3, 7
+[15] Philipp Lindenberger, Paul-Edouard Sarlin, and Marc Polle-
+feys. LightGlue: Local Feature Matching at Light Speed. In
+ICCV, 2023. 7, S7
+[16] Ilya Loshchilov and Frank Hutter. Decoupled weight decay
+regularization. In ICLR, 2019. 5
+[17] Donald W Marquardt. An algorithm for least-squares esti-
+mation of nonlinear parameters. Journal of the society for
+Industrial and Applied Mathematics, 11(2):431–441, 1963.
+5
+[18] Zador Pataki, Paul-Edouard Sarlin, Johannes L Sch¨onberger,
+and Marc Pollefeys. MP-SfM: Monocular surface priors for
+robust Structure-from-Motion. In CVPR, 2025. 1, 2, 3, 5, 6,
+7, S6, S7
+[19] Zador Pataki, Paul-Edouard Sarlin, and Marc Pollefeys.
+Vidmap:
+Exploiting temporal structure for video-based
+structure-from-motion. In ECCV, 2026. 1
+[20] Patrik Persson, Linn ¨Ostr¨om, Carl Olsson, and Kalle ˚Astr¨om.
+Parameterization of ambiguity in monocular depth predic-
+tion. In 3DV, 2021. 2, 3
+[21] Luigi Piccinelli, Christos Sakaridis, Yung-Hsu Yang, Mat-
+tia Segu, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+Unidepthv2: Universal monocular metric depth estimation
+made simpler. IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 2025. 2, 3, 7
+[22] Ren´e Ranftl,
+Katrin Lasinger,
+David Hafner,
+Konrad
+Schindler, and Vladlen Koltun. Towards robust monocular
+depth estimation: Mixing datasets for zero-shot cross-dataset
+transfer. IEEE Transactions on Pattern Analysis and Ma-
+chine Intelligence, 44(3), 2022. 2
+9
+
+
+[23] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, et al. SAM 2: Seg-
+ment Anything in Images and Videos. In ICLR, 2025. 4,
+S17
+[24] Thomas Schops, Johannes L. Schonberger, Silvano Galliani,
+Torsten Sattler, Konrad Schindler, Marc Pollefeys, and An-
+dreas Geiger.
+A multi-view stereo benchmark with high-
+resolution images and multi-camera videos. In CVPR, 2017.
+3, 6, 7, 8, S6, S8, S11, S12, S13, S14, S15
+[25] Joan Sola, Jeremie Deray, and Dinesh Atchuthan. A micro
+lie theory for state estimation in robotics.
+arXiv preprint
+arXiv:1812.01537, 2018. S1
+[26] Chengzhou Tang and Ping Tan. BA-Net: Dense bundle ad-
+justment network. In ICLR, 2019. 2, 3
+[27] Khiem Vuong, Anurag Ghosh, Deva Ramanan, Srinivasa
+Narasimhan, and Shubham Tulsiani.
+AerialMegaDepth:
+Learning aerial-ground reconstruction and view synthesis. In
+CVPR, 2025. 3, 6, 7, S6, S10, S11
+[28] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. VGGT:
+Visual Geometry Grounded Transformer. In CVPR, 2025. 1,
+3
+[29] Jianyuan Wang, Minghao Chen, Shangzhan Zhang, Nikita
+Karaev, Johannes Sch¨onberger, Patrick Labatut, Piotr Bo-
+janowski, David Novotny, Andrea Vedaldi, and Christian
+Rupprecht. VGGT-Ω. In CVPR, 2026. 1, 3, 6, 7
+[30] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. Moge-2: Accurate monocular geometry with metric
+scale and sharp details. In NeurIPS, 2025. 2, 3, 7, 8, S7,
+S13, S14, S15
+[31] Shuzhe Wang,
+Vincent Leroy,
+Yohann Cabon,
+Boris
+Chidlovskii, and Jerome Revaud. Dust3r: Geometric 3d vi-
+sion made easy. In CVPR, 2024. 2
+[32] Yuanbo Xiangli, Hanyu Chen, Xueqing Tsang, and Noah
+Snavely. Honey, I Shrunk the Arc de Triomphe! In ECCV,
+2026. 1, 3
+[33] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi
+Feng, and Hengshuang Zhao. Depth Anything: Unleashing
+the power of large-scale unlabeled data. In CVPR, 2024. 2
+[34] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth Any-
+thing v2. NeurIPS, 2024. 2
+[35] Botao Ye, Marc Pollefeys, Ming-Hsuan Yang, and Abhijit
+Kundu. Omnipoint: Universal monocular metric pointcloud
+from any camera. In ECCV, 2026. 1
+[36] Chandan Yeshwanth, Yueh-Cheng Liu, Matthias Nießner,
+and Angela Dai. Scannet++: A high-fidelity dataset of 3d
+indoor scenes. In ICCV, 2023. 6, S6, S9, S12
+[37] Yifan Yu, Shaohui Liu, R´emi Pautrat, Marc Pollefeys, and
+Viktor Larsson. Relative pose estimation through affine cor-
+rections of monocular depth priors. In CVPR, 2025. 1, 3
+[38] Zhiyuan Zhou, Ruofeng Liu, Taichi Liu, Weijian Zuo, Shan-
+shan Wang, Zhiqing Hong, and Desheng Zhang. Any to full:
+Prompting depth anything for depth completion in one stage.
+In ECCV, 2026. 6
+10
+
+
+DeCo: Training-Free Basis Maps for Depth Correction
+Supplementary Material
+A. Details on LM Optimization
+A.1. Camera Preliminaries
+Image i has world-to-camera pose Ti “ pRi, tiq and pin-
+hole camera intrinsics Ki with focal length fi and principal
+point oi. The ray and the camera-space point of pixel (or
+subpixel) p are
+rippq “ K´1
+i
+˜p,
+Xippq “ dippq rippq,
+(18)
+where ˜p is p in homogeneous coordinates. For a directed
+pair (i Ñ j) and pixel p P Ii, the point in camera j, its
+depth and projection are
+Yj “ Rij Xippq ` tij,
+z “ eJ
+z Yj,
+(19)
+qj “ πjpYjq “
+„
+fj Yj,x{z ` oj,x
+fj Yj,y{z ` oj,y
+ȷ
+.
+(20)
+The relative pose from camera i to camera j is
+Rij “ RjRJ
+i ,
+tij “ tj ´ Rijti.
+(21)
+Poses are updated on the manifold by a left perturbation,
+Ti Ð Exppξiq Ti, and focal lengths additively in log
+space, γi Ð γi ` ∆γi, i.e., fi Ð expp∆γiqfi. The ex-
+ponential map of SEp3q is
+Exppξiq “
+„
+Rpωiq
+Vpωiq χi
+0J
+1
+ȷ
+, with
+Rpωiq “ exp
+`
+rωisˆ
+˘
+,
+Vpωiq “ I` 1´cos∥ωi∥
+∥ωi∥2
+rωisˆ ` ∥ωi∥´sin∥ωi∥
+∥ωi∥3
+rωis2
+ˆ
+“ I ` 1
+2rωisˆ ` Op∥ωi∥2q.
+(22)
+Since Rpωiq “ I ` rωisˆ ` Op∥ωi∥2q (according to the
+Taylor expansion of the exponential map), its action on a
+point X P R3, to first order, is
+ExppξiqX “ Rpωiq X ` Vpωiq χi
+“
+`
+I ` rωisˆ
+˘
+X `
+`
+I ` 1
+2rωisˆ
+˘
+χi ` Op∥ξi∥2q
+“ X ` ωi ˆ X ` χi ` Op∥ξi∥2q,
+(23)
+where the term rωisˆχi is second-order. For more details
+on this, see [25]. The log-focal keeps fi ą 0. If it is known
+that the camera is shared across all images, then γ is a single
+shared unknown.
+A.2. Additional Residuals
+Since our basis gives a correction over the full depth map,
+we can sample arbitrary points of the map. Here we sug-
+gest two additional residuals that could be used, namely a
+depth residual and a normal residual. These are not suitable
+for use in EPO, as their depth parametrization framework
+only refines depth at sampled locations, unlike DeCo. Nev-
+ertheless, in Sec. 5.1, DeCo only uses the edge residual for
+isolating the effect of our proposed depth parametrization.
+A.2.1. The Depth-Consistency Residual
+Assume a 3D point is covisible from two cameras. Then, its
+depth expressed in each camera’s coordinate system should
+match the depth measured by that camera at the corre-
+sponding image location. With this idea in mind, a depth-
+consistency residual can be formed. Sample a point p in
+view i, lift it to 3D, change to the coordinate system of view
+j, and measure the depth. This is z in Eq. (19). Compare
+this with the depth in view j at the corresponding image
+location qj. This gives the residual
+eijppq “ Ljpqjq ´ log z,
+Ljpqjq “
+ÿ
+p1
+bp1pqjq Ljpp1q,
+(24)
+where the second row implements bilinear interpolation.
+The depth and normal terms use the depth maps downsam-
+pled to 128 px on the long side (the grid). A sample is valid
+if z ą 0 and the four grid pixels around qj are valid and
+span at most 0.25 in initial log-depth.
+A.2.2. The Normal Residual
+The local geometry of learned depth maps is often accurate,
+so we can also compare the normals of the deformed depth
+map with those of the initial one, in the same view. Let ¯n
+and n be the normals of the initial and the deformed depth
+maps, respectively. For unit normals, we get the residual
+1
+2∥n ´ ¯n∥2 “ 1 ´ nJ¯n.
+(25)
+A.3. The Objective Function
+The full objective is
+EpΩq “ wd
+2|C|
+ÿ
+pi,j,pqPC
+ρτ
+`
+eijppq
+˘
+` wdt
+|Cdt|
+ÿ
+pi,j,pqPCdt
+hδ
+`
+minpedt
+ij ppq, τdtq
+˘
+` λn
+2|N|
+ÿ
+pi,pqPN
+∥nippq ´ ¯nippq∥2.
+(26)
+All experiments in Sec. 5.1 use wd “ λn “ 0. For the depth
+residuals, we use squared errors made robust by truncation,
+ρτpeq “ minpe2, τ 2q,
+(27)
+S1
+
+
+with τ gradually decaying from 0.05 to 0.02 over the first
+half of the iterations (as in EPO). In the Gauss–Newton
+model, an edge residual enters as a squared residual with
+the iteratively reweighted least-squares weight
+wpeq “
+$
+’
+&
+’
+%
+1,
+e ď δ,
+δ{e,
+δ ă e ă τdt,
+0,
+e ě τdt,
+(28)
+where the last case is an outlier with constant cost hδpτdtq,
+like a truncated depth residual. Note that wpeq is not the
+same as wdt.
+Here, Ωcollects all unknowns, C and Cdt contain the
+valid projected samples, i.e., the triples pi, j, pq of a directed
+pair and a source sample (a grid pixel for the depth term,
+an edge pixel for the edge term) whose projection into im-
+age j is valid, and N contains the image–pixel pairs whose
+five-point stencils are valid and do not cross a relative depth
+jump larger than ϵn “ 0.15. The weights wd, wdt, and λn
+control the depth, edge, and normal terms, respectively.
+Define the inlier sets as
+I :“
+␣
+pi, j, pq P C : |eijppq| ă τ
+(
+,
+Idt :“
+␣
+pi, j, pq P Cdt : edt
+ij ppq ă τdt
+(
+.
+(29)
+The sets C, Cdt and N, their normalising counts, and the
+cutoffs τ and τdt are held fixed while computing and as-
+sessing an LM step. Each outlier contributes a constant,
+wdτ 2{p2|C|q for a depth sample and wdthδpτdtq{|Cdt| for
+an edge sample. Trial steps are evaluated with the full ro-
+bust loss, and the inlier sets are recomputed at each lineari-
+sation.
+A.4. Jacobian Derivations
+A.4.1. Gradient of the Interpolated Target Log-Depth
+Grid pixels sit at integer coordinates. Write the pixel-square
+that contains qj as ¯qj,k “ tqj,ku, with fractional offsets
+ηk “ qj,k ´ ¯qj,k P r0, 1q for k “ x, y, and its four corner
+values as Lmn “ Ljp¯qj,x ` m, ¯qj,y ` nq for m, n P t0, 1u.
+The bilinear interpolation in Eq. (24) is then
+Ljpqjq “p1 ´ ηxqp1 ´ ηyq L00 ` ηxp1 ´ ηyq L10
+` p1 ´ ηxq ηy L01 ` ηxηy L11,
+(30)
+and its partial derivatives are
+BLj
+Bqj,x
+“ p1 ´ ηyq pL10 ´ L00q ` ηy pL11 ´ L01q,
+BLj
+Bqj,y
+“ p1 ´ ηxq pL01 ´ L00q ` ηx pL11 ´ L10q.
+(31)
+At each LM iteration, we form the forward-difference maps
+∆xLj “ Ljp¨ ` exq ´ Lj and ∆yLj “ Ljp¨ ` eyq ´ Lj
+over the grid of image j, and obtain Eq. (31) by sampling
+them bilinearly at p¯qj,x, qj,yq and pqj,x, ¯qj,yq, respectively.
+Because a valid sample requires all four corners to be valid,
+the differences never involve invalid pixels. We compute
+∇DTFj for the edge residual in the same way.
+A.4.2. Jacobian of the Depth Residual
+Recall that
+eijppq “ Ljpqjq ´ log z,
+qj “ πjpYjq,
+(32)
+Yj “ Rij Xippq ` tij,
+z “ Yj,z.
+(33)
+Since Xippq “ exp
+`
+Lippq
+˘
+rippq, increasing the source
+log-depth moves Yj along i’s viewing ray through p, ex-
+pressed in the coordinate system of camera j,
+v :“
+BYj
+BLippq “ Rij Xippq “ Yj ´ tij,
+(34)
+and with
+BLippq
+Bθi
+“ ϕippqJ,
+(35)
+gives
+BYj
+Bθi
+“
+BYj
+BLippq
+BLippq
+Bθi
+“ v ϕippqJ.
+(36)
+Moving Yj changes both the sampling location qj in image
+j and the depth z of Yj in the coordinate system of camera
+j. For each coordinate a P tx, y, zu, applying the chain rule
+to Eq. (32) gives
+Beij
+BYj,a
+“ BLj
+Bqj,x
+Bqj,x
+BYj,a
+` BLj
+Bqj,y
+Bqj,y
+BYj,a
+´ 1
+z
+Bz
+BYj,a
+,
+(37)
+where the derivatives of the interpolated target log-depth are
+evaluated at qj. Collecting these derivatives into a row vec-
+tor yields
+ψJ : “ Beij
+BYj
+“ ∇LjpqjqJJπpYjq ´ eJ
+z
+z ,
+JπpYjq : “ Bqj
+BYj
+“ fj
+z
+„
+1
+0
+´Yj,x{z
+0
+1
+´Yj,y{z
+ȷ
+,
+(38)
+Combining Eqs. (36) and (38) gives
+Beij
+Bθi
+“ Beij
+BYj
+BYj
+BLippq
+BLippq
+Bθi
+“ ψJv
+lomon
+κ
+ϕippqJ,
+(39)
+where κ “ Beij{BLippq is the sensitivity of the residual to
+the source log-depth, and by Eqs. (34) and (38), it splits into
+κ “ ∇LjpqjqJ JπpYjq v
+loooomoooon
+Bqj{BLippq
+´vz
+z .
+(40)
+S2
+
+
+Since neither qj nor z depends on θj, the interpolation
+weights are fixed when differentiating with respect to the
+target parameters. Therefore, with Eq. (35), we get
+Beijppq
+Bθj
+“
+B
+Bθj
+˜ÿ
+p1
+bp1pqjqLjpp1q ´ log z
+¸
+“
+ÿ
+p1
+bp1pqjq B
+Bθj
+Ljpp1q
+“
+ÿ
+p1
+bp1pqjqϕjpp1qJ “ ϕjpqjqJ,
+(41)
+where
+ϕjpqjq :“
+ÿ
+p1
+bp1pqjqϕjpp1q.
+A.4.3. Jacobian of the Edge Residual
+The edge residual responds to moving Yj only through the
+projection,
+ψJ
+dt “ Bedt
+ij
+BYj
+“ ∇DTFjpqjqJJπpYjq,
+(42)
+i.e., Eq. (38) without the ´eJ
+z {z term and with the dis-
+tance gradient in place of the log-depth gradient. ∇DTFj
+is the exact derivative of its bilinear interpolant (Eq. (31)).
+Since DTFj is fixed, its forward-difference maps are pre-
+computed once. Jπ uses the focal length at the resolution
+of DTFj. As for the depth residual, the source parameters
+act on edt
+ij only through Yj. With Eqs. (34) and (35),
+Bedt
+ij ppq
+Bθi
+“ Bedt
+ij
+BYj
+BYj
+BLippq
+BLippq
+Bθi
+“ ψJ
+dtv
+lomon
+κdt
+ϕippqJ, (43)
+where κdt “ Bedt
+ij {BLippq “ ∇DTFjpqjqJJπpYjq v is
+the change of the edge distance when the source log-depth
+increases. Unlike Lj, the distance field DTFj does not de-
+pend on any unknowns (the edges of image j do not move
+when its depth changes), and neither do qj or Yj depend
+on θj, so
+Bedt
+ij ppq
+Bθj
+“ 0J.
+(44)
+A.4.4. Jacobian of the Normal Residual
+We start by deriving the normals.
+Using unnormalized
+central-difference tangents, we compute
+sx “ Xipp ` exq ´ Xipp ´ exq,
+(45)
+sy “ Xipp ` eyq ´ Xipp ´ eyq,
+(46)
+m “ sx ˆ sy,
+nippq “
+m
+∥m∥,
+(47)
+where ex, ey are the unit steps between neighbouring grid
+pixels. We require ∥m∥ą 0 for the normal and its deriva-
+tive to be defined. Below, write n “ nippq and introduce
+the shorthand
+Xα˘ “ Xipp ˘ eαq,
+ϕα˘ “ ϕipp ˘ eαq,
+(48)
+for α P tx, yu. Let θi,ℓdenote the ℓ-th scalar component
+of θi P Rri`1, and let ϕi,ℓpp1q denote the corresponding
+component of ϕipp1q. We get
+BXipp1q
+Bθi,ℓ
+“ Xipp1qϕi,ℓpp1q,
+(49)
+because Xi “ diri and Bdi{Bθi,ℓ“ diϕi,ℓ. Consequently,
+Bsα
+Bθi,ℓ
+“ Xα`ϕα`,ℓ´ Xα´ϕα´,ℓ,
+α P tx, yu.
+(50)
+The cross-product rule yields
+Bm
+Bθi,ℓ
+“ Bsx
+Bθi,ℓ
+ˆ sy ` sx ˆ Bsy
+Bθi,ℓ
+(51)
+“ rsxsˆ
+Bsy
+Bθi,ℓ
+´ rsysˆ
+Bsx
+Bθi,ℓ
+,
+(52)
+where rasˆb “ a ˆ b. Writing mk for the k-th scalar
+component of m, the derivative of its norm is
+B∥m∥
+Bθi,ℓ
+“
+1
+∥m∥
+3ÿ
+k“1
+mk
+Bmk
+Bθi,ℓ
+(53)
+“ mJ
+∥m∥
+Bm
+Bθi,ℓ
+.
+(54)
+Applying the quotient rule to n “ m{∥m∥therefore gives
+Bn
+Bθi,ℓ
+“
+∥m∥Bm
+Bθi,ℓ´ m B∥m∥
+Bθi,ℓ
+∥m∥2
+(55)
+“
+1
+∥m∥
+Bm
+Bθi,ℓ
+´
+m
+∥m∥2
+B∥m∥
+Bθi,ℓ
+(56)
+“
+1
+∥m∥
+ˆ
+I ´ mmJ
+∥m∥2
+˙ Bm
+Bθi,ℓ
+(57)
+“ I ´ nnJ
+∥m∥
+Bm
+Bθi,ℓ
+.
+(58)
+Collecting these derivatives as columns for ℓ“ 1, . . . , ri`1
+yields the Jacobian
+Jn “ Bn
+Bθi
+“ I ´ nnJ
+∥m∥
+ˆ
+rsxsˆ
+Bsy
+Bθi
+´ rsysˆ
+Bsx
+Bθi
+˙
+, (59)
+with Jn P R3ˆpri`1q, where
+Bsα
+Bθi
+“ Xα`ϕJ
+α` ´ Xα´ϕJ
+α´,
+α P tx, yu.
+(60)
+S3
+
+
+Since the reference normals are fixed, this is also the Jaco-
+bian of the normal residual ni ´ ¯ni.
+A uniform log-depth offset ∆ci scales every back-
+projected point by the same positive factor. This scales m
+but leaves n unchanged, so Bn{B∆ci “ 0. With fixed in-
+trinsics, the normal residuals therefore constrain only βi
+and contribute only to the diagonal image blocks of the
+normal equations. If focal lengths are also optimized, the
+normal residuals additionally depend on them through the
+back-projection rays (see Eq. (73)). They remain indepen-
+dent of camera poses because the normals are compared in
+the camera’s own frame.
+A.4.5. Pose Jacobians
+To project the backprojected source point into view j, we
+first transform it from camera i to world coordinates, then
+from world coordinates to camera j. Since both poses are
+world-to-camera transforms, the two steps give
+Yj “ TjT´1
+i Xippq.
+(61)
+We hold the source pixel and its depth fixed and differentiate
+this mapping with respect to each pose separately. A source
+pose perturbation changes the camera-to-world step, while a
+target pose perturbation changes the world-to-camera step.
+Perturbing the source pose moves the world point X “
+T´1
+i Xippq to
+pExppξiqTiq´1Xippq “ T´1
+i
+Expp´ξiqXippq,
+(62)
+and perturbing the target pose moves Yj
+“ TjX to
+ExppξjqTjX “ ExppξjqYj. So from Eq. (23), we get
+ExppξjqYj « Yj ` ωj ˆ Yj ` χj.
+(63)
+Using ω ˆ X “ ´rXsˆω, this becomes
+Exppξjq Yj « Yj `
+“
+I
+´rYjsˆ
+‰
+ξj.
+(64)
+For the source pose, we again obtain from Eq. (23)
+Expp´ξiq Xippq « Xippq ´ χi ` rXippqsˆωi
+“ Xippq ´
+“
+I
+´rXippqsˆ
+‰
+ξi, (65)
+so that Yj « RijXippq ` tij ´ Rij
+“
+I
+´rXippqsˆ
+‰
+ξi,
+since Yj “ Rij Expp´ξiq Xippq ` tij. Hence
+BYj
+Bξi
+“ ´Rij
+“
+I
+´rXippqsˆ
+‰
+,
+BYj
+Bξj
+“
+“
+I
+´rYjsˆ
+‰
+.
+(66)
+Any residual e of a projected sample depends on the poses
+only through Yj, so
+Be
+Bξi
+“
+Be
+BYj
+BYj
+Bξi
+,
+Be
+Bξj
+“
+Be
+BYj
+BYj
+Bξj
+,
+(67)
+with Be{BYj “ ψJ (Eq. (38)) for the depth residual and
+ψJ
+dt (Eq. (42)) for the edge residual. The normal residuals
+do not depend on the poses, since normals are compared in
+each camera’s own frame. The θ Jacobians are unchanged
+from Eqs. (39), (41) and (43).
+A.4.6. Focal-Length Jacobians
+With fi “ eγi and principal point oi, the ray of pixel p “
+ppx, pyq is
+rippq “ K´1
+i
+˜p “
+»
+–
+ppx ´ oi,xq{fi
+ppy ´ oi,yq{fi
+1
+fi
+fl .
+(68)
+So
+Bri
+Bγi
+“ ´
+»
+–
+ppx ´ oi,xq{fi
+ppy ´ oi,yq{fi
+0
+fi
+fl “ ´
+`
+rippq ´ ez
+˘
+.
+(69)
+With Yj “ Rij Xippq ` tij (see Eq. (19)) and Xippq “
+dippq rippq, where dippq does not depend on γi, we get
+BYj
+Bγi
+“ Rij dippq Bri
+Bγi
+“ ´ dippq Rij
+`
+rippq ´ ez
+˘
+, (70)
+and hence, for any projected residual e,
+Be
+Bγi
+“
+Be
+BYj
+BYj
+Bγi
+“ ´ dippq Be
+BYj
+Rij
+`
+rippq´ez
+˘
+, (71)
+with Be{BYj “ ψJ or ψJ
+dt. The target focal length enters
+only the projection qj “ fjpYj,x{z, Yj,y{zqJ ` oj. Neither
+Yj nor z depends on it. Since Bfj{Bγj “ fj,
+Bqj
+Bγj
+“ fj
+„
+Yj,x{z
+Yj,y{z
+ȷ
+“ qj ´ oj,
+Be
+Bγj
+“ Be
+Bqj
+Bqj
+Bγj
+“ Be
+Bqj
+pqj ´ ojq,
+(72)
+with Be{Bqj “ ∇LjpqjqJ for the depth residual (Eq. (24))
+and ∇DTFjpqjqJ for the edge residual (Eq. (42)). For a
+camera shared by all images, γi “ γj “ γ and the two
+contributions add.
+The normal residuals of image i also depend on
+γi, through the rays in Xi:
+changing the focal length
+stretches or flattens the back-projected surface.
+Since
+BXipp1q{Bγi
+“
+´dipp1q
+`
+ripp1q ´ ez
+˘
+, the derivative
+Bn{Bγi follows from Eq. (59) by replacing Bsα{Bθi with
+Bsα
+Bγi
+“BXipp ` eαq
+Bγi
+´ BXipp ´ eαq
+Bγi
+“ ´ dipp ` eαq
+`
+ripp ` eαq ´ ez
+˘
+` dipp ´ eαq
+`
+ripp ´ eαq ´ ez
+˘
+,
+(73)
+for α P tx, yu since sα “ Xipp ` eαq ´ Xipp ´ eαq (see
+Eqs. (45) and (46)).
+S4
+
+
+A.5. Normal Equations
+Let ek, k “ 1, . . . , M, enumerate all unweighted scalar
+residuals used in the current linearisation, across all im-
+ages and all view-graph pairs. Their weights wk, read off
+Eq. (26), are
+Scalar residual ek
+Weight wk
+eijppq,
+pi, j, pq P I
+wd{|C|
+edt
+ij ppq,
+pi, j, pq P Idt
+wdt w
+`
+edt
+ij ppq
+˘
+{|Cdt|
+ni,appq ´ ¯ni,appq,
+pi, pq P N
+λn{|N|
+The edge weights include the IRLS weight wpeq of the cur-
+rent residual, so like the inlier sets they are recomputed
+at each linearisation (LM iteration). Each normal residual
+contributes three scalar entries (a “ x, y, z).
+Define the unweighted residual vector, its derivative ma-
+trix, and the diagonal weight matrix by
+e “ pe1, . . . , eMqJ,
+Jk,: “ Bek
+BΩP R1ˆR,
+(74)
+W “ diagpw1, . . . , wMq,
+(75)
+with R “ ř
+ipri`8q before removing the gauge unknowns.
+Locally, while the inlier sets and IRLS weights are held
+fixed, the Gauss–Newton model of the objective is
+E « 1
+2eJWe ` const,
+where the constant collects the truncated depth and edge
+outliers. The model is exact for the depth and normal terms
+and matches the gradient of the Huber edge terms. The gra-
+dient and Gauss–Newton Hessian approximation are
+g “ JJWe,
+H “ JJWJ,
+(76)
+with J P RMˆR, W P RMˆM, e P RMˆ1.
+A.5.1. The Components of the Normal Equation
+With Ωi “ rθi; ξi; γis P Rri`8 and the per-residual rows
+Jsrc “ Be{BΩi and Jtgt “ Be{BΩj, each residual with
+weight w contributes
+Hii `“ w JJ
+srcJsrc,
+gi `“ w JJ
+srce,
+(77)
+Hjj `“ w JJ
+tgtJtgt,
+gj `“ w JJ
+tgte,
+(78)
+Hij `“ w JJ
+srcJtgt,
+Hji “ HJ
+ij.
+(79)
+For an edge residual, the θj entries of Jtgt are zero. Normal
+residuals involve a single image and contribute only to Hii
+and gi (and to the row of γ). For a camera shared by all
+images, γ is removed from the blocks (Ωi P Rri`7) and be-
+comes one global unknown, whose row and column couple
+to every image. The reference camera’s ξ is removed before
+solving and, when the depth parameters are free, the global
+scale is fixed as well (see Sec. A.6).
+A.5.2. Additional Details on the LM Step
+Each iteration solves
+pH ` µ Dq δ “ ´g,
+D “ diagpHq,
+(80)
+which makes the damping invariant to the different units of
+the unknowns. The step is judged by the gain ratio
+ϱ “ EpΩq ´ EpΩ` δq
+1
+2 δJpµDδ ´ gq
+,
+(81)
+whose denominator is the decrease predicted by the Gauss–
+Newton model. If ϱ ą 0, the step is accepted and µ Ð
+max
+`
+µ maxp 1
+3, 1 ´ p2ϱ ´ 1q3q, 10´6˘
+, ν Ð 2; otherwise
+it is rejected and µ Ð µν, ν Ð 2ν. We start from µ “
+10´3, and a failed iteration restarts the damping. All view-
+graph pairs are used in every iteration, and the sample sets,
+cutoffs, and IRLS weights are updated at every iteration.
+We run 50 iterations. During the first 25, τdt decreases
+from 10 to 1.5 px and only the cameras are refined. In the re-
+maining ones, cameras and depths are refined jointly. Once
+τdt is final and the depths are free, we stop early when no
+step is accepted, or the accepted step is below 10´5 in ev-
+ery unknown, with rotations in radians, log focal lengths
+and depth coefficients as they are, and translations divided
+by the median edge depth.
+A.6. Gauge Freedom
+With free poses, every residual is invariant to a rigid motion
+of all cameras, which leaves all relative poses unchanged.
+When the depths are refined as well, scaling all depths and
+translations by s, i.e. ∆ci Ð ∆ci ` log s and ti Ð s ti,
+also leaves every residual unchanged: depth residuals are
+log-ratios, edge residuals are pixel distances of unchanged
+projections, and normals are scale-free. We fix the gauge
+by removing the reference camera’s ξref from the unknowns
+and, when the depths are refined, also its ∆cref, which keeps
+the reference image’s depth scale at its initial value. Without
+a gauge, H is singular along these directions, and damping
+alone would let the solution drift.
+A.7. Depth and Normal Residuals in Experiments
+Table 6 presents an ablation where we try out the normal
+and depth terms. Adding depth consistency raises F1 at 5
+cm from 58.8% to 59.5%, while increasing runtime from
+2.5 to 4.2 s. The edge-only variant has the highest pose
+AUC, and both variants without edge residuals score below
+VGGT-Ω.
+B. Full Experimental Results
+For brevity in the main paper, we reported only the most
+meaningful results. Here we report the full suite of experi-
+ments for completeness.
+S5
+
+
+Table 6. Additional residuals on ETH3D in EPO. We add the
+normal (λn “ 1) and depth-consistency (wd “ 100, τ decaying
+from 0.05 to 0.02) terms of Eq. (26) to the edge term, and also
+use them without it (wdt “ 0, with depths free from the start).
+The terms are used by both optimizers (DeCo selects Adam on
+facade). Times are means over scenes (median of three runs), on
+an NVIDIA A100 40 GB.
+Pose
+Depth F1 (%)
+Variant
+5˝
+2 cm 5 cm 10 cm 20 cm Time (s)
+VGGT-Ω
+66.3 24.0 53.4
+72.8
+84.6
+–
+DeCo
+79.3 26.1 58.8
+76.4
+86.4
+2.5
+With the edge term
++ normals
+78.9 26.4 58.8
+76.4
+86.4
+3.4
++ depth
+78.7 26.9 59.5
+76.6
+86.2
+4.2
++ normals + depth 78.3 26.5 59.1
+76.6
+86.1
+5.0
+Without the edge term
+depth
+57.8 17.4 45.5
+65.8
+78.9
+2.1
+normals + depth
+61.6 19.5 47.5
+67.3
+80.6
+2.8
+B.1. Alignment of Depth from Single-view
+In Sec. 5.3, we replaced BLASt3R’s [12] learned depth ba-
+sis with ours. To complement this comparison, we evaluate
+different numbers of basis components for both DeCo and
+BLASt3R (see Tab. 7). The results show that adding basis
+coefficients generally improves depth F1 for both methods.
+On AerialMegaDepth, DeCo leads at 5 m with 15 coeffi-
+cients and at 1, 2, and 5 m with all coefficients, but at a
+higher runtime. However, DeCo is worse than BLASt3R
+on ETH3D [24] and ScanNet++ [36]. Nonetheless, even
+though we did not train DeCo together with the rest of the
+components in BLASt3R nor tune a single hyperparame-
+ter, DeCo still works well inside BLASt3R. Furthermore,
+our method facilitates plugging in a future improved mon-
+odepth estimator in the BLASt3R pipeline, as no re-training
+is necessary.
+B.2. Incremental SfM
+In Tab. 8, we present additional results for DeCo inte-
+grated into MP-SfM [18]. DeCo is very strong for tight
+thresholds, especially in high-overlap settings. Despite hav-
+ing 0.001% as many depth parameters as the dense pa-
+rameterization, DeCo is as effective a parametrization. At
+1˝, both DeCo and dense parametrization beat scale-only
+parametrization by a large margin, with DeCo as the clear
+winner. However, the dense parametrization seems to be
+better for robust pose accuracy (i.e., at a 20˝ threshold).
+Note that the full MP-SfM pipeline contains a lot of hy-
+perparameters which we did not re-tune.
+C. Basis Maps
+In this section, we visualize our basis maps for two images
+from each of the datasets: ETH3D [24], ScanNet++ [36],
+and AerialMegaDepth [27] (see Figs. 7 to 9). The first com-
+ponent typically segments the image into a few large re-
+gions. The remaining components are more localized, with
+a strong emphasis on edges. There also exist some grid-like
+artifacts. Why these artifacts appear could serve as a start-
+ing point for improving the basis representation in future
+work.
+D. Additional Visualizations
+D.1. Multi-view Depth Error Maps
+Here, we visualize additional depth error maps in the multi-
+view experiment in Sec. 5.1. The method that gives the best
+depth map varies across samples. These 12 samples (in-
+cluding Fig. 5) are randomly sampled from the three test
+datasets [24, 27, 36]. The large benefit of DeCo is that it is
+never the worst of the variants, and is best in 6 of 12 cases
+(ranking methods by median depth error). The visualiza-
+tions are shown in Figs. 10 and 11.
+D.2. Single-view Depth Error Maps
+We visualize the depth error maps from depth completion
+for each of the remaining scenes of ETH3D, besides the
+one presented in Fig. 6, in Figs. 12 to 14. DeCo is better
+than the affine alignment method for all cases when rank-
+ing by the AbsRel metric, showing the effectiveness of our
+parametrization.
+D.3. Segmentation Scale Factors
+In this section, we present four additional examples of scale
+misalignment across segments, each from a different scene
+in the ETH3D dataset [24] (see Fig. 15). In each exam-
+ple, panel (f) shows that the optimal scale varies between
+segments, even among segments at the same depth. As a
+consequence, affine alignment is not enough to correct the
+depth estimates. To accommodate large segments, we fit
+a constant scale by least squares within each segment and
+depth bin.
+S6
+
+
+Table 7. Bundle adjustment with single-view depth. All methods use BLASt3R tracks. For depth refinement, coefficient counts denote
+the number of optimized depth basis coefficients, in addition to affine log-depth parameters. Zero coefficients denote affine log-depth
+optimization only. All coefficients denote optimization over all depth basis directions. The ρ “ 0.95 setting selects the number of basis
+coefficients adaptively per image (see Sec. 3.3). Time is the mean reconstruction time per scene in seconds on one A100 80 GB.
+ETH3D
+ScanNet++
+AerialMegaDepth
+Pose
+Depth F1 (%)
+Pose
+Depth F1 (%)
+Pose
+Depth F1 (%)
+BA / depth coefficients
+1˝
+1 cm 2 cm 5 cm 20 cm Time
+1˝
+1 cm 2 cm 5 cm 20 cm Time
+1˝
+0.5 m 1 m 2 m 5 m Time
+BLASt3R depths
+No BA
+0.2
+3.7
+7.9
+18.2
+46.3
+52.1
+1.7
+12.0 27.6 56.8
+93.4 317.6
+0.5
+18.3 33.4 50.2 71.0 297.8
+2D BA
+84.7
+4.4
+9.3
+20.7
+46.5
+62.4
+91.6
+3.9
+9.7
+25.7
+70.2 338.0
+85.1 12.6 24.7 40.5 64.4 314.2
+3D BA (fixed depth)
+84.2
+7.0
+14.8 31.0
+62.9
+60.9
+91.6 23.7 47.8 76.7
+96.6 334.5
+85.2 13.0 25.6 41.7 65.3 315.6
+3D BA (0 coeffs.)
+84.2 20.7 39.3 66.1
+89.8
+60.6
+91.6 42.9 72.6 92.7
+99.3 334.3
+85.1 24.6 40.5 56.7 77.5 319.6
+3D BA (15 coeffs.)
+83.9 26.5 47.2 72.3
+92.0
+69.0
+91.0 48.5 77.7 95.1
+99.5 376.1
+85.2 31.4 48.5 64.2 82.6 323.8
+DeCo (ours), VGGT-Ωdepths
+3D BA (0 coeffs.)
+84.2 19.5 37.1 64.1
+88.8
+42.2
+91.6 33.8 60.9 86.0
+98.8 265.3
+85.5 22.9 40.0 58.3 80.6 228.6
+3D BA (1 coeffs.)
+84.3 20.2 37.8 63.8
+88.1
+48.2
+91.6 34.3 61.4 86.3
+98.8 314.4
+85.3 23.6 40.9 59.2 81.3 240.6
+3D BA (4 coeffs.)
+84.4 20.8 38.5 64.4
+88.1
+49.8
+91.6 35.1 62.5 86.9
+98.8 315.0
+85.6 24.0 41.6 60.1 81.9 244.6
+3D BA (8 coeffs.)
+84.4 21.3 39.1 65.1
+88.5
+48.8
+91.6 36.2 64.0 87.9
+98.9 317.9
+85.5 24.6 42.5 60.8 82.3 245.9
+3D BA (adaptive, ρ “ 0.95) 84.2 21.3 39.1 65.0
+88.6
+49.5
+91.6 36.3 64.1 87.8
+98.8 311.3
+85.2 25.5 43.7 61.9 82.8 237.9
+3D BA (15 coeffs.)
+84.3 21.6 39.8 65.9
+89.1
+48.9
+91.6 37.3 65.5 88.8
+99.0 315.5
+85.6 25.9 43.9 62.1 83.2 242.5
+3D BA (32 coeffs.)
+84.4 22.5 41.0 67.1
+90.0
+63.6
+91.6 39.5 68.0 90.0
+99.0 434.5
+85.4 27.9 46.2 64.2 84.4 304.4
+3D BA (all coeffs.)
+84.5 24.4 43.8 69.8
+91.8 131.4
+91.6 44.5 73.5 92.5
+99.2 997.3
+85.4 30.9 49.5 67.1 86.6 581.7
+Table 8. Monocular depth refinement in MP-SfM [18], all test sets. All rows run MP-SfM with SuperPoint+LightGlue [5, 15] and
+MoGe-2 [30] depth, and differ only in the depth refinement: per-image scale, the dense refinement in MP-SfM, and DeCo (16 basis maps).
+We report the AUC of the maximum of rotation and translation error at 1˝, 5˝ and 20˝, averaged over three runs. Params/img is the number
+of depth unknowns per image. Average reports the unweighted mean across the five ETH3D or four SMERF test-set groups shown. Each
+dataset is divided into subsets based on the degree of visual overlap.
+ETH3D
+Minimal
+ă5%
+ă10%
+ă30%
+All
+Average
+Params/
+img
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+Scale
+1 27.3 55.9 70.7 26.1 56.0 70.0 29.5 57.9 70.7 53.2 77.4 85.2 70.6 87.2 91.8 41.3 66.9 77.7
+Dense 1.6M 27.9 55.5 71.2 28.3 57.4 71.2 30.7 58.3 70.7 56.9 79.5 86.2 73.9 88.3 92.1 43.5 67.8 78.3
+DeCo
+17 27.9 55.7 70.2 27.7 56.5 69.9 32.7 57.9 69.7 59.9 79.9 86.1 74.5 88.0 91.6 44.5 67.6 77.5
+SMERF
+Minimal
+Low
+Medium
+High
+Average
+Params/
+img
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+1˝
+5˝
+20˝
+Scale
+1 8.9 39.5 65.2 5.5 25.1 45.2 14.7 44.7 66.2 33.6 63.0 77.8 15.7 43.1 63.6
+Dense 1.6M 9.1 38.7 65.7 5.6 25.2 43.3 18.0 47.6 68.6 43.2 68.1 80.5 19.0 44.9 64.5
+DeCo
+17 9.6 35.4 60.0 6.8 26.4 44.4 21.9 48.8 65.2 53.5 74.8 82.4 23.0 46.4 63.0
+S7
+
+
+image DSC_0463
+zi,1
+zi,2
+zi,3
+zi,4
+zi,5
+zi,6
+zi,7
+zi,8
+zi,9
+zi,10
+zi,11
+zi,12
+zi,13
+zi,14
+ETH3D · relief_2
+ri =23 at ρ=0.95 (teal: kept by the run)
+image DSC_0597
+zi,1
+zi,2
+zi,3
+zi,4
+zi,5
+zi,6
+zi,7
+zi,8
+zi,9
+zi,10
+zi,11
+zi,12
+zi,13
+zi,14
+ETH3D · playground
+ri =4 at ρ=0.95 (teal: kept by the run)
+Figure 7. Basis maps for ETH3D. Randomly sampled basis maps from ETH3D [24]
+S8
+
+
+image DSC09750
+zi,1
+zi,2
+zi,3
+zi,4
+zi,5
+zi,6
+zi,7
+zi,8
+zi,9
+zi,10
+zi,11
+zi,12
+zi,13
+zi,14
+ScanNet++ · 40aec5fffa
+ri =6 at ρ=0.95 (teal: kept by the run)
+image DSC02618
+zi,1
+zi,2
+zi,3
+zi,4
+zi,5
+zi,6
+zi,7
+zi,8
+zi,9
+zi,10
+zi,11
+zi,12
+zi,13
+zi,14
+ScanNet++ · 3e8bba0176
+ri =10 at ρ=0.95 (teal: kept by the run)
+Figure 8. Basis maps for ScanNet++. Randomly sampled basis maps from ScanNet++ [36]
+S9
+
+
+image 0015_309
+zi,1
+zi,2
+zi,3
+zi,4
+zi,5
+zi,6
+zi,7
+zi,8
+zi,9
+zi,10
+zi,11
+zi,12
+zi,13
+zi,14
+AerialMegaDepth · 0015_n150_d0
+ri =2 at ρ=0.95 (teal: kept by the run)
+image 0022_367
+zi,1
+zi,2
+zi,3
+zi,4
+zi,5
+zi,6
+zi,7
+zi,8
+zi,9
+zi,10
+zi,11
+zi,12
+zi,13
+zi,14
+AerialMegaDepth · 0022_n150_d0
+ri =16 at ρ=0.95 (teal: kept by the run)
+Figure 9. Basis maps for AerialMegaDepth. Randomly sampled basis maps from AerialMegaDepth [27]
+S10
+
+
+AMD · 0015_n150_d2
+0015_431.jpeg
+VGGT-Ω
+median error 1.4 m
+EPO + Any2Full
+median error 2.1 m
+Ours
+median error 1.2 m
+0
+1
+≥2
+dist. to GT surface (m)
+AMD · 0015_n150_d3
+0015_383.jpeg
+VGGT-Ω
+median error 0.7 m
+EPO + Any2Full
+median error 1.0 m
+Ours
+median error 0.5 m
+0
+1
+≥2
+dist. to GT surface (m)
+AMD · 0022_n150_d2
+0022_259.jpeg
+VGGT-Ω
+median error 1.4 m
+EPO + Any2Full
+median error 0.5 m
+Ours
+median error 0.8 m
+0
+1
+≥2
+dist. to GT surface (m)
+ETH3D · facade
+DSC_0344.jpg
+VGGT-Ω
+median error 12.5 cm
+EPO + Any2Full
+median error 10.1 cm
+Ours
+median error 9.0 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+ETH3D · office
+DSC_0235.jpg
+VGGT-Ω
+median error 1.4 cm
+EPO + Any2Full
+median error 4.0 cm
+Ours
+median error 2.6 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+ETH3D · playground
+DSC_0577.jpg
+VGGT-Ω
+median error 2.5 cm
+EPO + Any2Full
+median error 5.2 cm
+Ours
+median error 3.5 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+Figure 10.
+Depth error maps from multi-view.
+Non-cherry-picked depth error maps of our multi-view method from
+AerialMegaDepth [27] (top 3 rows) and ETH3D [24] (bottom 3).
+S11
+
+
+ETH3D · pipes
+DSC_0644.jpg
+VGGT-Ω
+median error 1.1 cm
+EPO + Any2Full
+median error 6.4 cm
+Ours
+median error 2.2 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+ScanNet++ · 09c1414f1b
+DSC04715.JPG
+VGGT-Ω
+median error 15.8 cm
+EPO + Any2Full
+median error 2.3 cm
+Ours
+median error 3.3 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+ScanNet++ · c4c04e6d6c
+DSC03360.JPG
+VGGT-Ω
+median error 1.4 cm
+EPO + Any2Full
+median error 11.4 cm
+Ours
+median error 1.7 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+ScanNet++ · 286b55a2bf
+DSC02361.JPG
+VGGT-Ω
+median error 1.7 cm
+EPO + Any2Full
+median error 1.6 cm
+Ours
+median error 1.1 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+ScanNet++ · acd95847c5
+DSC00018.JPG
+VGGT-Ω
+median error 34.3 cm
+EPO + Any2Full
+median error 2.6 cm
+Ours
+median error 2.2 cm
+0
+5
+≥10
+dist. to GT surface (cm)
+Figure 11. Depth error maps from multi-view. Non-cherry-picked depth error maps of our multi-view method from ETH3D [24] (top
+row) and ScanNet++ [36] (bottom 4 rows).
+S12
+
+
+MoGe-2 · ETH3D · courtyard
+DSC_0305.jpg · 100 GT samples
+Affine
+AbsRel 0.87%
+Ours
+AbsRel 0.69%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · delivery_area
+DSC_0697.jpg · 100 GT samples
+Affine
+AbsRel 4.11%
+Ours
+AbsRel 2.91%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · electro
+DSC_9279.jpg · 100 GT samples
+Affine
+AbsRel 0.91%
+Ours
+AbsRel 0.78%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · facade
+DSC_0362.jpg · 100 GT samples
+Affine
+AbsRel 1.36%
+Ours
+AbsRel 0.98%
+0
+2.5
+≥5
+rel. depth error (%)
+Figure 12. Depth completion error map. Non-cherry-picked depth error maps after depth completion from 100 samples using affine
+correction and DeCo on ETH3D [24] for the monocular depth estimator MoGe-2 [30].
+S13
+
+
+MoGe-2 · ETH3D · meadow
+DSC_6547.jpg · 100 GT samples
+Affine
+AbsRel 2.82%
+Ours
+AbsRel 2.44%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · office
+DSC_0239.jpg · 100 GT samples
+Affine
+AbsRel 1.50%
+Ours
+AbsRel 1.10%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · playground
+DSC_0586.jpg · 100 GT samples
+Affine
+AbsRel 5.45%
+Ours
+AbsRel 3.86%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · pipes
+DSC_0641.jpg · 100 GT samples
+Affine
+AbsRel 2.87%
+Ours
+AbsRel 2.65%
+0
+2.5
+≥5
+rel. depth error (%)
+Figure 13. Depth completion error map. Non-cherry-picked depth error maps after depth completion from 100 samples using affine
+correction and DeCo on ETH3D [24] for the monocular depth estimator MoGe-2 [30].
+S14
+
+
+MoGe-2 · ETH3D · relief
+DSC_0442.jpg · 100 GT samples
+Affine
+AbsRel 0.70%
+Ours
+AbsRel 0.53%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · relief_2
+DSC_0473.jpg · 100 GT samples
+Affine
+AbsRel 1.64%
+Ours
+AbsRel 0.98%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · terrace
+DSC_0271.jpg · 100 GT samples
+Affine
+AbsRel 2.07%
+Ours
+AbsRel 1.31%
+0
+2.5
+≥5
+rel. depth error (%)
+MoGe-2 · ETH3D · terrains
+DSC_0651.jpg · 100 GT samples
+Affine
+AbsRel 3.68%
+Ours
+AbsRel 3.00%
+0
+2.5
+≥5
+rel. depth error (%)
+Figure 14. Depth completion error map. Non-cherry-picked depth error maps after depth completion from 100 samples using affine
+correction and DeCo on ETH3D [24] for the monocular depth estimator MoGe-2 [30].
+S15
+
+
+(a) Courtyard
+(b) Electro
+S16
+
+
+(c) Pipes
+(d) Terrace
+Figure 15. Scale corrections between MoGe-3 predictions and laser-scan depth within SAM2 segments and GT-depth bins. Each
+subfigure shows a different ETH3D scene. The six panels in each scene show: (a) RGB image; (b) predicted depth; (c) SAM2 [23]
+segmentation; (d) pointwise scale s “ dGT{dMoGe; (e) scale correction after nearest-neighbor GT filling; (f) least-squares scale corrections
+per SAM segment and GT-depth bin.
+S17
