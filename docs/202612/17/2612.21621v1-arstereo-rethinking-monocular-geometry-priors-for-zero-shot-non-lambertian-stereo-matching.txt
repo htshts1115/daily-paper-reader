@@ -1,0 +1,2085 @@
+ARStereo: Rethinking Monocular Geometry Priors for Zero-Shot
+Non-Lambertian Stereo Matching
+Zhiyue Zhang∗, Muxin Liu∗, Xiaoyang Lyu, Xiaojuan Qi†
+The University of Hong Kong
+Abstract
+Recent stereo foundation models, enabled by large-scale train-
+ing data and pretrained visual representations, have demon-
+strated strong zero-shot generalization across diverse scenes.
+Nevertheless, they remain unreliable on non-Lambertian sur-
+faces, such as reflective and transparent objects, where view-
+dependent appearance makes binocular correspondence inher-
+ently ambiguous. Although targeted training data can improve
+performance in these challenging regions, excessive special-
+ization may compromise the general matching capability of
+stereo foundation models. To address this challenge, we pro-
+pose ARStereo, a framework that combines complementary
+model-level and data-level designs. At the model level, we in-
+troduce a Monocular-to-Stereo Adapter (M2SA), which trans-
+forms intermediate representations from a frozen monocu-
+lar depth foundation model into multi-scale, matching-aware
+structural features before cost-volume construction. We fur-
+ther incorporate surface-consistency guidance into recurrent
+refinement, leveraging local geometric discrepancies between
+monocular and stereo estimates to guide disparity updates.
+Together, these designs enable the stereo network to exploit
+hierarchical geometric priors as effective complementary cues
+when binocular evidence is unreliable. At the data level,
+we construct the Ambiguous Regions Stereo (ARS) dataset,
+comprising 25K synthetic stereo pairs with diverse objects,
+non-Lambertian materials, and illumination conditions. By
+balancing ARS with general stereo training data, ARStereo
+improves matching in challenging regions while preserving
+broad zero-shot generalization. Experiments show that AR-
+Stereo achieves state-of-the-art performance on Booster and
+substantial improvements on reflective and transparent re-
+gions, while maintaining leading or competitive zero-shot
+accuracy on KITTI and Middlebury. Qualitative results fur-
+ther demonstrate robust generalization to in-the-wild non-
+Lambertian scenes.
+Code — https://github.com/alexxx-yyer/ARStereo
+Dataset — https://huggingface.co/datasets/
+AlexCheung1124/ARStereo-Dataset
+Website — https://alexxx-yyer.github.io/ARStereo-page/
+1
+Introduction
+Stereo matching estimates dense disparity from rectified im-
+age pairs and enables metric depth recovery from camera
+∗Equal contribution.
+†Corresponding author.
+Figure 1: Top: Comparisons with SOTA stereo methods on
+KITTI 2012, KITTI 2015, Middlebury 2021, and Booster.
+Bottom: Visual comparison with FoundationStereo and
+PromptStereo on Booster. Our method performs robustly on
+non-Lambertian surfaces.
+calibration, supporting applications such as robot naviga-
+tion (Wang et al. 2026c; Han et al. 2026) and augmented
+reality (Wang et al. 2023). While recent end-to-end meth-
+ods achieve strong benchmark performance (Lipson, Teed,
+and Deng 2021; Li et al. 2022; Xu et al. 2023; Wang et al.
+2024), they often rely on in-domain training or fine-tuning.
+This limitation has motivated stereo foundation models (Wen
+et al. 2025; Min et al. 2025; Wang et al. 2026b; Wang and
+Deng 2026) that leverage large-scale training data for robust
+zero-shot generalization without target domain adaptation.
+arXiv:2612.21621v1  [cs.CV]  14 Dec 2026
+
+
+Despite these advances, stereo foundation models remain
+unreliable on non-Lambertian surfaces, particularly reflec-
+tive and transparent objects. Reflections, refractions, and
+view-dependent appearance violate cross-view correspon-
+dence assumptions, producing ambiguous matches and se-
+vere see-through errors that are difficult to correct during
+recurrent refinement (Figure 1, bottom). Although special-
+ized training, fine-tuning, and monocular cues can improve
+such regions (Liu et al. 2026a), excessive specialization may
+weaken general stereo capability. The key challenge is there-
+fore to improve ambiguous-region matching while preserv-
+ing broad zero-shot generalization.
+Monocular depth foundation models (Piccinelli et al. 2025;
+Yang et al. 2024; Bochkovskiy et al. 2025; Liu et al. 2026b;
+Hu et al. 2024) provide complementary geometric cues with-
+out relying on cross-view appearance consistency. However,
+monocular geometry is not uniformly reliable: absolute depth
+predictions may suffer from scale ambiguity, local distortion,
+and incorrect depth ordering, whereas intermediate represen-
+tations still preserve useful structural information and nor-
+malized local surface orientations remain informative (Liu
+et al. 2026c). This motivates using different forms of monoc-
+ular geometry at different stages of stereo matching.
+Based on this observation, we propose ARStereo, which
+exploits monocular geometry priors at two complemen-
+tary stages of stereo matching. First, the Monocular-to-
+Stereo Adapter (M2SA) transforms intermediate represen-
+tations from a frozen monocular depth foundation model
+into multi-scale, matching-aware features before cost-volume
+construction, providing structural cues when binocular cor-
+respondence is unreliable. Second, we introduce Surface-
+Consistency Guidance (SCG) for recurrent refinement.
+Rather than directly imposing potentially inaccurate monoc-
+ular depth, SCG compares the normalized surface normals
+derived from the monocular prior and the current stereo es-
+timate, and uses their local geometric discrepancy to guide
+disparity updates.
+At the data level, we construct the Ambiguous Regions
+Stereo (ARS) dataset, comprising 25K synthetic stereo pairs
+with diverse objects, reflective and transparent materials, and
+illumination conditions. To separate physical geometry from
+illumination-dependent appearance, ARS organizes samples
+into illumination groups with fixed scene geometry and cam-
+era settings but varying lighting conditions. We balance ARS
+with general stereo training data, enabling the model to learn
+robust non-Lambertian matching without compromising its
+general matching capability. We further introduce the Rela-
+tive Illumination-Consistency Error (RICE) to quantify dis-
+parity variation across illumination conditions with fixed ge-
+ometry.
+Extensive zero-shot experiments demonstrate that AR-
+Stereo achieves state-of-the-art performance on Booster, re-
+ducing RMSE from the previous best of 1.94 to 1.63 and
+RICE from 0.40 to 0.24. It also delivers substantial improve-
+ments in reflective and transparent regions, while retaining
+leading or competitive accuracy on KITTI and Middlebury.
+Our contributions are summarized as follows:
+• We propose ARStereo, a zero-shot stereo framework that
+improves matching on reflective and transparent surfaces
+while preserving strong generalization on conventional
+benchmarks.
+• We introduce M2SA to convert intermediate monocular
+representations into multi-scale stereo features, and SCG
+to guide recurrent refinement with local surface-normal
+consistency.
+• We construct the 25K-pair ARS dataset with diverse non-
+Lambertian materials and illumination conditions, and
+propose RICE to evaluate robustness under illumination
+changes.
+2
+Related Work
+Deep Stereo Matching
+Early deep stereo methods use 3D
+convolutions for cost aggregation (Kendall et al. 2017; Chang
+and Chen 2018), while later methods improve correspon-
+dence modeling with groupwise correlation, attention, and
+geometry encoding (Guo et al. 2019; Xu et al. 2022, 2023).
+Recurrent methods such as RAFT-Stereo (Lipson, Teed, and
+Deng 2021) iteratively update disparity from multi-level cor-
+relation volumes, with subsequent works introducing adap-
+tive lookup and selective refinement (Li et al. 2022; Wang
+et al. 2024; Xu et al. 2025). More recently, stereo foundation
+models improve zero-shot generalization through large-scale
+training and pretrained representations (Wen et al. 2025; Min
+et al. 2025; Wang et al. 2026b; Wang and Deng 2026). AR-
+Stereo follows this generalizable cost-volume and recurrent-
+refinement paradigm, but focuses on regions with inherently
+ambiguous binocular evidence.
+Monocular Geometry Priors for Stereo
+Monocular
+depth foundation models trained on large-scale data pro-
+vide transferable geometric representations without relying
+on cross-view appearance consistency (Yang et al. 2024; Lin
+et al. 2025; Wang et al. 2025a, 2026a; Hu et al. 2024; Pic-
+cinelli et al. 2025; Bochkovskiy et al. 2025; Lyu et al. 2026).
+Recent stereo methods exploit these priors in different forms:
+DEFOM-Stereo (Jiang et al. 2025) incorporates monocular
+features and depth guidance, MonSter (Cheng et al. 2025)
+aligns monocular depth to stereo disparity with a global
+scale and shift followed by per-pixel residual shifts, MG-
+Stereo (Yao et al. 2025) registers relative monocular depth to
+disparity, GEAStereo (Zhang et al. 2026) injects a monocular
+disparity prior into the cost volume, Stereo Anywhere (Bar-
+tolomei et al. 2025) combines monocular and stereo cost vol-
+umes, and BridgeDepth (Guan et al. 2025) aligns monocular
+context with stereo hypotheses. These methods fuse monoc-
+ular depth or disparity values, which suffer from scale ambi-
+guity and local geometric errors, or build matching features
+from a single fused feature map. In contrast, M2SA maps
+each ViT layer to its own pyramid level, and SCG compares
+only surface orientation between the prior and the current
+estimate.
+Stereo Matching on Non-Lambertian Surfaces
+Reflec-
+tive and transparent surfaces violate cross-view appearance
+consistency, producing ambiguous or missing correspon-
+dences. Booster (Ramirez et al. 2022, 2023) provides a
+benchmark for these challenging materials, while recent
+methods improve performance through monocular priors,
+
+
+multi-layer disparity estimation, material-aware modeling,
+or specialized training data (Bartolomei et al. 2025; Liu
+et al. 2025; Bai et al. 2024). However, task-specific train-
+ing may limit generalization, and existing datasets contain
+limited variation in geometry, materials, and illumination.
+3
+Method
+Figure 2 shows the overall architecture, whose design follows
+from one observation about how a monocular prior should
+enter stereo matching. A monocular foundation model pre-
+dicts relative inverse depth, related to disparity by a mapping
+that is neither known nor globally linear, so the common
+remedy of fitting a scale and a shift leaves residual error (see
+Appendix D.1). What survives this unknown mapping is not
+the depth value but the structure behind it: the intermediate
+representations before the depth head, and the local surface
+orientation after it. ARStereo therefore consumes the prior
+only in these two forms, and never as a depth value.
+3.1
+Feature Extraction
+Given a stereo image pair IL, IR ∈R3×H×W , we employ
+DA3-Mono-Large (Lin et al. 2025), the monocular model of
+Depth Anything 3 built on a DINOv2 ViT, as a shared frozen
+encoder. Each view is encoded independently, without cross-
+view attention. For each view, the encoder extracts a set of
+intermediate features ZL = {zi
+L}3
+i=0 and ZR = {zi
+R}3
+i=0,
+which are routed into two branches. Both views feed the
+stereo matching branch described in Section 3.2, while only
+the left view feeds the monocular prior branch.
+In the monocular branch, the DPT head decodes ZL into
+the relative inverse depth prior dM, which carries the geom-
+etry of the left view, and the monocular context feature FM,
+which carries the accompanying appearance evidence.
+3.2
+Monocular-to-Stereo Adapter Module
+The structural information the stereo branch needs is held
+in the encoder’s intermediate layers, before the depth head
+collapses it into a single scale-ambiguous map. M2SA adapts
+these intermediate representations for multi-scale stereo
+matching.
+Each of the four intermediate layers is handled by an inde-
+pendent block, in which the features zi
+v of view v ∈{L, R}
+are reshaped into a patch feature map Xi
+v ∈RCz×Hp×Wp
+and converted into a stereo-oriented pyramid feature through
+three cascaded steps.
+Stereo Channel Adaptation
+The cost volume is built by
+correlating features, so the representation must be one in
+which similarity indicates correspondence. A scale-specific
+convolution ϕi projects the features to the Ci channels used
+by the stereo branch,
+Yi
+v = ϕi(Xi
+v).
+(1)
+Pyramid Scale Alignment
+A resampling operator ρi
+rescales the four levels by ×4, ×2, ×1 and ×1/2, producing
+feature maps at 1/4, 1/8, 1/16 and 1/32 of the input resolu-
+tion, pairing the shallow layers that retain spatial detail with
+the fine levels and the deep layers that carry semantics with
+the coarse ones,
+Pi
+v = ρi(Yi
+v).
+(2)
+Local Matching Refinement
+Resampling cannot create
+detail that a patch-level representation never had, and the
+finest levels are exactly where correspondence needs it. A
+residual convolution ψi restores local high-frequency struc-
+ture,
+Fi
+v = Pi
+v + ψi(Pi
+v).
+(3)
+Figure 3 visualizes the effect of M2SA; its right panel
+examines the initial disparity d0 before refinement. On the
+Booster scenes with over 10% transparent pixels, the signed
+error distribution d0−dgt reveals a clear peak at −50 to −40
+px, corresponding to the see-through effect caused by match-
+ing background regions. Upgrading the monocular backbone
+alone fails to remove this ambiguity, whereas M2SA largely
+suppresses it.
+3.3
+Cost Filtering
+The adapted features are fused with shallow CNN features
+into matching descriptors ML, MR ∈RC× H
+4 × W
+4 , from
+which we build a group-wise correlation volume VG and
+an all-pairs volume VA (Guo et al. 2019; Lipson, Teed, and
+Deng 2021) (definitions in Appendix A).
+VG is then aggregated by a 3D hourglass that takes the
+full multi-scale stereo pyramid {Fi
+L}3
+i=0 as guidance, so that
+the adapted monocular structure enters not only the match-
+ing costs but also their aggregation, yielding the geometry
+encoding volume VE (Xu et al. 2023).
+The initial disparity d0 is obtained by:
+d0(p) =
+Dmax−1
+∑︂
+d=0
+d · Softmaxd (C(VE)(d, p)) ,
+(4)
+where C(·) is a 3D convolution that reduces VE to a single
+logit per disparity hypothesis, and Dmax is the maximum
+disparity of the cost volume. Together with VE, the all-
+pairs volume VA is organized into a multi-level correlation
+pyramid for local lookup during recurrent refinement.
+3.4
+Iterative Refinement
+Following recurrent stereo methods (Lipson, Teed, and Deng
+2021; Xu et al. 2023), we refine d0 iteratively, retrieving local
+matching evidence around the current disparity at each step;
+monocular cues enter only as surface-level guidance.
+Recurrent State Initialization
+We initialize multi-scale
+recurrent states using stereo-aware features: at each scale i,
+the stereo-adapted and shallow stem features of both views
+form the left and right features Ci
+L, Ci
+R, and the right feature
+is warped toward the left view by d0 before fusion:
+hi
+0 = ϕi
+h
+(︁[︁
+Ci
+L, W(Ci
+R, d0)
+]︁)︁
+,
+i = 0, 1, 2, 3,
+(5)
+where W(·) denotes disparity-based warping.
+
+
+Figure 2: (a) Overview of ARStereo. The Monocular-to-Stereo Adapter (M2SA) converts the frozen encoder features (the
+DINOv2 ViT of DA3-Mono) into multi-scale matching-aware stereo features for cost-volume construction and initial disparity
+prediction, and the GRU refines the disparity under Surface-Consistency Guidance (SCG). (b) M2SA performs stereo channel
+adaptation, pyramid scale alignment, and local matching refinement on multi-level DA3-Mono features. (c) SCG fuses the
+normal discrepancy between the monocular and stereo branches into the context feature to guide each recurrent update.
+Surface-Consistency
+Guidance
+Module
+Prompt-
+Stereo (Wang et al. 2026b) aligns the monocular prior to
+the stereo estimate with a scale and shift, and guides the
+recurrent update with their depth residual |dM −dt|. We
+find, however, that relative and metric depth are not related
+by a linear transform, so such residuals are misleading.
+SCG therefore discards the depth-valued content of the
+monocular branch and forwards only what survives the
+unknown mapping—local surface orientation and the
+semantic context that accompanies it—to the recurrent
+update.
+The monocular prior dM and the current disparity dt are
+first placed on a common scale by a robust normalization,
+ˆd = d −s(d)
+a(d)
+,
+(6)
+where s(·) is the median and a(·) the mean absolute deviation
+from it, and are then converted at 1/4 resolution into pseudo-
+normal fields nM = Φn(ˆdM) and nt = Φn(ˆdt) by
+Φn(d) = norm
+(︁
+−κ∇d, 1
+)︁
+,
+(7)
+where ∇is a finite-difference spatial gradient, norm(·) scales
+a vector to unit length, and κ is a learnable global scalar.
+Their cosine distance yields a per-pixel surface inconsis-
+tency map, which is embedded together with the monocular
+context feature into the guidance feature:
+Dt
+N(p) = 1 −
+⟨︁
+nM(p), nt(p)
+⟩︁
+,
+(8)
+Gt
+M = ϕg
+(︁
+[ FM, Dt
+N ]
+)︁
+,
+(9)
+where [·, ·] denotes channel-wise concatenation and ϕg is
+a two-layer convolutional block whose output matches the
+hidden dimension of the recurrent update block. A small
+Dt
+N means that the stereo disparity and the monocular prior
+agree on the local surface orientation, while a large value
+marks geometrically inconsistent regions. Gt
+M is injected
+into the recurrent update block at every iteration.
+Orientation survives the unknown depth distortion of the
+prior: after Eq. (6), an increasing distortion only rescales the
+local slope, so for a correct dt even a twofold rescaling gives
+Dt
+N ≤0.06, whereas opposite slopes give up to 2 (derivation
+in Appendix A.2). A large Dt
+N thus marks a genuine conflict:
+it tells the GRU where to correct, and the stereo evidence
+decides how.
+GRU Update
+At each iteration, stereo matching evidence
+is retrieved by sampling local neighborhoods with radius r
+from the multi-level pyramids of VE and VA around the
+current disparity dt, and encoded together with dt into a
+stereo motion feature Gt
+S (Lipson, Teed, and Deng 2021;
+Xu et al. 2023). The recurrent update block receives both
+the monocular surface guidance Gt
+M and the stereo motion
+feature Gt
+S, and updates the hidden state at the finest scale
+
+
+Figure 3: Effectiveness of our proposed M2SA module.
+Left: Zero-shot predictions on the Spatial Video Dataset
+(SVD) (Izadimehr et al. 2025). Right: Density of the initial
+disparity error d0 −dgt on Booster scenes with over 10%
+transparent pixels. With M2SA, the model is more robust to
+specular mirrors and see-through glass.
+through a gated residual rule (the full formulation is provided
+in Appendix A):
+h0
+t+1 = GRU
+(︁
+h0
+t, Up(h1
+t+1), Gt
+M, Gt
+S
+)︁
+,
+(10)
+dt+1 = dt + ϕd(h0
+t+1).
+(11)
+The final disparity is upsampled to the input resolution
+using a learned convex upsampling mask predicted from the
+finest hidden state.
+3.5
+Loss Function
+The initial disparity d0 and the refined disparities {dt}T
+t=1
+are supervised by the ground truth dgt through a Smooth-
+L1 loss Linit and an exponentially weighted L1 sequence
+loss Lseq, following RAFT-Stereo (Lipson, Teed, and Deng
+2021) (definitions in Appendix A).
+To encourage local geometric consistency, we further add
+a surface-normal loss on the final prediction:
+Lshape = 1
+N
+∑︂
+p
+(︂
+1−
+⟨︁
+Φn(dT )(p), Φn(dgt)(p)
+⟩︁)︂
+, (12)
+where Φn is the operator of Eq. (7) with κ = 1, applied at
+full resolution, and the sum runs over the N valid pixels. The
+total loss is
+L = Linit + Lseq + λsLshape,
+(13)
+where λs is linearly warmed up during early training to avoid
+unstable normal supervision from noisy early predictions.
+3.6
+Ambiguous Regions Stereo Dataset
+We construct the Ambiguous Regions Stereo (ARS) dataset
+to address the scarcity of densely supervised stereo training
+data for non-Lambertian surfaces. ARS focuses on materials
+that are underrepresented in existing synthetic datasets: mir-
+rors, glass, transparent objects, and highly specular surfaces.
+Rendering
+Scenes are procedurally generated with Infini-
+gen (Raistrick et al. 2023, 2024, 2026; Joshi et al. 2025),
+and all images are rendered with Blender Cycles, whose path
+tracing resolves reflection and transmission per ray. Mirrors
+and glass thus appear differently in the two cameras at the
+same surface point, so photometric consistency fails at ex-
+actly these pixels.
+Illumination Groups
+The appearance of non-Lambertian
+surfaces is strongly coupled with illumination: even with un-
+changed geometry and camera parameters, lighting changes
+alter reflection and transmission patterns and make pho-
+tometric correspondence unreliable. We therefore organize
+ARS into illumination groups. For each fixed scene and cam-
+era configuration we render up to eight rectified pairs under
+different lighting, all sharing the same disparity and nor-
+mal maps, so that illumination is the only varying factor
+within a group. This strategy promotes geometrically con-
+sistent matching rather than overfitting to lighting-specific
+non-Lambertian appearances (details in Appendix B).
+4
+Experiments
+4.1
+Implementation Details
+ARStereo is trained on 4 NVIDIA RTX 3090 GPUs with
+a mixture of ARS and existing stereo datasets, including
+Scene Flow (Mayer et al. 2016), FSD (Wen et al. 2025),
+CREStereo (Li et al. 2022), Falling Things (Tremblay, To,
+and Birchfield 2018), TranScene (Liu et al. 2025), and Vir-
+tual KITTI 2 (Cabon, Murray, and Humenberger 2020), with
+mixing ratios given in Appendix A.4. All trainable modules
+are trained from scratch for 200K steps (3–4 days) using
+the AdamW optimizer and a one-cycle learning rate sched-
+ule with a peak learning rate of 2 × 10−4 and a total batch
+size of 8. Following RAFT-Stereo (Lipson, Teed, and Deng
+2021), we apply standard data augmentations (detailed in
+Appendix A.4) with a crop size of 384 × 768, and use 16
+iterations during training and 32 during inference.
+4.2
+Benchmark Datasets and Metrics
+Evaluation Datasets
+We evaluate on five benchmarks:
+Booster (Ramirez et al. 2022, 2023) with specular and
+transparent indoor scenes, the driving scenes of KITTI
+2012 (Geiger, Lenz, and Urtasun 2012) and KITTI
+2015 (Menze and Geiger 2015) with sparse ground truth,
+and the high-resolution indoor pairs of Middlebury v3 and
+Middlebury 2021 (Scharstein et al. 2014). Booster and Mid-
+dlebury v3 are evaluated at quarter resolution (Q).
+Evaluation Metrics
+“EPE” and “RMSE” compute the
+mean absolute error and root mean square error, respectively,
+while “BP-n” measures the percentage of pixels whose abso-
+lute disparity error exceeds n pixels. We report results over
+all valid pixels (All) and non-occluded pixels (Noc).
+These accuracy metrics do not measure how sensitive a
+prediction is to illumination alone. For a scene observed un-
+der L illuminations with fixed geometry and camera settings,
+let dl(p) be the disparity predicted at pixel p under the l-th il-
+lumination. We define the Relative Illumination-Consistency
+Error (RICE) as
+
+
+Method
+Booster (Q)
+KITTI 2012 (Refl.)
+RMSE
+EPE
+BP-3
+BP-4
+RICE
+RMSE
+EPE
+BP-3
+All
+Noc All Noc
+All
+Noc
+All
+Noc
+All Noc All Noc All Noc
+All
+Noc
+Selective-IGEV (Wang et al. 2024)
+9.34 9.36 4.12 4.20 14.18 14.12 12.87 12.87 2.51 2.54 4.94 6.75 2.55 3.39 16.56 21.40
+StereoAnywhere (Bartolomei et al. 2025) 3.13 2.93 1.47 1.38 7.01
+6.50
+5.93
+5.59 1.76 1.70 2.16 2.80 1.01 1.38 5.93
+8.14
+DEFOM-Stereo (Jiang et al. 2025)
+5.59 5.58 2.54 2.56 8.94
+8.87
+7.94
+7.96 1.36 1.37 4.67 6.80 2.21 3.17 13.25 18.94
+StereoAnything (Guo et al. 2024)
+8.31 8.25 3.99 3.94 16.73 16.03 14.33 13.77 1.94 1.95 2.79 3.37 1.32 1.59 8.75 10.45
+MonSter (Cheng et al. 2025)
+4.40 4.28 2.04 2.00 10.77 10.24 8.74
+8.38 1.35 1.35 1.95 2.41 0.85 1.04 4.47
+5.33
+SMoE-Stereo (Wang et al. 2025b)
+8.90 8.79 4.63 4.59 17.54 17.04 14.99 14.73 2.35 2.25 3.65 4.67 1.86 2.34 12.23 16.86
+MGStereo (Yao et al. 2025)
+4.57 4.43 2.15 2.11 7.95
+7.64
+6.93
+6.73 1.22 1.19 4.28 5.87 2.05 2.76 13.42 17.71
+IGEV++ (Xu et al. 2025)
+10.42 9.51 4.23 4.15 13.72 13.24 12.49 12.10 2.60 2.50 5.70 7.63 2.94 3.87 17.94 23.47
+FoundationStereo (Wen et al. 2025)
+2.79 2.59 0.98 0.97 3.18
+3.12
+2.81
+2.79 0.65 0.66 1.75 2.21 0.69 0.91 2.96
+3.61
+S2M2 (Min et al. 2025)
+1.94 1.63 0.77 0.69 4.93
+4.45
+3.91
+3.53 0.40 0.34 1.80 2.29 0.81 1.02 4.15
+4.92
+PromptStereo (Wang et al. 2026b)
+2.09 1.89 0.72 0.67 3.12
+2.81
+2.63
+2.44 0.47 0.45 1.69 2.18 0.69 0.92 3.09
+3.86
+WAFT-Stereo (Wang and Deng 2026)
+2.43 2.21 0.88 0.83 3.67
+3.48
+2.98
+2.87 0.58 0.55 1.82 2.24 0.73 0.92 3.31
+4.13
+ARStereo (Ours)
+1.63 1.38 0.58 0.52 2.85
+2.55
+2.26
+2.06 0.24 0.22 1.64 2.11 0.68 0.90 2.75
+3.64
+Table 1: Zero-shot generalization results on Booster and the reflective regions of KITTI 2012. Top three per column in bold,
+underlined, and italic; ties share a mark.
+Figure 4: Zero-shot qualitative comparison on the SVD dataset captured by Apple Vision Pro, using each method’s best
+checkpoint trained on mixed datasets.
+RICE = 100
+N
+∑︂
+p
+⌜⃓⃓
+⎷1
+L
+L
+∑︂
+l=1
+(︁
+log dl(p) −log d(p)
+)︁2, (14)
+where log d(p) is the mean of log dl(p) over the L illumina-
+tions (predictions are clamped to ϵ = 10−6), averaged over
+the N pixels that stay valid under every illumination. The
+logarithm makes RICE invariant to a uniform rescaling of
+the predictions at a pixel, so it isolates illumination-induced
+variation and requires no ground truth. RICE therefore mea-
+sures consistency rather than correctness: a prediction that
+is equally wrong under every illumination also scores low,
+so we always read it together with RMSE; over-smoothing
+barely lowers it (Appendix C.2). We compute RICE for
+each multi-illumination scene in Booster and average across
+scenes.
+4.3
+Zero-Shot Generalization Comparison
+We compare ARStereo with twelve recent state-of-the-art
+stereo methods in a zero-shot setting, evaluating all of them
+from their officially released best checkpoints under an iden-
+tical protocol.
+Non-Lambertian Benchmarks
+On Booster and the reflec-
+tive regions of KITTI 2012 (Table 1), where specular and
+transparent surfaces render binocular correspondence am-
+biguous, ARStereo ranks first. The lowest RMSE shows that
+our model is more precise on non-Lambertian surfaces, and
+togetherwithit, thelowestRICEindicatesthatthepredictions
+are anchored to scene geometry rather than to the appearance
+under a particular lighting condition.
+Conventional Benchmarks
+On standard benchmarks (Ta-
+ble 2), ARStereo ranks first on KITTI 2015 and Middlebury
+2021, ties with PromptStereo for first on KITTI 2012, and
+
+
+Method
+KITTI 12 KITTI 15 Midd. 2021
+Midd.
+All Noc All Noc All
+Noc
+All Noc
+Selective-IGEV
+2.96 2.67 3.05 2.96 4.21 3.45 3.52 2.77
+StereoAnywhere
+2.61 2.48 2.63 2.60 4.01 3.56 2.27 1.96
+DEFOM-Stereo
+2.46 2.31 2.61 2.59 4.17 3.75 1.90 1.55
+StereoAnything
+2.49 2.33 2.57 2.53 6.71 5.82 2.26 1.87
+MonSter
+2.36 2.20 2.27 2.24 6.22 5.89 1.91 1.60
+SMoE-Stereo
+2.51 2.35 2.66 2.62 9.94 8.45 2.63 2.20
+MGStereo
+2.52 2.36 2.73 2.68 5.20 4.20 2.11 1.76
+IGEV++
+3.31 3.03 3.25 3.19 5.77 4.77 3.50 2.91
+FoundationStereo 2.30 2.16 2.34 2.31 3.82 3.53 2.18 1.47
+S2M2
+2.44 2.27 2.35 2.32 3.19 2.89 1.62 1.30
+PromptStereo
+2.28 2.14 2.28 2.25 2.87 2.60 1.82 1.32
+WAFT-Stereo
+2.47 2.34 2.45 2.42 3.28 3.01 1.86 1.54
+ARStereo (Ours) 2.28 2.14 2.20 2.17 2.83 2.56 2.00 1.58
+Table 2: Zero-shot generalization results on KITTI 2012,
+KITTI 2015, Middlebury 2021, and Middlebury v3 (Midd.,
+Q). RMSE over all valid (All) and non-occluded (Noc) pixels;
+lower is better. Top three per column in bold, underlined, and
+italic; ties share a mark.
+Row
+Components
+Booster (Q)
+ARS
+DA3-Mono
+M2SA
+SCG
+All
+Trans
+RICE
+1
+2.10
+6.25
+0.55
+2
+✓
+1.98
+4.97
+0.49
+3
+✓
+✓
+1.84
+4.68
+0.43
+4
+✓
+✓
+1.86
+4.61
+0.34
+5
+✓
+✓
+✓
+1.65
+4.39
+0.24
+6
+✓
+✓
+✓
+1.67
+4.18
+0.26
+7
+✓
+✓
+✓
+1.96
+5.42
+0.48
+8
+✓
+✓
+✓
+✓
+1.63
+4.14
+0.24
+Table 3: Ablation study of training data and modules. Row 8
+is our full model. RMSE over all valid (All) and transparent
+(Trans) pixels, and RICE; lower is better, best in bold.
+remains competitive on Middlebury v3, where S2M2 is best,
+showing that adapting monocular geometry priors toward
+ambiguous regions does not compromise zero-shot general-
+ization on conventional scenes.
+In-the-Wild Generalization
+Figure 4 presents in-the-wild
+generalization on SVD (Izadimehr et al. 2025), captured with
+an Apple Vision Pro. Although several methods show strong
+zero-shot generalization, ARStereo more consistently recon-
+structs ambiguous regions in real-world scenes. More in-
+the-wild evaluations on Flickr1024 (Wang et al. 2019) are
+provided in Appendix E.
+4.4
+Ablation Study
+Module Effectiveness
+In the crossed ablation of Ta-
+ble 3, rows without DA3-Mono use Depth Anything V2
+(DAv2) (Yang et al. 2024); FM enters the GRU in every
+row, rows without SCG keep PromptStereo’s depth resid-
+ual, and Lshape is used only in Rows 6–8. On top of ARS
+alone (Row 2), M2SA lowers RICE (Row 4) more than a
+stronger monocular backbone does (Row 3), and combining
+the two (Row 5) reaches the best RICE. The adapter is what
+converts a stronger monocular prior into matching-aware fea-
+tures: DA3-Mono by itself delivers only part of the gain, and
+Row Setting
+KITTI 15 Midd. 21
+1
+Full M2SA
+2.15
+2.54
+2
+w/o Local Matching Refinement
+2.16
+2.60
+3
+w/o Pyramid Scale Alignment
+2.25
+2.56
+Table 4: Ablation study of M2SA design. Each “w/o” row
+removes one sub-stage of the M2SA block. We report RMSE
+over non-occluded pixels. Best result per column in bold.
+M2SA is already effective on the weaker DAv2 backbone.
+SCG improves accuracy on transparent and reflective sur-
+faces both without and with M2SA (Row 3 to 6 and Row 5
+to 8), and makes the prediction markedly more stable un-
+der illumination changes (Row 3 to 6). Swapping the depth
+residual for DN alone, without Lshape, already lowers Trans
+RMSE from 4.39 (Row 5) to 4.17, so the gain stems from the
+normal-discrepancy cue itself. Where binocular evidence is
+ambiguous, the disparity is therefore anchored to a plausible
+surface shape.
+Data Effectiveness
+ARS contributes in two complemen-
+tary ways (Table 3). First, even without any architectural
+change (Row 1 to Row 2), it markedly improves the transpar-
+ent and reflective regions by exposing the model to non-
+Lambertian appearances. Second, illumination robustness
+emerges only from the coupling of data and architecture: with
+all modules but without ARS (Row 7), RICE stays close to
+the data-only setting (Row 2), and only enabling both (Row
+8) reaches the best RICE. ARS also preserves conventional
+accuracy: the All/Noc RMSE on KITTI 2015 and Middle-
+bury 2021 is 2.20/2.17 and 2.83/2.56 with it (Row 8), versus
+2.21/2.18 and 2.84/2.57 without it (Row 7). PromptStereo
+and FoundationStereo fine-tuned on our mixture improve
+but still trail ARStereo (Appendix D.3).
+M2SA Design
+Table 4 removes each sub-stage individu-
+ally, using the ARS+DA3-Mono+M2SA configuration. The
+two operations are complementary in scope: pyramid scale
+alignment dominates where the disparity range is wide, local
+matching refinement where fine structures dominate.
+5
+Conclusion
+We propose ARStereo, a zero-shot stereo matching frame-
+work that extends stereo foundation models to non-
+Lambertian surfaces. M2SA turns intermediate monocular
+representations into multi-scale stereo features, unlocking
+the latent matching capability of the prior. SCG converts the
+monocular prior into a surface-normal consistency cue that
+guides recurrent refinement in ill-posed regions. We further
+construct the ARS dataset for multi-lighting non-Lambertian
+training and introduce the RICE metric to quantify illumi-
+nation robustness. Experiments show state-of-the-art per-
+formance on non-Lambertian surfaces and strong zero-shot
+generalization across datasets. Our work demonstrates the
+effectiveness of properly incorporating monocular geometry
+priors into stereo matching.
+
+
+References
+Bai, K.; Zeng, H.; Zhang, L.; Liu, Y.; Xu, H.; Chen, Z.; and
+Zhang, J. 2024. ClearDepth: Enhanced stereo perception of
+transparent objects for robotic manipulation. arXiv preprint
+arXiv:2409.08926.
+Bartolomei, L.; Tosi, F.; Poggi, M.; and Mattoccia, S. 2025.
+Stereo Anywhere: Robust zero-shot deep stereo matching
+even where either stereo or mono fail. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 1013–1027.
+Bochkovskiy, A.; Delaunoy, A.; Germain, H.; Santos, M.;
+Zhou, Y.; Richter, S.; and Koltun, V. 2025. Depth Pro: Sharp
+monocular metric depth in less than a second. In Interna-
+tional Conference on Learning Representations.
+Cabon, Y.; Murray, N.; and Humenberger, M. 2020. Virtual
+KITTI 2. arXiv preprint arXiv:2001.10773.
+Chang, J.-R.; and Chen, Y.-S. 2018. Pyramid stereo match-
+ing network. In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition, 5410–5418.
+Cheng, J.; Liu, L.; Xu, G.; Wang, X.; Zhang, Z.; Deng, Y.;
+Zang, J.; Chen, Y.; Cai, Z.; and Yang, X. 2025. MonSter:
+Marry monodepth to stereo unleashes power. In Proceedings
+of the Computer Vision and Pattern Recognition Conference,
+6273–6282.
+Geiger, A.; Lenz, P.; and Urtasun, R. 2012. Are we ready
+for autonomous driving? The KITTI vision benchmark suite.
+In 2012 IEEE Conference on Computer Vision and Pattern
+Recognition, 3354–3361. IEEE.
+Guan, T.; Guo, J.; Wang, C.; and Liu, Y.-H. 2025.
+BridgeDepth: Bridging Monocular and Stereo Reasoning
+with Latent Alignment. In Proceedings of the IEEE/CVF In-
+ternational Conference on Computer Vision, 27681–27691.
+Guo, X.; Yang, K.; Yang, W.; Wang, X.; and Li, H. 2019.
+Group-wise correlation stereo network. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 3273–3282.
+Guo, X.; Zhang, C.; Zhang, Y.; Wang, R.; Nie, D.; Zheng,
+W.; Poggi, M.; Zhao, H.; Ye, M.; Zou, Q.; et al. 2024. Stereo
+Anything: Unifying Zero-shot Stereo Matching with Large-
+Scale Mixed Data. arXiv preprint arXiv:2411.14053.
+Han, E.; Jiang, Y.; Wang,Y.; Xiao,H.; Huang,H.; Xie,J.;Wu,
+J.; Fei-Fei, L.; and Zhang, R. 2026. StereoPolicy: Improving
+Robotic Manipulation Policies via Stereo Perception. arXiv
+preprint arXiv:2605.09989.
+Hu, M.; Yin, W.; Zhang, C.; Cai, Z.; Long, X.; Chen, H.;
+Wang, K.; Yu, G.; Shen, C.; and Shen, S. 2024. Metric3D
+v2: A versatile monocular geometric foundation model for
+zero-shot metric depth and surface normal estimation. IEEE
+Transactions on Pattern Analysis and Machine Intelligence,
+46(12): 10579–10596.
+Izadimehr, M.; Ghanbari, M.; Chen, G.; Zhou, W.; Hao, X.;
+Dasari, M.; Timmerer, C.; and Amirpour, H. 2025. SVD:
+Spatial Video Dataset.
+In Proceedings of the 33rd ACM
+International Conference on Multimedia, 12988–12994.
+Jiang, H.; Lou, Z.; Ding, L.; Xu, R.; Tan, M.; Jiang, W.; and
+Huang, R. 2025. DEFOM-Stereo: Depth foundation model
+based stereo matching.
+In Proceedings of the Computer
+Vision and Pattern Recognition Conference, 21857–21867.
+Joshi, A.; Han, B.; Nugent, J.; Gonzalez Saez-Diez, M.; Zuo,
+Y.; Liu, J.; Wen, H.; Alexandropoulos, S.; Kayan, K.; Calveri,
+A.; Sun, T.; Liu, G.; Shao, Y.; Raistrick, A.; and Deng,
+J. 2025. Procedural Generation of Articulated Simulation-
+Ready Assets. arXiv preprint arXiv:2505.10755.
+Kendall, A.; Martirosyan, H.; Dasgupta, S.; Henry, P.;
+Kennedy, R.; Bachrach, A.; and Bry, A. 2017. End-to-end
+learning of geometry and context for deep stereo regres-
+sion. In Proceedings of the IEEE International Conference
+on Computer Vision, 66–75.
+Li, J.; Wang, P.; Xiong, P.; Cai, T.; Yan, Z.; Yang, L.; Liu,
+J.; Fan, H.; and Liu, S. 2022.
+Practical stereo matching
+via cascaded recurrent network with adaptive correlation.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 16263–16272.
+Lin, H.; Chen, S.; Liew, J.; Chen, D. Y.; Li, Z.; Shi, G.; Feng,
+J.; and Kang, B. 2025. Depth Anything 3: Recovering the vi-
+sual space from any views. arXiv preprint arXiv:2511.10647.
+Lipson, L.; Teed, Z.; and Deng, J. 2021. RAFT-Stereo: Mul-
+tilevel recurrent field transforms for stereo matching.
+In
+2021 International Conference on 3D Vision (3DV), 218–
+227. IEEE.
+Liu, M.; Liu, T.; Xia, J.; Lyu, X.; Wu, X.; Wang, B.; Dai,
+P.; Wang, Z.; Shi, S.; and Qi, X. 2026a.
+OptiGeo: Effi-
+cient Monocular Geometry for Embodied Perception in Op-
+tically Challenging Scenes. In Conference on Robot Learning
+(CoRL).
+Liu, M.; Lyu, X.; Ren, T.; Dai, P.; Wu, X.; Zhang, Z.; Zhang,
+J.; Lin, J.; Shi, S.; and Qi, X. 2026b. FoundationGeo: Learn-
+ing Spatial Pixel-Wise Fields for Monocular Metric Geome-
+try. In European Conference on Computer Vision, 353–371.
+Springer.
+Liu, M.; Lyu, X.; Sun, Y.-T.; Huang, Y.-H.; Yang, Z.; Dai,
+P.; and Qi, X. 2026c. Monocular Depth Estimation from a
+Single Image: Progress and Opportunities. arXiv preprint
+arXiv:2609.01172.
+Liu, Z.; Yao, C.; Zeng, J.; Wu, Y.; and Jia, Y. 2025. Multi-
+Label Stereo Matching for Transparent Scene Depth Estima-
+tion. arXiv preprint arXiv:2505.14008.
+Lyu, X.; Liu, M.; Wu, X.; Wang, R.; Huang, Y.-H.; Sun,
+Y.-T.; Shi, S.; and Qi, X. 2026. Stabilizing Streaming Video
+Geometry via Dynamic Feature Normalization. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition.
+Mayer, N.; Ilg, E.; Hausser, P.; Fischer, P.; Cremers, D.;
+Dosovitskiy, A.; and Brox, T. 2016. A large dataset to train
+convolutional networks for disparity, optical flow, and scene
+flow estimation. In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition, 4040–4048.
+Menze, M.; and Geiger, A. 2015. Object scene flow for au-
+tonomous vehicles. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition, 3061–3070.
+Min, J.; Jeon, Y.; Kim, J.; and Choi, M. 2025. S2M2: Scalable
+Stereo Matching Model for Reliable Depth Estimation. In
+
+
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, 26729–26739.
+Piccinelli, L.; Sakaridis, C.; Yang, Y.-H.; Segu, M.; Li, S.;
+Abbeloos, W.; and Van Gool, L. 2025. UniDepthV2: Univer-
+sal monocular metric depth estimation made simpler. IEEE
+Transactions on Pattern Analysis and Machine Intelligence.
+Raistrick, A.; Kayan, K.; Nugent, J.; Yan, D.; Mei, L.; Parakh,
+M.; Wen, H.; Li, D.; Zuo, Y.; Liang, E.; and Deng, J. 2026.
+ProcFunc: Function-Oriented Abstractions for Procedural
+3D Generation in Python. arXiv preprint arXiv:2604.26943.
+Raistrick, A.; Lipson, L.; Ma, Z.; Mei, L.; Wang, M.; Zuo, Y.;
+Kayan, K.; Wen, H.; Han, B.; Wang, Y.; Newell, A.; Law, H.;
+Goyal, A.; Yang, K.; and Deng, J. 2023. Infinite Photorealis-
+tic Worlds Using Procedural Generation. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 12630–12641.
+Raistrick, A.; Mei, L.; Kayan, K.; Yan, D.; Zuo, Y.; Han, B.;
+Wen, H.; Parakh, M.; Alexandropoulos, S.; Lipson, L.; Ma,
+Z.; and Deng, J. 2024. Infinigen Indoors: Photorealistic In-
+door Scenes using Procedural Generation. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 21783–21794.
+Ramirez, P. Z.; Costanzino, A.; Tosi, F.; Poggi, M.; Salti, S.;
+Mattoccia, S.; and Di Stefano, L. 2023. Booster: A bench-
+mark for depth from images of specular and transparent sur-
+faces. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 46(1): 85–102.
+Ramirez, P. Z.; Tosi, F.; Poggi, M.; Salti, S.; Mattoccia, S.;
+and Di Stefano, L. 2022. Open challenges in deep stereo: The
+Booster dataset. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, 21168–21178.
+Scharstein, D.; Hirschmüller, H.; Kitajima, Y.; Krathwohl,
+G.; Nešić, N.; Wang, X.; and Westling, P. 2014.
+High-
+resolution stereo datasets with subpixel-accurate ground
+truth. In German Conference on Pattern Recognition, 31–42.
+Springer.
+Tremblay, J.; To, T.; and Birchfield, S. 2018. Falling Things:
+A synthetic dataset for 3D object detection and pose estima-
+tion. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition Workshops, 2038–2041.
+Wang, J.; Scharstein, D.; Bapat, A.; Blackburn-Matzen, K.;
+Yu, M.; Lehman, J.; Alsisan, S.; Wang, Y.; Tsai, S.; Frahm,
+J.-M.; et al. 2023. A practical stereo depth system for smart
+glasses. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 21498–21507.
+Wang, R.; Xu, S.; Dai, C.; Xiang, J.; Deng, Y.; Tong, X.;
+and Yang, J. 2025a. MoGe: Unlocking accurate monocu-
+lar geometry estimation for open-domain images with opti-
+mal training supervision. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+5261–5271.
+Wang, R.; Xu, S.; Dong, Y.; Deng, Y.; Xiang, J.; Lv, Z.;
+Sun, G.; Tong, X.; and Yang, J. 2026a.
+MoGe-2: Accu-
+rate monocular geometry with metric scale and sharp de-
+tails. Advances in Neural Information Processing Systems,
+38: 35928–35959.
+Wang, X.; Xu, G.; Jia, H.; and Yang, X. 2024. Selective-
+Stereo: Adaptive frequency information selection for stereo
+matching. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 19701–19710.
+Wang, X.; Yang, H.; Wang, H.; Cheng, J.; Xu, G.; Lin, M.;
+and Yang, X. 2026b. PromptStereo: Zero-shot stereo match-
+ing via structure and motion prompts. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 12565–12575.
+Wang, Y.; and Deng, J. 2026.
+WAFT-Stereo: Warping-
+Alone Field Transforms for Stereo Matching. arXiv preprint
+arXiv:2603.24836.
+Wang, Y.; Fang, Y.; Wang, T.; Li, L.; Liu, K.; Xu, J.;
+Yuan, Z.; Feng, Y.; Zhang, J.; Lu, W.; et al. 2026c. What
+Limits Vision-and-Language Navigation?
+arXiv preprint
+arXiv:2605.13328.
+Wang, Y.; Wang, L.; Yang, J.; An, W.; and Guo, Y. 2019.
+Flickr1024: A large-scale dataset for stereo image super-
+resolution. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision Workshops.
+Wang, Y.; Wang, L.; Zhang, C.; Zhang, Y.; Zhang, Z.; Ma, A.;
+Fan, C.; Lam, T. L.; and Hu, J. 2025b. Learning robust stereo
+matching in the wild with selective mixture-of-experts. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, 21276–21287.
+Wen, B.; Trepte, M.; Aribido, J.; Kautz, J.; Gallo, O.; and
+Birchfield, S. 2025.
+FoundationStereo: Zero-shot stereo
+matching. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 5249–5260.
+Xu, G.; Cheng, J.; Guo, P.; and Yang, X. 2022. Attention con-
+catenation volume for accurate and efficient stereo matching.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 12981–12990.
+Xu, G.; Wang, X.; Ding, X.; and Yang, X. 2023. Iterative
+geometry encoding volume for stereo matching. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 21919–21928.
+Xu, G.; Wang, X.; Zhang, Z.; Cheng, J.; Liao, C.; and Yang,
+X. 2025. IGEV++: Iterative multi-range geometry encoding
+volumes for stereo matching. IEEE Transactions on Pattern
+Analysis and Machine Intelligence.
+Yang, L.; Kang, B.; Huang, Z.; Zhao, Z.; Xu, X.; Feng, J.;
+and Zhao, H. 2024. Depth Anything V2. Advances in Neural
+Information Processing Systems, 37: 21875–21911.
+Yao, C.; Yu, L.; Liu, Z.; Zeng, J.; Wu, Y.; and Jia, Y. 2025.
+Diving into the Fusion of Monocular Priors for Generalized
+Stereo Matching. In Proceedings of the IEEE/CVF Interna-
+tional Conference on Computer Vision, 14887–14897.
+Zhang, J.; Jing, L.; Wang, Y.; Li, X.; Yang, G.; Jin, S.; and
+Qiu, C. 2026. Geometry-Aware Stereo Matching via Monoc-
+ular Disparity Distribution Prior and Gradient Enhancement.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, volume 40, 12582–12590.
+
+
+A
+Implementation Details
+A.1
+Network Architecture
+This section completes the equations that are given in com-
+pressed form in the main text, namely the matching descrip-
+tors and cost volumes, the recurrent state initialization, the
+gated GRU update, and the loss terms.
+Matching Descriptors and Initial Disparity
+At this stage
+the Monocular-to-Stereo Adapter (M2SA) of Section 3.2
+has already produced the multi-scale stereo-adapted features
+{Fi
+L, Fi
+R}3
+i=0, where level i = 0 is the finest, at 1/4 of the
+input resolution. Before cost-volume construction, the finest
+stereo-adapted features are fused with shallow CNN features
+to obtain matching descriptors:
+ML = η
+(︁[︁
+F0
+L, SL
+]︁)︁
+,
+MR = η
+(︁[︁
+F0
+R, SR
+]︁)︁
+,
+(15)
+where SL and SR denote shallow features extracted from the
+left and right images, [·, ·] denotes channel-wise concatena-
+tion, and η(·) is a convolutional descriptor projection.
+The descriptors are correlated along the epipolar line
+to form the two cost volumes used in the main text.
+For the group-wise correlation volume, the C channels of
+each descriptor are evenly split into Ng groups, Mv =
+[M1
+v, . . . , MNg
+v ] with v ∈{L, R}, and each group is cor-
+related independently:
+VG(g, d, p) = Ng
+C ⟨Mg
+L(p), Mg
+R(p −(d, 0))⟩,
+(16)
+where p = (x, y) indexes a pixel at 1/4 resolution, d runs
+over the disparity candidates at that resolution, and ⟨·, ·⟩is
+the inner product over the channels of a group.
+The all-pairs volume keeps the full inner product without
+grouping,
+VA(d, p) = ⟨ML(p), MR(p −(d, 0))⟩,
+(17)
+and is not passed through the hourglass, so that the recurrent
+updates can retrieve raw descriptor similarity at any dispar-
+ity as a complement to the aggregated volume VE defined
+below.
+The group-wise correlation volume VG is aggregated by
+a lightweight 3D hourglass network H3D with multi-scale
+stereo features as guidance:
+VE = H3D
+(︂
+VG,
+{︁
+Fi
+L
+}︁3
+i=0
+)︂
+.
+(18)
+H3D is a 3D encoder–decoder over the cost volume, in which
+the stereo pyramid feature Fi
+L of matching resolution modu-
+lates the volume at each stage. The initial disparity d0 is then
+regressed from VE as in Eq. (4).
+Recurrent State Initialization
+For each scale i, the stereo-
+adapted features are combined with shallow stem features to
+produce left and right context features:
+Ci
+L, Ci
+R = ϕi
+c
+(︁
+Fi
+L, Fi
+R, Si
+L, Si
+R
+)︁
+,
+(19)
+where Si
+L and Si
+R denote the shallow stem features at scale
+i. The initial recurrent states hi
+0 are then obtained from Ci
+L
+and the warped right context W(Ci
+R, d0) as in Eq. (5).
+Full GRU Update Formulation
+Before refinement, each
+volume is organized into a correlation pyramid of L levels
+by repeatedly average pooling along the disparity axis with
+kernel size and stride 2, so that the spatial resolution is un-
+changed and one bin of level l spans 2l disparities. At each
+iteration, local matching evidence is sampled with radius r
+from the pyramids of the geometry encoding volume VE
+and the all-pairs volume VA:
+Lt
+E = Lookup (VE, dt, r) ,
+Lt
+A = Lookup (VA, dt, r) ,
+(20)
+where the lookup operator reads, at every level and every
+pixel, the 2r + 1 correlation values centred on the current
+disparity rescaled to that level,
+Lookup (V, dt, r) =
+[︁
+Vl (︁
+dt(p)/2l + δ, p
+)︁]︁
+l,δ ,
+(21)
+with l = 0, . . . , L −1 and δ = −r, . . . , r, using linear
+interpolation along the disparity axis for non-integer indices
+and concatenating the L(2r + 1) values into one vector per
+pixel. The concatenated evidence Lt = [Lt
+E, Lt
+A] is encoded
+together with the current disparity into a stereo motion feature
+Gt
+S = ΦS(Lt, dt). At the finest scale, the hidden state is
+updated by a gated residual rule:
+gt = σ
+(︁
+ϕz([h0
+t, Gt
+M, Gt
+S])
+)︁
+,
+(22)
+˜h0
+t+1 = ΦR
+(︁
+h0
+t, Up(h1
+t+1), Gt
+M, Gt
+S
+)︁
+,
+(23)
+h0
+t+1 = (1 −gt) ⊙h0
+t + gt ⊙˜h0
+t+1,
+(24)
+where gt is the update gate, ΦR denotes the recurrent up-
+date operator, and Gt
+M is the monocular surface guidance
+produced by the SCG module.
+The updated hidden state predicts a residual disparity
+∆dt = ϕd(h0
+t+1), and the disparity is updated additively,
+dt+1 = dt + ∆dt.
+Loss Terms
+The initial disparity is supervised by a
+Smooth-L1 loss, and the recurrent predictions by an expo-
+nentially weighted sequence loss:
+Linit = 1
+N
+∑︂
+p
+SmoothL1
+(︁
+d0(p) −dgt(p)
+)︁
+,
+(25)
+Lseq =
+T
+∑︂
+t=1
+γT −t 1
+N
+∑︂
+p⃓⃓
+dt(p) −dgt(p)⃓⃓,
+(26)
+where dgt is the ground-truth disparity, the sums run over the
+N valid pixels, and γ is the decay factor. The surface-normal
+loss Lshape in Eq. (13) is averaged over the same valid pixels.
+A.2
+Geometry of the Pseudo-Normal Operator
+Implementation
+In SCG, the operator of Eq. (7), Φn(d) =
+norm(−κ∇d, 1), uses a finite-difference spatial gradient ∇
+and a learnable global scalar κ, and is applied to the normal-
+ized prior ˆdM and the normalized current disparity ˆdt at 1/4
+resolution. Lshape applies the same operator with κ = 1 to
+the full-resolution prediction and ground truth.
+
+
+Planes Have Constant Pseudo-Normals
+For a pinhole
+camera with focal length fc and principal point (cu, cv),
+a point on the 3D plane n1X + n2Y + n3Z = δ projects to
+pixel (u, v) with X = Z(u−cu)/fc and Y = Z(v−cv)/fc,
+so
+1
+Z = au + bv + c
+(27)
+for constants a, b, c determined by the plane and the in-
+trinsics. Disparity d = fcB/Z, with baseline B, is there-
+fore affine in (u, v) on any plane, its gradient is constant,
+and so is Φn( ˆd), since Eq. (6) is itself affine in d. Depth
+Z = 1/(au + bv + c) is not affine, and Φn(Z) varies over
+the same plane.
+Invariance to the Unknown Mapping
+Let the prior be
+dM = f(d) for an unknown increasing f. If f is affine,
+f(d) = αd + β with α > 0, the median and mean-absolute-
+deviation normalization of Eq. (6) gives ˆdM = ˆd exactly. For
+a nonlinear increasing f, ∇dM = f ′(d) ∇d: the gradient
+keeps its direction, and after normalization its magnitude is
+scaled by a local factor r = f ′(d) a(d)/a(dM) > 0. With
+a correct current estimate, ˆdt = ˆd, write κ∇ˆdt = s e with
+slope s ≥0 and unit direction e. The two pseudo-normals
+are nt ∝(−se, 1) and nM ∝(−rse, 1), hence
+⟨nM, nt⟩=
+1 + rs2
+√
+1 + s2 √
+1 + r2s2 ≥
+2√r
+1 + r,
+(28)
+where the minimum over s is attained at s2 = 1/r. Conse-
+quently,
+DN ≤1 −2√r
+1 + r
+(29)
+for any slope and any κ, e.g., 0.06 for r = 2 and 0.2 for
+r = 4. If the two slopes instead point in opposite directions,
+as for an incorrect depth ordering, the cosine approaches −1
+and DN approaches 2.
+Reliability
+on
+Transparent
+and
+Reflective
+Regions
+Where the monocular prior is genuinely wrong, e.g., when a
+glass pane is predicted as the surface behind it or as an ar-
+bitrary smooth surface (Appendix D.2), the pseudo-normals
+inherit the error. Such errors exceed the bound above, so DN
+flags these pixels as inconsistent. Because DN encodes only
+the magnitude of the disagreement and not a correction di-
+rection, it tells the GRU where to correct, while the direction
+of the update is set by the stereo evidence retrieved from the
+cost volumes. SCG therefore guides the recurrent refinement
+rather than constraining it.
+A.3
+Efficiency
+Table 5 compares the inference cost of ARStereo with Foun-
+dationStereo on Booster (Q), measured on one RTX 3090
+with the same number of iterations.
+A.4
+Additional Training Details
+We train ARStereo using a mixture of Scene Flow, ARS,
+FSD, CREStereo, TranScene, Falling Things, and Virtual
+KITTI 2. The indexed training pool contains about 1.4M
+Method
+TFLOPs
+Time (s)
+Memory (GB)
+FoundationStereo
+25.73
+0.98
+4.91
+ARStereo (Ours)
+23.23
+0.56
+2.56
+Table 5: Inference cost per Booster (Q) stereo pair on one
+RTX 3090, with the same number of iterations.
+Dataset
+Training pool
+Ratio
+Samples/epoch
+Scene Flow
+35K
+45%
+22.5K
+ARS
+25K
+10%
+5K
+FSD
+1.1M
+13%
+6.5K
+CREStereo
+200K
+10%
+5K
+TranScene
+6.6K
+10%
+5K
+Falling Things
+31K
+7%
+3.5K
+Virtual KITTI 2
+21K
+5%
+2.5K
+Total
+1.4M
+100%
+50K
+Table 6: Composition and sampling ratios of the mixed train-
+ing data.
+stereo pairs in total. Since the constituent datasets differ sub-
+stantially in size, we do not concatenate them, but construct
+each epoch by sampling 50K stereo pairs according to the
+fixed ratios listed in Table 6. The mixture is resampled at the
+beginning of every epoch. With a global batch size of 8, each
+epoch contains 6,250 optimization steps, and the complete
+200K-step training schedule corresponds to 32 resampled
+epochs.
+Choice of the Mixing Strategy
+Table 7 compares three
+ways of combining the same seven datasets under an identical
+model and schedule, so the sampling ratio is the only variable.
+Strategy A sets no ratios at all and samples each dataset in
+proportion to its size. Strategy B bets on scale: the two largest
+general corpora, FSD above all, take most of each epoch so
+that the model learns general scene semantics from as much
+data as possible, and ARS and TranScene take what is left.
+Strategy C is ours: Scene Flow takes the largest share, and
+ARS and TranScene each get 10% of every epoch (Table 6).
+Strategy A is the worst on Booster, on both All and Trans.
+Strategy C cuts its error by 2.9% over all pixels and by 10.3%
+on the transparent regions, so the gain is 3.5× stronger where
+the surfaces are ambiguous. Strategy B lands between the two
+and recovers only 4.2% on the transparent regions, under
+half of what Strategy C recovers. The two KITTI columns
+are unchanged across the three strategies, so the ratios act on
+Booster while conventional accuracy stays competitive.
+Strategy C shows that the mixture has to be balanced by
+data type rather than by data volume: a general corpus for
+ordinary matching, and a share for the ambiguous-region
+data that does not shrink with its size. Strategy A leaves that
+data a negligible part of each epoch, and Strategy B adds
+scale, which is not what the ambiguous regions lack.
+Data Augmentation
+Following RAFT-Stereo (Lipson,
+Teed, and Deng 2021), each training sample is augmented
+by the composition
+
+
+Left Image
+GT
+S2M2
+FoundationStereo
+PromptStereo
+WAFT-Stereo
+Ours
+Figure 5: Illumination changes alone alter stereo predictions in non-Lambertian regions. Each pair of rows shows the same scene
+under two illumination conditions: a real scene from Booster (rows 1-2) and a synthetic scene from our rendering pipeline (rows
+3-4).
+Booster
+KITTI
+Mixing strategy
+All
+Trans
+2012
+2015
+Strategy A
+2.04
+5.54
+2.28
+2.26
+Strategy B
+2.00
+5.31
+2.29
+2.27
+Strategy C (Ours)
+1.98
+4.97
+2.27
+2.24
+Table 7: Effect of the mixing strategy on the baseline model,
+without M2SA and SCG, in RMSE over all valid pixels.
+Lower is better.
+Operation
+Prob. Parameters
+Brightness/contrast/sat.
+1.0
+factor ∈[0.6, 1.4]
+Hue
+1.0
+shift ∈[−0.159, 0.159]
+Asymmetric jitter
+0.2
+independent L/R parameters
+Random erase
+0.5
+1–3 blocks, side ∈[50, 100) px
+Random scale
+0.8
+2ξ, ξ ∼U(−0.2, 0.5)
+Anisotropic stretch
+0.8
+2ξ per axis, ξ ∼U(−0.2, 0.2)
+Random crop
+1.0
+384 × 768
+Vertical jitter
+1.0
+∆yR ∈[−2, 2] px
+Table 8: Data augmentation operations and parameters.
+(︂
+˜︁IL, ˜︁IR, ˜︁d
+)︂
+= Acrop ◦Aspatial ◦Aerase ◦Acolor (IL, IR, d) ,
+(30)
+where Acolor is color jitter, Aerase is random erasing applied
+to the right image only, Aspatial is random rescaling with
+anisotropic stretch, and Acrop is fixed-size random cropping.
+Table 8 lists all operations and parameters.
+B
+ARS Dataset Details
+B.1
+Organization and Statistics
+ARS is structured hierarchically into scenes, stereo view-
+points, and illumination conditions. In total, it contains about
+400 scenes and 3.5K stereo viewpoints, yielding about 25K
+rectified stereo pairs at a resolution of 1280×720. The scenes
+are mostly indoor and rich in glass and mirrors. Within each
+illumination group, the lighting varies by switching lights on
+and off and by changing their intensity and the sun direction.
+The circled regions in the top row of Figure 6 show how
+that structural change depends on the material. The wall
+mirrors of the third scene return a different part of the room;
+the glass cabinet of the second scene and the glass shelf of
+the fourth shift the balance between what they reflect and
+what they transmit; and the doorway of the first scene reveals
+a different extent of the adjacent room.
+The bottom-left histogram gives the disparity range. It
+is unimodal with a mode near 15–20 px, most of the mass
+below 40 px and a tail that vanishes by roughly 70 px. ARS
+therefore lies well inside the disparity range the cost volume
+already covers, and contributes ambiguous material to the
+mixture without widening the search range the network has
+to handle.
+The bottom-right panel measures how far the illumination
+conditions actually differ. The densities are ordered and sep-
+arated across the entire 8-bit range: the darker conditions are
+broad and spread over the low and middle values, while the
+brighter ones are narrow and concentrated near the top of the
+range, close to saturation. A group therefore spans the full
+photometric range.
+
+
+0
+20
+40
+60
+80
+100
+Disparity (px)
+0
+4
+8
+12
+Pixels (%)
+2
+4
+8
+16
+32
+64
+128
+255
+Gray Value
+0
+20
+40
+60
+Density (%)
+darker  →  brighter
+Figure 6: Overview of the ARS dataset. Top: four scenes, each shown under two of its illumination conditions; the red
+circles highlight non-Lambertian regions (mirrors, glass, and specular surfaces) whose appearance changes structurally with
+illumination, while the geometry and ground truth remain fixed. Bottom left: distribution of ground-truth disparities over the
+dataset. Bottom right: gray-value distributions of the rendered images under the different illumination conditions, color-coded
+from darker to brighter.
+B.2
+Photometric Augmentation Cannot Replace
+Multi-Illumination Rendering
+A natural question is whether the illumination variants of
+ARS could be replaced by applying photometric augmen-
+tation to a single rendering per viewpoint, given that our
+training pipeline already contains such augmentation (Ap-
+pendix A.4). The answer is no: photometric augmentation
+covers low-order, camera-level appearance changes, whereas
+relighting a non-Lambertian scene changes the spatial struc-
+ture of the image in a view-dependent way.
+Figure 5 shows the practical consequence: recent stereo
+methods change their predictions in glass regions under illu-
+mination alone, whereas ARStereo remains stable.
+For a Lambertian surface, changing the light intensity sim-
+ply rescales the image, I′ ≈αI — exactly the regime that
+brightness, contrast, or gamma augmentation reproduces. A
+specular lobe, in contrast, depends jointly on the light direc-
+tion, the viewing direction, and the material, so relighting
+moves, creates, or removes highlights and mirrored environ-
+ment content instead of rescaling pixel values.
+Why Value Maps Are Not Enough
+All photometric aug-
+mentations in Table 8, together with gamma and histogram-
+based variants, are per-pixel value maps ˜︁I(p) = h(I(p)),
+at most modulated by a smooth spatial field. They have no
+access to the surface normal, the light direction, the viewing
+direction, or the material, and this alone bounds what they
+can produce. Take two pixels with equal colors under a base
+illumination, I(1)(p) = I(1)(q), and a second illumination
+under which p enters a specular configuration while q does
+not — a generic situation on non-Lambertian surfaces. Any
+value map with I(2) = h(I(1)) would give
+I(2)(p) = h
+(︂
+I(1)(p)
+)︂
+= h
+(︂
+I(1)(q)
+)︂
+= I(2)(q),
+(31)
+contradicting I(2)(p)̸ = I(2)(q). No photometric augmen-
+tation, however tuned, can therefore reproduce general non-
+Lambertian relighting.
+The gap widens in stereo. Shared color jitter preserves
+whatever consistency the input already has, while indepen-
+dent left/right jitter injects value-space discrepancies uncor-
+related with geometry and material; neither produces the
+structured, view-dependent inconsistency that makes these
+regions ambiguous in the first place.
+ARS provides exactly these variations (Figure 6), while
+photometric augmentation remains complementary rather
+than redundant: it widens the camera-domain distribution
+(exposure, color response, and sensor differences) on top of
+the rendered variation, which is how the two are combined
+
+
+in our training pipeline.
+C
+Evaluation Protocol Details
+Every benchmark is evaluated on its training split, the split for
+which ground truth is publicly available. “Q” in the main text
+denotes quarter resolution, used for Booster and Middlebury
+v3; the remaining benchmarks are evaluated at their native
+resolution. Baselines are run through the same script from
+their officially released checkpoints, so no reported number
+is copied from the original publications.
+C.1
+Evaluation Regions
+All and Noc follow the official valid-pixel and occlusion an-
+notations of each benchmark. Refl. on KITTI 2012 denotes
+the pixels marked in the official reflective-region ground
+truth; 147 of the 194 frames contain such pixels, and only
+those frames enter the average. Trans on Booster denotes the
+transparent class of the official material-category annotation
+shipped with the dataset.
+C.2
+RICE Details
+For numerical stability, every log dl(p) in Eq. (14) is evalu-
+ated as log(max(dl(p), ϵ)) with ϵ = 10−6.
+The RICE evaluation region, i.e., the set of N pixels aver-
+aged in Eq. (14), is defined as the intersection of valid pixels
+across all illumination conditions of the same scene. The re-
+gion is delineated with an evaluation mask, but the metric
+itself never reads ground-truth disparity values.
+The logarithmic formulation makes RICE sensitive to rel-
+ative rather than absolute disparity changes. In particular,
+multiplying all predictions at a pixel by the same positive
+constant c does not change its illumination variation, since
+log(cdl) −1
+L
+L
+∑︂
+j=1
+log(cdj) = log dl −1
+L
+L
+∑︂
+j=1
+log dj. (32)
+The factor of 100 is used only to improve readability.
+Booster is the only one of our benchmarks that re-captures
+a scene under several illuminations with the geometry and the
+camera held fixed, which is why RICE is reported on it. We
+compute RICE independently for each illumination group
+and then take the unweighted average over all scenes. RICE
+measures consistency rather than correctness — a model that
+is equally wrong under every illumination also scores low —
+and is therefore read together with the accuracy metrics.
+RICE and Over-Smoothing
+A prediction that collapses
+an ambiguous region into a smooth surface is stable under
+relighting, so one may ask whether a low RICE merely re-
+flects smoothness. Table 9 applies Gaussian smoothing to the
+predictions of ARStereo on Booster (Q). RICE barely drops
+while the accuracy collapses, so the low RICE of ARStereo
+does not come from smoothness.
+D
+Additional Ablation Studies
+D.1
+Why Not Align Monocular Depth to Absolute
+Disparity?
+Table 10 compares the initial disparity regressed from the ag-
+gregated cost volume with the monocular inverse depth after
+Prediction
+RICE
+RMSE
+BP-3
+ARStereo
+0.24
+1.63
+2.85
++ Gaussian, σ = 5
+0.23
+2.11
+5.33
++ Gaussian, σ = 10
+0.22
+2.68
+8.29
+Table 9: Over-smoothed controls on Booster (Q). Smoothing
+barely changes RICE but sharply degrades accuracy.
+Initialization
+Booster (Q)
+EPE
+BP-2
+Stereo initial disparity d0
+1.52
+12.00
+Aligned monocular depth (global)
+3.77
+56.10
+Aligned monocular depth (patch-wise)
+2.49
+38.31
+Aligned monocular depth (per-pixel)
+1.82
+27.59
+Table 10: Stereo initial disparity versus monocular depth
+aligned to the ground truth by a global, patch-wise, or per-
+pixel scale and shift on Booster (Q). Lower is better.
+a global scale-and-shift fit to the ground truth, on Booster
+at quarter resolution. Even under this most favourable align-
+ment the monocular prior is 2.5× worse in EPE and 4.7×
+worse in BP-2. The gap between the two ratios is the infor-
+mative part: an affine fit can absorb only a global scale and
+offset, so what remains is structural rather than a calibration
+error, and it is large enough to push the majority of pixels past
+the two-pixel threshold while the mean stays comparatively
+low. Local fits narrow the gap but do not close it: aligning the
+prior to the ground truth in H/4×W/4 windows, patch-wise
+or per pixel, beats the global fit but still trails d0. MonSter,
+in contrast, both fits and refines its per-pixel alignment with
+stereo evidence, so its aligned depth no longer reflects the
+prior alone. Injecting the monocular prediction as an ab-
+solute disparity prior would therefore import this structural
+error into the initialization, which the stereo branch already
+provides far more cleanly.
+Figure 7 compares the two initializations visually: each
+row shows the left image with the ground-truth disparity
+inset, the aligned monocular depth, and the stereo initial
+disparity, the latter two with their MAE maps inset. The
+largest monocular errors fall on the transparent and specular
+objects where a prior would matter most.
+D.2
+Consistency of Monocular Priors Across
+Models
+Figure 8 applies five recent monocular models to the same
+real-world scenes. On opaque structure their predictions are
+almost interchangeable: in the first row all five recover the
+column, the balustrade, and the floor with the same layout.
+They diverge only where the surface is transparent or reflec-
+tive. Looking out through the train window (second row), one
+model collapses the view to a nearly constant depth, others
+read the glass as a smooth surface receding to one side, and
+one leaves part of the region invalid; none separates the glass
+plane from the scene behind it. In the third row the window
+is again assigned an arbitrary depth, invalid in one prediction
+and a mid-distance surface in another.
+
+
+Left / GT
+Aligned Monocular Depth
+Stereo Initial Disparity
+Figure 7: Aligned monocular depth vs. stereo initial disparity
+on Booster scenes dominated by transparent and specular
+objects.
+Booster (Q)
+All
+Trans
+RICE
+Baseline (Row 1)
+2.10
+6.25
+0.55
+ARS only (Row 2)
+1.98
+4.97
+0.49
+Architecture only (Row 7)
+1.96
+5.42
+0.48
+Full (Row 8)
+1.63
+4.14
+0.24
+Table 11: Contribution of the training data and the architec-
+ture, regrouped from Table 3.
+Two properties of this failure matter for our design. It is
+not noise but a confident, piecewise-smooth surface, so it
+cannot be identified from the monocular output alone; and it
+does not disappear with a stronger backbone, since the most
+recent model in the comparison fails on the same regions
+as the earliest. A monocular prior therefore cannot resolve
+these regions on its own, which is consistent with the ablation
+in Table 3, where upgrading the monocular backbone alone
+yields a smaller gain than adapting the prior with M2SA.
+D.3
+Data versus Architecture
+Attribution within the Ablation
+Table 11 regroups Rows
+1, 2, 7, and 8 of Table 3. In the full model, removing the
+architecture or ARS costs about the same on All (0.35 vs.
+0.33) and on RICE (0.25 vs. 0.24), while ARS matters more
+on Trans (1.28 vs. 0.83). The two are complementary.
+Baselines Fine-Tuned on Our Mixture
+To separate the
+data effect from the architecture effect, we fine-tune Prompt-
+Stereo and FoundationStereo for 50K steps on our full train-
+ing mixture, including ARS (Table 12). ARS helps both, yet
+ARStereo still leads on all three metrics.
+ARS on Conventional Benchmarks
+Table 13 compares
+the full model with Row 7 of Table 3, trained without ARS.
+Targeted training on ARS preserves general stereo capability.
+M2SA in the Presence of SCG
+Table 14 removes each
+module from the full model on conventional benchmarks.
+SCG costs 0.02 px here but saves 0.25 px on Booster Trans
+Booster (Q)
+All
+Trans
+RICE
+PromptStereo
+2.09
+6.23
+0.47
++ fine-tuned
+1.75
+4.64
+0.37
+FoundationStereo
+2.79
+8.40
+0.65
++ fine-tuned
+1.98
+5.25
+0.41
+ARStereo (Ours)
+1.63
+4.14
+0.24
+Table 12: Baselines fine-tuned for 50K steps on our full
+training mixture.
+RMSE (All/Noc)
+w/ ARS
+w/o ARS
+KITTI 2015
+2.20/2.17
+2.21/2.18
+Middlebury 2021
+2.83/2.56
+2.84/2.57
+Table 13: Full model with and without ARS on conventional
+benchmarks.
+(Rows 5 and 8 of Table 3). Both modules draw on the same
+prior, so either alone captures most of the gain over Row 3
+and removing one costs little; with SCG present, M2SA still
+lowers the Noc RMSE.
+D.4
+Qualitative Effect of the SCG Module
+Figure 9 complements the module ablation in Table 3 with
+a visual comparison between the full model and the variant
+without SCG. Without SCG, the predicted disparity deviates
+from plausible surface shapes exactly where matching is am-
+biguous: the far end of the corridor degenerates into blurred
+structures, the transparent display case is reconstructed with
+a bulging front face, and the see-through window is predicted
+as a spuriously distant region detached from the wall. SCG
+steers the recurrent refinement toward locally consistent sur-
+face orientations, recovering all three as coherent surfaces
+while leaving the correctly matched regions unchanged.
+E
+Additional Qualitative Results
+Figure 10 compares ARStereo with five state-of-the-art
+stereo matching models on the Booster dataset. ARStereo
+successfully leverages monocular geometric priors to rec-
+ognize non-Lambertian surfaces and recover their correct
+disparity structures, whereas existing methods tend to be dis-
+tracted by reflections or transmitted backgrounds. As shown
+by the MAE maps, this improvement is not achieved by sac-
+rificing performance in conventional regions. Instead, AR-
+Stereo consistently reduces prediction errors across the en-
+tire image while maintaining accurate reconstruction of sur-
+rounding Lambertian structures, demonstrating its robust-
+ness and strong zero-shot generalization.
+Figure 11 turns to ETH3D, whose grayscale imagery dif-
+fers substantially from the training domain; since its ground
+truth excludes glass, we compare on it only qualitatively.
+Ambiguous structures such as the glass door are fragmented
+by most prior methods but stay intact in ours, indicating that
+the surface-level monocular guidance transfers beyond color
+inputs.
+Figure 12 compares zero-shot predictions on driving
+scenes. All methods behave similarly on ordinary road struc-
+
+
+Left Image
+Metric3D
+Depth Anything V2
+Depth Pro
+MoGe-2
+DA3-Mono
+Figure 8: Monocular depth predictions of five recent models on real-world scenes containing transparent and reflective surfaces.
+RMSE (Noc)
+KITTI 2015
+Middlebury 2021
+Full model
+2.17
+2.56
+w/o SCG
+2.15
+2.54
+w/o M2SA
+2.21
+2.62
+Table 14: Removing SCG or M2SA from the full model on
+conventional benchmarks.
+tures, and the differences concentrate on reflective shop win-
+dows, glass facades, and car windows, mirroring the quanti-
+tative gains on the reflective regions of KITTI 2012 reported
+in Table 1. The KITTI 2015 scene in the last row isolates the
+failure mode: several methods match through the rear wind-
+screen of the leading car to the background, carving a hole
+into the vehicle, whereas ARStereo keeps the window on the
+car surface.
+Figure 13 presents zero-shot comparisons on real-world
+stereo pairs from Flickr1024, dominated by glass storefronts
+and reflective facades. Prior methods frequently produce
+holes, streaks, or mutually inconsistent disparities on these
+surfaces, while ARStereo reconstructs them as coherent sur-
+faces without sacrificing the accuracy of the surrounding
+structures.
+F
+Limitations
+This work is a first exploration of how a monocular geom-
+etry prior can be exploited for stereo matching, and several
+factors remain entangled in our design. SCG is the clearest
+example. Its guidance is built from pseudo-normals that we
+Left Image
+w/o. SCG
+w. SCG
+Left Image
+w/o. SCG
+w. SCG
+Left Image
+w/o. SCG
+w. SCG
+Figure 9: Qualitative ablation of the SCG module on the SVD
+dataset. Red circles mark the affected regions.
+derive from the monocular depth map, so the normals in-
+herit whatever geometric inconsistency that depth prediction
+carries, and the benefit we measure mixes the effect of the
+normal-consistency constraint itself with the effect of the
+
+
+MAE: 5.299
+MAE: 4.623
+MAE: 4.648
+MAE: 4.626
+MAE: 4.166
+MAE: 0.438
+MAE: 19.479
+MAE: 17.670
+MAE: 3.879
+MAE: 6.555
+MAE: 3.847
+MAE: 1.050
+MAE: 2.409
+MAE: 1.933
+MAE: 2.050
+MAE: 2.065
+MAE: 2.079
+MAE: 0.682
+Input / GT
+StereoAnywhere
+FoundationStereo
+S2M2
+WAFT-Stereo
+PromptStereo
+Ours
+Figure 10: Zero-shot qualitative comparison on Booster, with the whole-image MAE (px) reported in each panel.
+Left Image
+Selective-IGEV
+MonSter
+DEFOM-Stereo
+FoundationStereo
+Ours
+Figure 11: Zero-shot qualitative comparison on ETH3D.
+
+
+Left Image
+Selective-IGEV
+DEFOM-Stereo
+MonSter
+FoundationStereo
+Ours
+Left Image
+Selective-IGEV
+DEFOM-Stereo
+MonSter
+FoundationStereo
+Ours
+Left Image
+Selective-IGEV
+DEFOM-Stereo
+MonSter
+FoundationStereo
+Ours
+Left Image
+Selective-IGEV
+DEFOM-Stereo
+MonSter
+FoundationStereo
+Ours
+Left Image
+Selective-IGEV
+DEFOM-Stereo
+MonSter
+FoundationStereo
+Ours
+Figure 12: Zero-shot qualitative comparison on KITTI 2012 and KITTI 2015.
+
+
+Left Image
+Selective-IGEV StereoAnywhere
+MonSter
+DEFOM-Stereo FoundationStereo
+S2M2
+PromptStereo
+WAFT-Stereo
+Ours
+Figure 13: Zero-shot qualitative comparison on real-world stereo pairs from Flickr1024.
+
+
+depth-to-normal conversion. A cleaner setting would take
+the normals from a model that predicts them directly, either
+a dedicated surface-normal estimator or a depth model with
+a normal head. This would remove the conversion from the
+loop and isolate the normal-consistency constraint, which we
+leave to future work.

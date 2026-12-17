@@ -1,0 +1,1101 @@
+PanoTVP: Panorama-Aware Text-Visual Prompt Collaboration for Open
+Panoramic Segmentation
+Yitao Zhu1, Hang Xu1,3∗, Xinyuan Liu2, Tingyu Wang1,
+Feng Dai2, Chenggang Yan1, Shaowei Jiang1
+1Hangzhou Dianzi University, Hangzhou, China
+2Institute of Computing Technology, Chinese Academy of Sciences, Beijing, China
+3Zhejiang Key Laboratory of Low Altitude Ubiquitous Networking Technology
+{ytzhu, hxu, tingyu.wang, cgyan, jiangsw}@hdu.edu.cn, {liuxinyuan21s, fdai}@ict.ac.cn
+Abstract
+Open panoramic segmentation (OPS) trains models on la-
+beled pinhole images and evaluates them on panoramic scenes
+under an open target vocabulary. Existing methods mainly
+adapt visual features to latitude-dependent equirectangular
+projection (ERP) distortion, while their mask classifiers con-
+tinue to rely primarily on category-name text prompts, leav-
+ing localized source-region appearance cues underexploited.
+Directly transferring pinhole-derived visual prompts is in-
+effective because they do not capture ERP distortion and
+may introduce source-category bias when source and tar-
+get vocabularies differ. We propose PanoTVP, a source-only
+framework for panorama-aware text–visual prompt collabo-
+ration. Its core Text-Visual Prompt Collaboration (TVPC)
+module uses frozen target-class text embeddings to retrieve
+source-region visual evidence and incorporates it into mask-
+classification logits through a compatibility-gated bounded
+residual, preserving text-based open-vocabulary recogni-
+tion. Multi-Latitude Panoramic Distortion Synthesis (ML-
+PDS) generates matched panorama-like views for segmenta-
+tion training and prompt-bank construction, while Distortion-
+Consistent Prompt Adaptation (DCPA) enforces structural,
+prompt-level, and semantic consistency across original and
+distorted views. To our knowledge, PanoTVP is the first frame-
+work to incorporate text–visual prompt collaboration into
+OPS. Experiments on Stanford2D3D, DensePASS, and Mat-
+terport3D demonstrate an average mIoU improvement of 2.40
+points over OOOPS and an average Open mIoU of 48.65.
+Code — https://github.com/xtt5241/PanoTVP
+1
+Introduction
+Panoramic imagery provides a 360◦field of view and sup-
+ports autonomous driving, indoor navigation, embodied per-
+ception, and immersive scene understanding. Because de-
+ployment categories may not be fully specified in advance,
+open-vocabulary segmentation aligns dense predictions with
+pretrained vision–language semantics to recognize classes
+beyond fixed training labels (Radford et al. 2021; Ghiasi
+et al. 2022; Xu et al. 2023).
+∗Corresponding author.
+Copyright © 2027, Association for the Advancement of Artificial
+Intelligence (www.aaai.org). All rights reserved.
+Figure 1: Comparison of representative pinhole and OPS
+prompting paradigms. PanoTVP combines multi-view train-
+ing, panorama-like source evidence, and text–visual prompt
+collaboration.
+Extending this paradigm to panoramic imagery is nontriv-
+ial. Equirectangular projection (ERP) introduces latitude-
+dependent distortion, while panoramic annotations remain
+scarce. In source-only open panoramic segmentation (OPS),
+models are trained on labeled pinhole images and evalu-
+ated on panoramas whose vocabularies may differ from the
+source vocabulary (Zheng et al. 2024), requiring geometric
+transfer to ERP imagery and semantic transfer to potentially
+unseen target classes. These requirements are coupled: dis-
+tortion changes visual evidence, while vocabulary mismatch
+determines whether that evidence matches the queried class.
+Feature-geometry adaptation alone therefore cannot fully ad-
+dress class-level recognition under vocabulary shift.
+Existing OPS methods mainly focus on geometric transfer:
+OOOPS (Zheng et al. 2024) combines Random Equirect-
+angular Projection with a deformable adapter, whereas
+ACD4OPS (Jiang et al. 2026) uses deformation augmen-
+tation and distortion-aware contrastive learning. These ap-
+proaches improve robustness to panoramic distortion, but
+their classifiers still rely primarily on category-name text em-
+beddings. Although text provides a transferable semantic an-
+chor, it does not capture localized appearance, context, scale,
+or boundary cues in labeled source regions. Consequently,
+source-region evidence remains underused. The challenge is
+to adapt it to ERP geometry while keeping visual additions
+arXiv:2612.24028v1  [cs.CV]  15 Dec 2026
+
+
+subordinate to class-name queries for unseen or fine-grained
+targets.
+A natural solution is to use source-region visual prompts
+to complement text-based recognition. However, pinhole vi-
+sual prompting cannot be transferred directly to source-only
+OPS: pinhole crops lack latitude-dependent ERP distortion,
+and source and target taxonomies may differ in naming and
+granularity, with some target classes having no direct source
+counterpart. Replacing target text prototypes with source vi-
+sual prototypes could weaken open-vocabulary transfer and
+amplify source bias. The source-only protocol also prohibits
+using target panoramas to construct or adapt the prompt bank.
+We introduce PanoTVP, a source-only framework for
+panorama-aware text–visual prompt collaboration. Its core
+Text-Visual Prompt Collaboration (TVPC) module aug-
+ments mask classification with labeled source-region evi-
+dence. For each target class, its frozen text embedding re-
+trieves semantically related source prompts, while the orig-
+inal text logit remains primary. This text-guided retrieval
+avoids requiring exact source-label matches. Rather than re-
+placing the classifier with a visual prototype, TVPC treats
+retrieval as evidence selection: text semantics determine
+which source classes are relevant, and the visual residual
+is used only when its compatibility is sufficiently reliable. A
+compatibility-gated, bounded residual lets appearance cues
+complement rather than replace the text anchor, preserving
+queries for unseen or differently granular classes while at-
+tenuating mismatched visual support.
+Two additional components provide panorama awareness.
+Multi-Latitude Panoramic Distortion Synthesis (ML-
+PDS) generates controlled source views across ERP latitude
+bands and applies the same panorama-like view family to seg-
+mentation training and prompt-bank construction. The result-
+ing bank and segmenter therefore observe a shared distortion
+family, keeping retrieved visual evidence aligned with the
+geometry encountered by the decoder and the feature distri-
+bution used during training. Distortion-Consistent Prompt
+Adaptation (DCPA) enforces structural, prompt-level, and
+semantic consistency between original and distorted views.
+Together, TVPC adds localized visual evidence, ML-PDS
+matches its geometry, and DCPA regularizes paired views in
+a unified source-only pathway. To our knowledge, PanoTVP
+is the first framework to introduce source-only, panorama-
+aware text–visual prompt collaboration into OPS.
+Our contributions are summarized as follows:
+• We present PanoTVP, a unified source-only framework
+that combines transferable text semantics with localized
+source-region visual evidence for open-vocabulary mask
+recognition in panoramic imagery.
+• We propose TVPC for text-anchored visual collaboration,
+ML-PDS for latitude-dependent segmentation training
+and prompt synthesis, and DCPA for structural, prompt-
+level, and semantic consistency across original and dis-
+torted source views.
+• Experiments on Stanford2D3D, DensePASS, and Matter-
+port3D demonstrate consistent improvements, while ab-
+lations and targeted analyses validate the proposed com-
+ponents and their coordinated design.
+2
+Related Work
+Panoramic segmentation.
+Panoramic segmentation ad-
+dresses ERP mismatch through specialized representations
+and pinhole-to-panorama transfer. Spherical convolutions
+and distortion-aware filters adapt feature sampling to ERP
+geometry (Su and Grauman 2017; Coors, Condurache, and
+Geiger 2018; Tateno, Navab, and Tombari 2018). Tangent
+Images (Eder et al. 2020) uses local tangent views, while
+HoHoNet and PanoFormer model horizontal structure and
+global context (Sun, Sun, and Chen 2021; Shen et al. 2022).
+Pinhole-to-panorama adaptation uses contextual transfer,
+style and distortion separation, or geometry-aware neigh-
+borhoods (Ma et al. 2021; Zhang et al. 2022a; Zheng et al.
+2023b,a; Li et al. 2023). PanoSAMic (Chamseddine, Stricker,
+and Rambach 2027) fuses original and shifted panoramas
+under target supervision for fixed classes. Although effective
+for panoramic feature transfer, these approaches generally
+assume a fixed label space and do not address class-level
+evidence transfer for open-vocabulary recognition.
+Open panoramic segmentation.
+OPS was formalized by
+Zheng et al. (2024), with models trained on labeled, FoV-
+restricted pinhole images and evaluated on panoramas under
+an open target vocabulary. OOOPS (Zheng et al. 2024) com-
+bines Random Equirectangular Projection with a deformable
+adapter. ACD4OPS (Jiang et al. 2026) further uses Gaus-
+sian deformation and distortion-aware contrastive learning.
+Both methods, however, retain category-name text embed-
+dings as the principal class representations in the mask clas-
+sifier. Adapting class-level recognition evidence and reusing
+localized source regions therefore remain unresolved. Open
+mIoU (Zhou et al. 2025) complements conventional mIoU
+by crediting semantic compatibility beyond exact label agree-
+ment. Thus, existing OPS methods adapt panoramic features
+but do not explicitly transfer localized source-region evi-
+dence into class recognition. PanoTVP introduces that evi-
+dence into the recognition pathway while retaining text se-
+mantics.
+Multimodal prompts.
+Dense vision–language alignment
+supports open-vocabulary recognition (Li et al. 2022; Ghi-
+asi et al. 2022; Xu et al. 2022), with mask-level extensions
+based on adapters, feature aggregation, and unified heads (Xu
+et al. 2023; Liang et al. 2023; Cho et al. 2024; Zhang et al.
+2023). Prompt learning adapts textual context or visual to-
+kens (Zhou et al. 2022a,b; Jia et al. 2022). Local regions and
+reference images also provide visual evidence (Zhong et al.
+2022; Feng et al. 2022; Lüddecke and Ecker 2022). FOS-
+SIL retrieves synthetic references and DPSeg pairs text with
+generated visual prompts (Barsellotti et al. 2024; Zhao et al.
+2025). RNS adapts per image with retrieved support (Ar-
+avanis et al. 2026), and COSINE unifies open-vocabulary
+and in-context segmentation with text and image prompts
+(Liu et al. 2025). These methods show that visual evidence
+complements language-based recognition, but primarily tar-
+get pinhole imagery. PanoTVP addresses ERP distortion and
+vocabulary mismatch by building its prompt bank from la-
+beled source regions transformed to reflect ERP geometry,
+with frozen target-class text as the semantic anchor.
+
+
+Figure 2: Overview of PanoTVP. During source-only training, ML-PDS constructs panorama-like source pairs and prompt views,
+TVPC learns text-anchored visual collaboration, and DCPA regularizes paired predictions. At inference, target panoramas are
+segmented using target class names and the fixed source prompt bank, without target-domain training.
+3
+Method
+3.1
+Problem Setup
+Let Ds = {(xi
+s, yi
+s)}Ns
+i=1 be a labeled pinhole dataset with
+vocabulary Cs. The target provides ERP panoramas Xt and
+vocabulary Ct, which may contain unseen or differently gran-
+ular classes. Under the source-only protocol, target images,
+annotations, pseudo-labels, and target-derived prompts are
+excluded from training and bank construction; the model
+learns only from Ds and segments Xt using Ct.
+PanoTVP uses a CLIP-based mask classifier: the decoder
+produces a normalized query embedding uq ∈Rd, and the
+frozen text encoder produces tc ∈Rd for each c ∈Ct. The
+standard logit is u⊤
+q tc; PanoTVP preserves it and adds a
+learned residual from labeled source regions.
+3.2
+Overview
+Figure 2 summarizes training and inference. ML-PDS sup-
+plies paired images and panorama-like bank views; TVPC re-
+trieves and integrates their evidence; DCPA regularizes struc-
+ture, query–prompt relations, and semantics across pairs.
+This coupling is intentional: the source-view family used
+to train mask features also determines the evidence stored
+in the bank, preventing segmentation and recognition from
+seeing inconsistent source geometry. Inference retains the
+segmenter, target text, fixed bank, and TVPC, with no target
+training or prompt mining.
+3.3
+Multi-Latitude Panoramic Distortion
+Synthesis
+Pinhole visual prompts lack latitude-dependent ERP distor-
+tion. In ERP, vertical intervals are uniform in latitude but
+spherical area scales with cos ℓ, so appearance deformation
+varies with latitude. RERP (Zheng et al. 2024) exposes OPS
+models to an ERP pattern and RGDA (Jiang et al. 2026)
+adds random Gaussian fields; ML-PDS instead uses explicit
+latitude bands so segmentation and TVPC bank views share
+a controlled panorama-like shape family. It is source-side
+augmentation, not target-camera estimation.
+Given labeled pinhole image xs and mask ys, ML-PDS
+generates a paired view
+(˜xs, ˜ys) = Tϕ(xs, ys),
+(1)
+where Tϕ is a latitude-conditioned perspective-to-ERP warp
+and ϕ = (ℓ, fh, b) contains camera latitude ℓ, horizontal field
+of view fh, and valid-region crop parameter b. We preserve
+aspect ratio and set the short edge to 640 pixels. We sample
+fh ∈{80◦, 90◦, 100◦} and ℓ∈{−30◦, −20◦, . . . , 30◦},
+with yaw fixed to zero, and construct the inverse map on a
+1280 × 2560 ERP work canvas. RGB values are sampled
+bilinearly, categorical masks use nearest-neighbor sampling,
+invalid image pixels are zeroed, and invalid labels receive
+ignore index 255. This interpolation split avoids creating
+nonexistent class ids while retaining smooth RGB warps.
+Image and label share the same sampled ϕ, preserving
+exact source-content correspondence across each pair. This is
+
+
+Figure 3: ML-PDS exposes source evidence to sampled ERP
+latitudes up to ±30◦.
+essential for DCPA: its structural and semantic terms should
+measure behavior under changed projection, not differences
+between independently warped instances. Applying the same
+view family to bank regions likewise keeps the deformation
+range of retrieved TVPC evidence aligned with the mask
+features it complements.
+Projection leaves an irregular valid footprint. ML-PDS
+finds its bounding box, expands it by a random factor in
+[1.05, 1.15], square-pads, and resizes to 640 × 640. If valid
+pixels occupy less than 0.45, parameters are resampled up to
+12 times and the best candidate is retained. Image and mask
+share the transform, keeping every generated pixel traceable
+to labeled source data.
+We use a curriculum because strong distortion can dis-
+rupt early category learning. Let ρ(t) be the fraction of
+pair slots containing a real ML-PDS view; inactive slots
+repeat the original image. We interpolate through (0, 0.25),
+(10k, 0.35), (30k, 0.70), (50k, 1.00), and (60k, 1.00), mov-
+ing from mostly recognizable source content to full paired-
+view exposure.
+ML-PDS has two coupled outputs: paired views train
+panorama-aware features, and their labeled regions popu-
+late the source bank. Without the second path, the segmenter
+would see ERP-like deformation while TVPC still retrieved
+pinhole evidence. ML-PDS is therefore prompt-view synthe-
+sis as well as image augmentation.
+3.4
+Text-Visual Prompt Collaboration
+TVPC is the core recognition module. Text can name an
+arbitrary class but does not show its local appearance, con-
+text, scale, or boundaries; labeled regions provide these cues.
+Because source and target vocabularies differ, a source pro-
+totype can also introduce bias. TVPC therefore follows one
+principle: text decides the queried class; source visuals pro-
+vide only a bounded description of its appearance.
+Source prompt bank. A frozen CLIP ViT-B/16 image en-
+coder maps object-focused and contextual crops from each
+source mask to normalized slots, ranked by source-side text
+alignment and representativeness. The full model uses ML-
+PDS-transformed candidates, while the matched geometry
+control uses original-view candidates; each bank is paired
+with its trained checkpoint. The bank remains fixed across tar-
+get images, so class adaptation comes from text-conditioned
+retrieval and the bounded residual rather than target-specific
+prototype mining. We retain at most eight slots for each of
+171 source classes, giving a 171 × 8 × 512 serialized bank
+of 3.48 MB including metadata. Target images never enter
+its construction. For each connected source mask region, we
+extract an object-focused crop and a wider context crop. We
+use tight, medium, and wide context scales and filter crops
+by source-mask purity. Medium and wide crops use purity
+thresholds relaxed by 0.05 and 0.10, respectively, with a
+minimum threshold of 0.50. We rank candidates within each
+class by a weighted sum of cosine similarity to the frozen
+class text and to the class visual centroid. The text term has
+weight 0.70 for thing classes and 0.45 for stuff classes. Slot
+selection retains both crop types when available.
+Let B = {(qa,j, ma,j, ηa,j)}, where qa,j is slot j of source
+class a, ma,j ∈{0, 1} denotes validity, and ηa,j records crop
+type and scale. We first summarize each source class by
+¯qa = Norm
+(︄∑︁
+j ma,jqa,j
+∑︁
+j ma,j
+)︄
+.
+(2)
+For each target class name c, the frozen text embedding tc
+retrieves semantically related source classes:
+Ak(c) = TopKa s(tc, ¯qa),
+(3)
+where s is cosine similarity and k = 5. Using the five
+nearest source centroids accommodates aliases and classes
+without exact source-name matches: a target “sofa” can re-
+trieve “couch”, and “traffic sign” can retrieve “stop sign”. All
+valid slots and their metadata from these retrieved classes are
+passed to PromptEncoder.
+Visual evidence aggregation. Let Ωc contain the valid
+slots from the retrieved classes. We summarize the retrieved
+slots using their normalized mean:
+vc = Norm
+⎛
+⎝1
+|Ωc|
+∑︂
+(a,j)∈Ωc
+qa,j
+⎞
+⎠.
+(4)
+A learnable PromptEncoder Fθ aggregates the text query and
+retrieved slots:
+hc = Norm
+(︁
+Fθ(tc, {(qa,j, ηa,j)}Ωc)
+)︁
+,
+(5)
+PromptEncoder uses text-conditioned pooling across crop
+scales and local/context types. Within each crop group,
+masked softmax weights the valid slots by text–slot cosine
+similarity at temperature 0.07. Learned scale weights com-
+bine the three crop scales, followed by a sigmoid gate over
+local and context summaries. The encoder masks missing
+groups and projects the concatenated text and visual sum-
+maries through a 1024o512o512 ReLU MLP. The mean vc
+determines whether the retrieved evidence is compatible,
+whereas hc learns how that evidence contributes to recogni-
+tion.
+Bounded text–visual collaboration. We treat the text–
+visual cosine as a source-only compatibility diagnostic rather
+
+
+mIoU
+Open mIoU
+Method
+#P
+S2D3D
+DenseP.
+M3D
+Avg.
+S2D3D
+DenseP.
+M3D
+Avg.
+OOOPS (Zheng et al. 2024)
+158.64
+44.50
+47.00
+31.20
+40.90
+49.51
+53.57
+32.50
+45.19
+ACD4OPS† (Jiang et al. 2026)
+-
+45.50
+49.10
+31.90
+42.17
+-
+-
+-
+-
+PanoTVP
+161.79
+46.72
+50.25
+32.92
+43.30
+50.88
+55.94
+39.13
+48.65
+Table 1: Overall mIoU and Open mIoU (%). Avg. is the mean over the three benchmarks. ACD4OPS† values are reported from
+the original paper; no public implementation is available, so its Open mIoU is unavailable.
+than a calibrated reliability probability, and use it only to
+continuously bound the visual residual:
+rc = s(tc, vc),
+gc = σ
+(︃rc −0.30
+0.05
+)︃
+,
+(6)
+with gc = 0 when Ωc is empty. The threshold 0.30 is the
+midpoint, and temperature 0.05 controls how gradually vi-
+sual evidence is admitted. Crucially, collaboration occurs at
+the classifier logit rather than by replacing the text prototype.
+For mask query uq,
+zq,c = u⊤
+q tc + λgc u⊤
+q hc,
+λ = 0.35.
+(7)
+The first term is the original open-vocabulary text logit
+and is never switched off. Because uq, tc, and hc are unit-
+normalized and gc ∈[0, 1], the magnitude of the visual con-
+tribution is at most λ. If Ωc is empty, gc = 0 and the classifier
+reduces exactly to text-only recognition. Otherwise, compat-
+ibility smoothly attenuates the residual without altering the
+text path.
+3.5
+Distortion-Consistent Prompt Adaptation
+DCPA regularizes the interaction between ML-PDS paired
+views and TVPC prompts. Standard segmentation supervi-
+sion alone does not ensure consistency in predicted struc-
+tures, query–prompt relations, or semantic outputs. This
+dependency is deliberate: ML-PDS supplies the origi-
+nal/distorted pairs, while TVPC supplies the prompt relations
+and collaborative logits on which DCPA operates.
+We organize DCPA into three complementary losses. For
+each valid original/distorted pair (o, d) ∈M, a compact
+mask signature ψ summarizes occupancy, variation, gradi-
+ents, and projection profiles. Structural consistency pre-
+serves this shape summary and adds boundary/thin-region
+supervision:
+Lstructure = wsig
+|M|
+∑︂
+(o,d)∈M
+SmoothL1(ψo, ψd) + wbtLbt.
+(8)
+The structural consistency loss serves as an auxiliary train-
+ing regularizer alongside the primary segmentation loss.
+For class-matched positive queries P, prompt consistency
+aligns the paired query means µo,c, µd,c and anchors the col-
+laborative prompt hc to frozen text tc and retrieved visual
+evidence vc:
+Lprompt = wpair
+|P|
+∑︂
+(o,d,c)∈P
+[1 −s(µo,c, µd,c)]
++ walign
+2|V|
+∑︂
+c∈V
+[2 −s(hc, tc) −s(hc, vc)].
+(9)
+Finally, semantic consistency compares view-level class dis-
+tributions independently of query order:
+Lsemantic =
+1
+2|M|
+∑︂
+(o,d)∈M
+[DKL(πo∥πd) + DKL(πd∥πo)] .
+(10)
+Together, these losses encourage stable recognition under
+controlled geometric deformation.
+The complete source-training objective groups these terms
+at the conceptual level:
+L = Lseg+αsLstructure+αpLprompt+αmLsemantic. (11)
+At inference, ML-PDS transformations and DCPA losses are
+not executed; only the learned segmenter, fixed source bank,
+and TVPC classifier are retained.
+4
+Experiments
+4.1
+Datasets and Evaluation Metrics
+We follow the OPS source-only protocol, training on
+COCOStuff-164k (Caesar, Uijlings, and Ferrari 2018) and
+evaluating on Stanford2D3D (Armeni et al. 2017), DenseP-
+ASS (Ma et al. 2021), and Matterport3D (Chang et al. 2017).
+These standard OPS benchmarks cover complementary in-
+door and outdoor panoramic settings. Stanford2D3D con-
+tains 1,413 indoor panoramas and 13 classes; its reported
+mIoU is the arithmetic mean of three independently evalu-
+ated folds. Table 2 omits beam and column for compactness
+because both are consistently absorbed into adjacent wall and
+ceiling regions; they remain included in mIoU. DensePASS
+contains 100 outdoor test panoramas and 19 street-scene
+classes. Matterport3D uses the standard 772-image indoor
+subset and 20 classes.
+We report both conventional mIoU and Open mIoU. Con-
+ventional mIoU requires exact agreement with the target
+label, whereas Open mIoU uses a WordNet-based soft-
+confusion matrix to credit semantically compatible predic-
+tions (Zhou et al. 2025). For Stanford2D3D, both metrics are
+independently computed on the three predefined folds and
+then averaged.
+4.2
+Implementation
+We train PanoTVP on public OOOPS (Zheng et al. 2024)
+with a ViT-B/16 backbone for 60k iterations at 640 × 640
+on four RTX 3090 GPUs, with eight samples per GPU.
+AdamW uses a 10−4 learning rate and weight decay, 0.01
+gradient clipping, and polynomial decay. Processed CLIP
+weights remain fixed except for the image positional em-
+bedding, optimized at 10−4; the segmentation-specific back-
+ground text embedding is also learned. The ML-PDS ratio
+
+
+Seen
+Unseen
+Overall
+Method
+Ceiling
+Chair
+Door
+Floor
+Sofa
+Table
+Wall
+Window
+Bookcase
+Board
+Clutter
+mIoU
+Open mIoU
+Close-Vocabulary
+Trans4PASS (Zhang et al. 2022b)
+81.8
+59.7
+54.6
+88.8
+34.6
+53.9
+68.1
+51.0
+51.1
+60.6
+37.9
+52.1
+–
+360BEV (Teng et al. 2024)
+82.7
+62.7
+58.8
+90.8
+45.2
+57.1
+71.1
+57.6
+55.5
+63.6
+39.9
+54.4
+–
+Open-Vocabulary
+SAN (Xu et al. 2023)
+66.5
+52.1
+45.0
+49.3
+31.8
+49.2
+50.0
+53.4
+39.6
+51.5
+10.7
+38.50
+39.50
+CAT-Seg (Cho et al. 2024)
+66.8
+51.4
+47.4
+50.7
+31.2
+47.5
+51.4
+53.5
+42.3
+51.6
+8.0
+38.60
+39.60
+OpenSeeD (Zhang et al. 2023)
+67.0
+51.6
+47.5
+50.0
+31.4
+47.1
+51.7
+53.6
+42.0
+51.8
+8.4
+38.70
+40.00
+OOOPS (Zheng et al. 2024)
+73.9
+54.3
+52.7
+87.0
+37.0
+47.5
+61.4
+55.7
+46.4
+52.1
+10.9
+44.50
+49.51
+ACD4OPS (Jiang et al. 2026)
+79.3
+54.5
+55.1
+88.7
+35.2
+47.7
+64.8
+57.4
+48.9
+52.6
+6.7
+45.50
+–
+PanoTVP
+80.5
+56.6
+51.9
+89.0
+37.7
+45.4
+64.6
+57.1
+47.1
+61.6
+16.0
+46.72
+50.88
+Table 2: Stanford2D3D per-class IoU and Open mIoU (%), grouped by source-taxonomy coverage and ordered within groups
+by decreasing WordNet relatedness. The best open-vocabulary result is bold, and the second-best is underlined.
+TVPC ML-PDS DCPA
+S2D3D
+DenseP.
+M3D
+Avg.
+44.50
+47.00
+31.20
+40.90
+✓
+45.95
+47.25
+31.58
+41.59
+✓
+✓
+45.72
+49.43
+31.49
+42.21
+✓
+✓
+✓
+46.72
+50.25
+32.92
+43.30
+Table 3: Cumulative ablation (mIoU, %). DCPA is defined
+only on TVPC+ML-PDS and therefore appears only in the
+complete configuration.
+Relation
+#
+Example t→s
+OOOPS
+Ours
+∆
+Exact
+19
+chair →chair
+52.15
+53.76
++1.61
+Alias
+4
+sofa →couch
+32.65
+34.21
++1.56
+Rel.
+26
+floor →carpet
+35.85
+38.79
++2.95
+Open
+3
+bathtub →sink
+14.70
+16.95
++2.25
+Table 4: Class IoU of full PanoTVP and OOOPS (Zheng et al.
+2024), macro-averaged by retrieval relation. Open denotes no
+mapped counterpart. ∆uses unrounded means.
+is 0.25/0.35/0.70/1.00/1.00 at 0/10k/30k/50k/60k iterations.
+TVPC uses k = 5, λ = 0.35, midpoint 0.30, and tempera-
+ture 0.05. We select checkpoints by COCO source-validation
+mIoU. PanoTVP adds 3.15M parameters to OOOPS. We use
+published ACD4OPS (Jiang et al. 2026) results and run all
+controlled analyses on OOOPS. ML-PDS and DCPA are
+training-only; target-vocabulary representations are cached
+for inference.
+4.3
+Main Results
+Table 1 reports PanoTVP mIoUs of 46.72, 50.25, and 32.92
+on Stanford2D3D, DensePASS, and Matterport3D, respec-
+tively, surpassing the reported ACD4OPS (Jiang et al. 2026)
+results by 1.22, 1.15, and 1.02 points. Its Open mIoU reaches
+50.88, 55.94, and 39.13 on the three benchmarks. Table 2
+reports the Stanford2D3D per-class results. Improvements
+concentrate on categories for which retrieved source evi-
+dence provides useful appearance or contextual cues, while
+taxonomy-sensitive categories remain challenging. Figure 4
+shows the corresponding spatial behavior. In the Matter-
+port3D examples, PanoTVP can resolve shelving and counter
+regions within areas represented more coarsely as furniture
+in the annotation, illustrating the finer vocabulary enabled by
+text-anchored recognition.
+4.4
+Ablation Studies
+Table 3 follows the components’ dependency order. TVPC
+improves all three datasets and raises average mIoU from
+40.90 to 41.59. ML-PDS increases it to 42.21, led by a
+2.18-point DensePASS gain despite slight indoor decreases.
+DCPA then yields the complete model and the best average,
+43.30. Because DCPA operates on ML-PDS pairs and TVPC
+prompts, the final row is the dependent full configuration, not
+an independent DCPA-only estimate.
+4.5
+Class-Wise Transfer Patterns
+Table 2 shows non-uniform transfer. Relative to OOOPS,
+PanoTVP improves board, ceiling, clutter, and wall by 9.5,
+6.6, 5.1, and 3.2 points, while table and door decrease by 2.1
+and 0.8 points. These outcomes separate effective transfer
+from evidence mismatch.
+Positive transfer occurs when retrieval provides compati-
+ble context or coherent surface cues. Board and clutter ben-
+efit from indoor context, consistent with Section 4.6, while
+ceiling and wall benefit from panorama-aware modeling of
+large ERP surfaces. This supports bounded visual evidence
+as a complement to text.
+Negative changes are consistent with appearance or
+prompt-granularity mismatch. Stanford2D3D table often de-
+notes office or classroom desks, whereas retrieved COCO
+regions mainly show household or dining tables, reducing
+IoU from 47.5 to 45.4. Better-matched Matterport3D tables
+improve from 23.9 to 27.6. For door, slots emphasize panels,
+textures, or handles, providing spatially incomplete evidence
+and reducing IoU from 52.7 to 51.9.
+These observations clarify that effective transfer depends
+
+
+Figure 4: Qualitative comparisons on three OPS benchmarks. Rows show RGB, OOOPS (Zheng et al. 2024), PanoTVP, and
+ground truth; red boxes mark differences. On Matterport3D, PanoTVP resolves shelving and counter within coarsely annotated
+furniture. ACD4OPS (Jiang et al. 2026) is omitted because no implementation is available.
+Dataset
+Training view
+Bank views
+Standard
+Equat.
+Mid
+Polar
+Seam
+Sph.
+S2D3D
+Single-lat. ERP Single-lat. ERP
+44.64
+41.51
+45.50
+35.30
+41.89
+44.37
+ML-PDS
+Single-lat. ERP
+46.08
+43.02
+46.79
+35.65
+43.35
+45.85
+ML-PDS
+ML-PDS
+46.67
+42.60
+46.72
+36.13
+43.49
+45.48
+DensePASS Single-lat. ERP Single-lat. ERP
+48.70
+44.26
+49.77
+50.32
+47.22
+47.82
+ML-PDS
+Single-lat. ERP
+49.47
+43.97
+51.72
+51.71
+48.18
+48.33
+ML-PDS
+ML-PDS
+50.25
+44.11
+52.09
+51.49
+48.37
+48.52
+M3D
+Single-lat. ERP Single-lat. ERP
+31.12
+27.25
+32.36
+22.88
+28.50
+30.84
+ML-PDS
+Single-lat. ERP
+31.74
+28.02
+32.66
+24.72
+28.15
+31.47
+ML-PDS
+ML-PDS
+32.92
+28.01
+33.31
+24.05
+29.15
+31.60
+Table 5: ML-PDS view coupling and panoramic robustness (mIoU, %); all rows use TVPC and full DCPA. Standard is full-
+image IoU; Equat./Mid/Polar cover |ℓ| ≤30◦, 30◦< |ℓ| ≤60◦, and |ℓ| > 60◦; Seam uses the outermost 5% width and Sph.
+cosine-latitude weighting.
+on appearance coverage and complete-instance evidence,
+motivating broader source coverage and context-aware slot
+selection while preserving target-independent bank construc-
+tion.
+4.6
+System Gains by Class Relation
+Table 4 groups 52 target entries by source relation. Full
+PanoTVP improves over OOOPS by 1.61, 1.56, 2.95, and
+2.25 points for Exact, Alias, Related, and Open, respectively.
+Gains beyond Exact show that the full system can improve
+recognition for classes without an identical source label. Ex-
+act classes may still be affected by appearance shift. The un-
+changed text logit and bounded gc modulate evidence without
+replacing the query.
+4.7
+ML-PDS Pathway and Panoramic Robustness
+Table 5 holds TVPC and full DCPA fixed. ML-PDS train-
+ing with a single-latitude bank gains 1.44/0.77/0.62 mIoU
+on S2D3D/DensePASS/M3D; extending ML-PDS to the
+bank adds 0.59/0.78/1.18. On DensePASS, equatorial IoU
+is nearly unchanged, while mid-latitude, polar, seam, and
+sphere-weighted IoU improve by 2.32/1.17/1.15/0.70 points,
+localizing gains beyond the equator.
+5
+Conclusion
+PanoTVP introduces source-only text–visual prompt collab-
+oration for OPS while preserving text as the semantic anchor.
+TVPC retrieves localized source evidence through a bounded
+residual; ML-PDS aligns segmentation training and bank
+construction with ERP geometry; and DCPA regularizes be-
+havior across paired source views. Gains on three bench-
+marks show that geometric adaptation and class-level vi-
+sual evidence are complementary. Broader prompt banks can
+better cover diverse appearances, while complete-instance
+evidence and context- and geometry-aware reasoning may
+improve boundaries and part–whole distinctions. Together,
+these results establish a practical path from pinhole supervi-
+sion to open panoramic recognition.
+
+
+Acknowledgments
+This research was supported in part by National Natural Sci-
+ence Foundation of China under Grant No. 62501221; in
+part by Zhejiang Provincial Natural Science Foundation of
+China under Grant No. LQN26F030023 and LR25F050003.
+The authors acknowledge the Supercomputing Center of
+Hangzhou Dianzi University for providing computing re-
+sources.
+References
+Aravanis, T.; Stojnić, V.; Psomas, B.; Komodakis, N.; and
+Tolias, G. 2026. Retrieve and Segment: Are a Few Examples
+Enough to Bridge the Supervision Gap in Open-Vocabulary
+Segmentation? In IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, 27621–27632.
+Armeni, I.; Sax, S.; Zamir, A. R.; and Savarese, S. 2017.
+Joint 2D-3D-Semantic Data for Indoor Scene Understanding.
+arXiv preprint arXiv:1702.01105.
+Barsellotti, L.; Amoroso, R.; Baraldi, L.; and Cucchiara, R.
+2024. FOSSIL: Free Open-Vocabulary Semantic Segmenta-
+tion Through Synthetic References Retrieval. In IEEE/CVF
+Winter Conference on Applications of Computer Vision,
+1464–1473.
+Caesar, H.; Uijlings, J.; and Ferrari, V. 2018. COCO-Stuff:
+Thing and Stuff Classes in Context. In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion, 1209–1218.
+Chamseddine, M.; Stricker, D.; and Rambach, J. 2027.
+PanoSAMic: Panoramic Image Segmentation from SAM
+Feature Encoding and Dual View Fusion. In International
+Conference on Pattern Recognition, 607–622.
+Chang, A.; Dai, A.; Funkhouser, T.; Halber, M.; Nießner, M.;
+Savva, M.; Song, S.; Zeng, A.; and Zhang, Y. 2017. Mat-
+terport3D: Learning from RGB-D Data in Indoor Environ-
+ments. In International Conference on 3D Vision, 667–676.
+Cho, S.; Shin, H.; Hong, S.; Arnab, A.; Seo, P. H.; and Kim,
+S. 2024. CAT-Seg: Cost Aggregation for Open-Vocabulary
+Semantic Segmentation. In IEEE Conference on Computer
+Vision and Pattern Recognition, 4113–4123.
+Coors, B.; Condurache, A. P.; and Geiger, A. 2018.
+SphereNet: Learning Spherical Representations for Detec-
+tion and Classification in Omnidirectional Images. In Euro-
+pean Conference on Computer Vision, 525–541.
+Eder, M.; Shvets, M.; Lim, J.; and Frahm, J.-M. 2020. Tan-
+gent Images for Mitigating Spherical Distortion. In IEEE
+Conference on Computer Vision and Pattern Recognition,
+12423–12431.
+Feng, C.; Zhong, Y.; Jie, Z.; Chu, X.; Ren, H.; Wei, X.; Xie,
+W.; and Ma, L. 2022. PromptDet: Towards Open-vocabulary
+Detection Using Uncurated Images. In European Conference
+on Computer Vision, 701–717.
+Ghiasi, G.; Gu, X.; Cui, Y.; and Lin, T.-Y. 2022. Scaling
+Open-Vocabulary Image Segmentation with Image-Level La-
+bels. In European Conference on Computer Vision, 540–557.
+Jia, M.; Tang, L.; Chen, B.-C.; Cardie, C.; Belongie, S.;
+Hariharan, B.; and Lim, S.-N. 2022. Visual Prompt Tuning.
+In European Conference on Computer Vision, 709–727.
+Jiang, J.; Zhao, S.; Zhu, J.; Li, M.; Chen, X.; and Yao, H.
+2026.
+Augmenting and Contrasting Distortion for Open
+Panoramic Segmentation. Science China Information Sci-
+ences, 69(3): 132108.
+Li, B.; Weinberger, K. Q.; Belongie, S.; Koltun, V.; and
+Ranftl, R. 2022. Language-Driven Semantic Segmentation.
+In International Conference on Learning Representations.
+Li, X.; Wu, T.; Qi, Z.; Wang, G.; Shan, Y.; and Li, X. 2023.
+SGAT4PASS: Spherical Geometry-Aware Transformer for
+PAnoramic Semantic Segmentation. In International Joint
+Conference on Artificial Intelligence, 1125–1133.
+Liang, F.; Wu, B.; Dai, X.; Li, K.; Zhao, Y.; Zhang, H.; Zhang,
+P.; Vajda, P.; and Marculescu, D. 2023. Open-Vocabulary
+Semantic Segmentation with Mask-Adapted CLIP. In IEEE
+Conference on Computer Vision and Pattern Recognition,
+7061–7070.
+Liu, Y.; Yin, Y.; Jing, C.; Zhu, M.; Chen, H.; Xi, Y.; Feng,
+B.; Wang, H.; Li, S.; and Shen, C. 2025. Unified Open-World
+Segmentation with Multi-Modal Prompts. In IEEE/CVF In-
+ternational Conference on Computer Vision, 21557–21567.
+Lüddecke, T.; and Ecker, A. 2022.
+Image Segmentation
+Using Text and Image Prompts.
+In IEEE Conference on
+Computer Vision and Pattern Recognition, 7076–7086.
+Ma, C.; Zhang, J.; Yang, K.; Roitberg, A.; and Stiefelhagen,
+R. 2021. DensePASS: Dense Panoramic Semantic Segmen-
+tation via Unsupervised Domain Adaptation with Attention-
+Augmented Context Exchange. In IEEE International Intel-
+ligent Transportation Systems Conference, 2766–2772.
+Radford, A.; Kim, J. W.; Hallacy, C.; Ramesh, A.; Goh, G.;
+Agarwal, S.; Sastry, G.; Askell, A.; Mishkin, P.; Clark, J.;
+Krueger, G.; and Sutskever, I. 2021. Learning Transferable
+Visual Models From Natural Language Supervision. In Pro-
+ceedings of the 38th International Conference on Machine
+Learning, volume 139 of Proceedings of Machine Learning
+Research, 8748–8763. PMLR.
+Shen, Z.; Lin, C.; Liao, K.; Nie, L.; Zheng, Z.; and Zhao, Y.
+2022. PanoFormer: Panorama Transformer for Indoor 360
+Depth Estimation. In European Conference on Computer
+Vision, 195–211.
+Su, Y.-C.; and Grauman, K. 2017. Learning Spherical Con-
+volution for Fast Features from 360 Imagery. In Advances in
+Neural Information Processing Systems.
+Sun, C.; Sun, M.; and Chen, H.-T. 2021. HoHoNet: 360
+Indoor Holistic Understanding with Latent Horizontal Fea-
+tures. In IEEE Conference on Computer Vision and Pattern
+Recognition, 2573–2582.
+Tateno, K.; Navab, N.; and Tombari, F. 2018. Distortion-
+Aware Convolutional Filters for Dense Prediction in
+Panoramic Images. In European Conference on Computer
+Vision, 732–750.
+Teng, Z.; Zhang, J.; Yang, K.; Peng, K.; Shi, H.; Reiß, S.;
+Cao, K.; and Stiefelhagen, R. 2024. 360BEV: Panoramic
+Semantic Mapping for Indoor Bird’s-Eye View. In IEEE
+Winter Conference on Applications of Computer Vision, 372–
+381.
+
+
+Xu, J.; De Mello, S.; Liu, S.; Byeon, W.; Breuel, T.; Kautz,
+J.; and Wang, X. 2022. GroupViT: Semantic Segmentation
+Emerges from Text Supervision. In IEEE Conference on
+Computer Vision and Pattern Recognition, 18113–18123.
+Xu, M.; Zhang, Z.; Wei, F.; Hu, H.; and Bai, X. 2023. Side
+Adapter Network for Open-Vocabulary Semantic Segmenta-
+tion. In IEEE Conference on Computer Vision and Pattern
+Recognition, 2945–2954.
+Zhang, H.; Li, F.; Zou, X.; Liu, S.; Li, C.; Yang, J.; and
+Zhang, L. 2023. A Simple Framework for Open-Vocabulary
+Segmentation and Detection. In International Conference on
+Computer Vision, 1020–1031.
+Zhang, J.; Ma, C.; Yang, K.; Roitberg, A.; Peng, K.; and
+Stiefelhagen, R. 2022a. Transfer Beyond the Field of View:
+Dense Panoramic Semantic Segmentation via Unsupervised
+Domain Adaptation. IEEE Transactions on Intelligent Trans-
+portation Systems, 23(7): 9478–9491.
+Zhang, J.; Yang, K.; Ma, C.; Reiß, S.; Peng, K.; and Stiefel-
+hagen, R. 2022b. Bending Reality: Distortion-Aware Trans-
+formers for Adapting to Panoramic Semantic Segmentation.
+In IEEE Conference on Computer Vision and Pattern Recog-
+nition, 16896–16906.
+Zhao, Z.; Li, X.; Shi, L.; Imanpour, N.; and Wang, S.
+2025. DPSeg: Dual-Prompt Cost Volume Learning for Open-
+Vocabulary Semantic Segmentation. In IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition, 25346–
+25356.
+Zheng, J.; Liu, R.; Chen, Y.; Peng, K.; Wu, C.; Yang, K.;
+Zhang, J.; and Stiefelhagen, R. 2024. Open Panoramic Seg-
+mentation. In European Conference on Computer Vision,
+164–182.
+Zheng, X.; Pan, T.; Luo, Y.; and Wang, L. 2023a. Look at the
+Neighbor: Distortion-Aware Unsupervised Domain Adapta-
+tion for Panoramic Semantic Segmentation. In International
+Conference on Computer Vision, 18641–18652.
+Zheng, X.; Zhu, J.; Liu, Y.; Cao, Z.; Fu, C.; and Wang, L.
+2023b. Both Style and Distortion Matter: Dual-Path Unsu-
+pervised Domain Adaptation for Panoramic Semantic Seg-
+mentation. In IEEE Conference on Computer Vision and
+Pattern Recognition, 1285–1295.
+Zhong, Y.; Yang, J.; Zhang, P.; Li, C.; Codella, N.; Li, L. H.;
+Zhou, L.; Dai, X.; Yuan, L.; Li, Y.; and Gao, J. 2022. Region-
+CLIP: Region-Based Language-Image Pretraining. In IEEE
+Conference on Computer Vision and Pattern Recognition,
+16772–16782.
+Zhou, H.; Qi, L.; Shen, T.; Huang, H.; Yang, X.; Li, X.; and
+Yang, M.-H. 2025. Rethinking Evaluation Metrics of Open-
+Vocabulary Segmentation.
+IEEE Transactions on Pattern
+Analysis and Machine Intelligence, 47(8): 6780–6796.
+Zhou, K.; Yang, J.; Loy, C. C.; and Liu, Z. 2022a. Conditional
+Prompt Learning for Vision-Language Models.
+In IEEE
+Conference on Computer Vision and Pattern Recognition,
+16795–16804.
+Zhou, K.; Yang, J.; Loy, C. C.; and Liu, Z. 2022b. Learning to
+Prompt for Vision-Language Models. International Journal
+of Computer Vision, 130(10): 2337–2348.
