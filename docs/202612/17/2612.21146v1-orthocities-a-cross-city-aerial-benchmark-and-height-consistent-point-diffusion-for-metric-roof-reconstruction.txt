@@ -1,0 +1,4360 @@
+OrthoCities: A Cross-City Aerial Benchmark and
+Height-Consistent Point Diffusion for Metric Roof Reconstruction
+Youssef Korny1
+Han-Gyeol Kim2
+Changhyun Lee2
+Gunho Sohn1
+1York University
+2TelePIX
+{ykorny, gsohn}@yorku.ca
+{khanai, lch0226}@telepix.net
+Newtown, Wellington:
+571 buildings
+0
+10
+height (m)
+aerial image
+ours, 3D
+Figure 1. From one aerial image and building masks, OrthoDiT generates every roof of a Wellington neighborhood as a metric point cloud.
+Top: crops with their masks. Right: the image and OrthoDiT’s points for the boxed block (walls drawn down for display).
+Abstract
+Monocular reconstruction of metric LoD2 roofs is vital for
+urban digital twins, yet it lacks multi-city benchmarks and
+faces a vertical scale gap between building elevation (me-
+ters) and roof relief (decimeters). We introduce OrthoC-
+ities, a cross-city benchmark that pairs centimeter nadir
+orthophotos with registered metric LoD2 roof surfaces for
+487,332 buildings in 12 cities across 5 countries, standard-
+ized from heterogeneous municipal sources into a common
+metric frame. It defines region-disjoint splits, an unseen-city
+protocol, and decoupled metrics for height, surface shape,
+facet orientation and realism, and evaluates four adapted
+depth regressors and a point diffusion baseline. We further
+propose OrthoDiT, a height-consistent point diffusion model:
+a height-supervised upsampler places the roof at its metric
+elevation, while a point denoiser generates the relief above
+an eave datum and learns the upsampler’s heights through
+a height-consistency loss. OrthoDiT reaches a height er-
+ror comparable to depth foundation models (0.66 m), the
+best F1@25 cm (0.705) and orientation error (3.3◦), and an
+order-of-magnitude lower KID, preserving the sharp facets
+that regressors smooth away. Controlled experiments sug-
+gest that geographic diversity improves generalization to
+unseen cities more than additional samples at a fixed bud-
+get, and a small experiment that OrthoDiT, being generative,
+can be extended to tasks such as roof completion or poten-
+tially denoising. Code, data, and benchmark will be released
+shortly, and this preprint will be updated accordingly.
+1. Introduction
+Reconstructing city-scale 3D buildings at Level of Detail
+2 (LoD2) [14], with planar roof facets, sharp ridges, and
+eaves, is foundational to urban digital twins, solar energy
+modeling, and microclimate simulation [46, 52]. While exist-
+ing 3D building corpora pair airborne laser scanning (ALS)
+with LoD2 meshes [20, 68, 70], none links this geometry to
+high-resolution aerial imagery. Consequently, despite the
+wide availability of overhead imagery, reconstructing metric
+3D roofs from a single monocular view remains an open
+problem.
+Existing remote sensing benchmarks [7, 66] focus on
+satellite elevation estimation, where coarse resolution (30–
+1
+arXiv:2612.21146v1  [cs.CV]  13 Dec 2026
+
+
+50 cm GSD), off-nadir tilt, and shadows obscure decimeter
+roof morphology [27]. Municipal aerial orthophotos pro-
+vide centimeter detail (5–10 cm GSD), yet learning metric
+3D roofs from them faces three core obstacles: (1) Data
+and representation gaps: Because large LoD2 corpora lack
+registered imagery [20] and standard aerial mosaics ex-
+hibit perspective lean [15], prior single-image roof gener-
+ators [26, 64] are confined to synthetic, scale-normalized
+cubes without physical elevation. Moreover, multi-stage
+pipelines like GeoPriorPC [26] require full-dataset Stable
+Diffusion inference, making them prohibitive at city scale
+(we thus compare on its native benchmark in Sec. 5.4).
+(2) Vertical scale mismatch: Building heights span tens of
+meters, whereas roof structures span decimeters. Dense
+height regressors [9, 74] estimate global elevation well, but
+their continuous rasters blur step edges and round sharp
+eaves into domes. (3) Cross-city domain shifts: Roof ty-
+pology varies widely across regions, from steep European
+gables to low-pitched North American hip roofs [2].
+To address these challenges, we introduce OrthoCities,
+a benchmark of 487,332 buildings across 12 cities and 5
+countries on four continents (Europe, North America, Africa,
+and Oceania; excluding Asia, Latin America, and dense
+high-rise cores). Our curation pipeline (Sec. 3) standardizes
+disparate municipal surveys into uniform 48 × 48 m2 metric
+crops, pairing nadir orthophotos with registered, ground-
+anchored LoD2 roof surfaces. This unified corpus enables
+zero-shot cross-city evaluation under region-disjoint splits,
+an unseen-city protocol, and decoupled metrics for elevation
+(MAE), surface shape (F1@25 cm), facet slope (orientation
+error), and structural realism (KID).
+We further propose OrthoDiT, a metric point diffusion
+model that bridges the vertical scale gap to reconstruct dense
+3D roofs from single aerial crops (Fig. 1). Our key insight is
+to decouple global elevation from local roof geometry: dense
+height supervision reliably anchors metric position, while
+point diffusion preserves planar facets, sharp ridges, and step
+edges. Specifically, OrthoDiT decodes DINOv2 features into
+height-supervised 0.5 m feature maps that condition a Point-
+DiT denoiser to model roof relief above a local datum. Dur-
+ing training, a height-consistency loss aligns the denoised
+points with the predicted height map, teaching the generator
+geometrically consistent relief; at inference, the height map
+simply sets a scalar vertical offset. Across twelve cities,
+OrthoDiT outperforms point generators [64] and adapted
+depth foundation models [9, 74], reaching an F1@25 cm of
+0.705, reducing facet orientation error to 3.3◦, and cutting
+KID by an order of magnitude. Beyond image-conditioned
+reconstruction, a brief fine-tuning experiment shows that
+OrthoDiT can also complete roof point clouds from sparse
+points without imagery (Sec. 5.7). Finally, controlled scaling
+experiments show that under a fixed budget, geographic di-
+versity drives unseen-city generalization far more effectively
+than adding instances from fewer regions. In summary, we
+contribute: (1) OrthoCities, a multi-continent corpus pair-
+ing centimeter orthophotos with metric LoD2 roofs; (2) a
+decoupled cross-city evaluation protocol; (3) OrthoDiT, a
+height-consistent point diffusion model for metric roof re-
+construction; and (4) empirical insights showing that city
+diversity is critical to zero-shot 3D generalization.
+2. Related Work
+Building and roof datasets.
+As summarized in Tab. 1,
+existing building benchmarks fall into three categories,
+none pairing multi-city optical imagery with metric 3D
+roofs.
+First, large-scale 3D corpora pair airborne laser
+scanning (ALS) point clouds with LoD2 models, wire-
+frames, or meshes for millions of buildings across con-
+tinents [19, 20, 46, 68, 70], but lack co-registered opti-
+cal imagery. Second, overhead image benchmarks either
+store elevation as localized 2.5D DSM rasters and building
+heights [5, 7, 28, 45, 73], or delineate structures through 2D
+footprints and roof graphs [4, 39, 54, 66, 67]. Third, the
+few datasets combining imagery with 3D roofs lack scale or
+realism: the ISPRS benchmark [52] spans only a few test
+tiles, ZRG [11] is restricted to local drone flights, and the
+synthetic corpus of Ren et al. [50] relies on uncalibrated
+procedural height rules. Scaling real aerial pairs has been
+hindered by the radial perspective lean of conventional ortho-
+mosaics, which displaces elevated roofs from their cadastral
+footprints. OrthoCities fills this gap with a standardized,
+multi-national benchmark of centimeter nadir orthophotos
+and registered, metric LoD2 roofs across 12 cities.
+Height and roof reconstruction from images.
+Classi-
+cal LoD2 pipelines reconstruct polyhedral roofs from air-
+borne LiDAR [25, 60], optionally fused with optical im-
+agery [23, 59], and thus require LiDAR or a precom-
+puted DSM [55] at test time.
+From a single image,
+monocular height estimators regress continuous DSMs via
+encoder-decoders [13, 34, 38, 62], height-bin classification-
+regression [9], synthetic domain adaptation [61], fine-tuned
+foundation models [18, 43, 74], or conditional diffusion [10].
+When adapted and lifted to 3D points, depth foundation mod-
+els capture gross elevation well, but their continuous rasters
+blur step boundaries and smooth sharp eaves into domes, los-
+ing crisp multi-planar facets. Meanwhile, off-nadir methods
+estimate cross-city building heights only as flat-roofed LoD1
+prisms [27, 29, 56, 67], while structured pipelines largely
+recover LoD2 geometry as 2D graphs, wireframes, or poly-
+gons [1, 3, 8, 35, 42, 57, 77, 78]. Closer to our work, other
+monocular methods segment planar 3D roof sections [33],
+fit 3D roof meshes [2, 75], or predict roof point clouds [51].
+Single-image point diffusion models such as AIM2PC [64]
+and GeoPriorPC [26] denoise coordinates directly in 3D,
+but operate only within synthetic, scale-normalized cubes
+without physical elevation; moreover, GeoPriorPC requires
+2
+
+
+Dataset
+Imagery
+3D roof target
+Metric
+Buildings
+RoofN3D [70]
+–
+ALS, roof models
+✓
+–
+Building3D [68]
+–
+ALS, wireframes
+✓
+160k
+BuildingWorld [20]
+–
+ALS, LoD2 meshes
+✓
+5M
+3DBAG [46]
+–
+LoD1.2–2.2 models
+✓
+10M
+US3D [7]
+satellite
+DSM raster
+✓
+–
+SpaceNet [66]
+satellite
+2D footprints
+–
+800k
+BONAI [67]
+off-nadir aerial
+2D roofs, offsets
+–
+269k
+Ren et al. [50]
+aerial
+roof meshes
+–
+2.5k
+ZRG [11]
+drone
+3D wireframes
+✓
+22k
+OrthoCities
+nadir aerial
+roof point clouds
+✓
+487k
+Table 1. OrthoCities against building datasets without imagery (top)
+and with imagery but 2D/2.5D or synthetic 3D labels (middle).
+intermediate surface-normal supervision unavailable in het-
+erogeneous cadastres. We therefore benchmark raster re-
+gressors (HTC-DC Net, RS3DAda, Depth Anything V2, and
+Marigold V2) alongside the point generator AIM2PC on
+single buildings in meters.
+Point cloud diffusion.
+Diffusion models generate 3D point
+clouds [32, 76, 79] and reconstruct them from a single image
+by prepending visual tokens [40] or projecting 2D features
+onto noisy points via camera geometry [12, 36, 65]. In ur-
+ban modeling, diffusion completes corrupted roof height
+maps from point data [31], while building point diffusion
+models [26, 64, 69] generate shapes strictly within scale-
+normalized cubes, leaving metric elevation unaddressed. Re-
+cent works also guide diffusion training with structural con-
+straints: geometric losses on predicted clean samples shape
+human motion [63], 3D priors regularize single-image point
+diffusion [22], and coupled diffusion processes fuse recon-
+struction with a shape prior [72]. Building on both lines of
+work, OrthoDiT conditions a Point-DiT denoiser [21, 37, 44]
+on sub-meter features from its height-supervised upsampler
+via orthographic projection. Rather than relying on a fixed
+external prior, our height-consistency loss supervises the
+predicted clean points using the model’s own metric height
+map, learned jointly with the generator. To our knowledge,
+OrthoDiT is the first model to generate metric-scale roof
+point clouds from real aerial images across multiple cities.
+3. The OrthoCities Benchmark
+Unlike the corpora of Tab. 1, which lack imagery or store
+elevation as 2.5D rasters or unscaled synthetic primitives,
+OrthoCities provides for every building a standardized or-
+thophoto crop, an aligned instance mask and a metric 3D
+roof point cloud anchored at ground level (Fig. 2).
+3.1. Data Sources and Heterogeneity
+The corpus spans twelve metropolitan regions across Canada,
+South Africa, New Zealand, Germany, and Switzerland
+(Fig. 2, right), on four continents (North America, Africa,
+Oceania, and Europe), capturing diverse architectural tra-
+ditions, climatic roof styles, and urban densities. Asia and
+Latin America are not represented, and dense high-rise dis-
+tricts are not covered: buildings taller than 30 m are excluded
+from training and evaluation, every footprint must lie within
+14 m of its centroid, and per-region caps keep dense commer-
+cial districts from dominating a city (Sec. A.2). Ground-truth
+LoD2 geometries come from two streams: municipal models
+aggregated by BuildingWorld [20] for Calgary, Edmonton,
+Montr´eal, Cape Town, and Wellington, and open government
+cadastre from North Rhine-Westphalia, swisstopo, and the
+City of Zurich for the remaining European centers.
+Corresponding optical imagery is gathered from seven
+public aerial survey programs at native resolutions between 5
+and 10 cm GSD (Tab. S1). These collections encompass both
+true orthophotos (seven cities), where building lean is pho-
+togrammetrically eliminated, and conventional orthomosaics
+(five cities), where perspective projection causes elevated
+structures to lean radially away from their nadir footprints.
+To prevent structural mismatch from urban redevelopment,
+each CAD model is matched to the closest flight campaign:
+image and model years agree within one year in every city
+except Calgary (three years), and only a minority of Cape
+Town and North Rhine-Westphalia buildings has larger gaps.
+3.2. Multimodal Standardization Pipeline
+Raw municipal assets cannot be combined directly due to
+mismatched native resolutions (5–10 cm), coordinate datums,
+and flight epochs. We design a unified pipeline that canoni-
+calizes these heterogeneous sources into a consistent spatial
+and metric representation. For each candidate building in
+the municipal cadastre, we extract a north-up 48 × 48 m2
+aerial crop centered on the footprint centroid (resampled to
+12.5 cm/pixel) and segment its roof mask with SAM2.1 [49],
+prompted with the bounding box of its footprint and keeping
+the candidate that best matches the footprint (mask strategies
+compared in Sec. A.3). To ensure clean learning targets,
+we prune invalid CAD meshes, discard structures with a
+footprint area < 20 m2, and keep only footprints whose ver-
+tices lie within 14 m of their centroid; this radius bound
+ensures that any building rotated within our 32 × 32 m2
+evaluation window retains an isotropic safety margin of at
+least 2 m inside the crop. To resolve georeferencing drift
+between models and images [24], we register every CAD
+model to its image by maximizing cross-correlation against
+the SAM2 mask over a ±8 m search window, pruning pairs
+with post-registration IoU < 0.5 or a shift beyond a per-city
+cap (registration accuracy in Sec. A.4).
+Every sample in OrthoCities retains its underlying reg-
+istered LoD2 CAD mesh, allowing practitioners to extract
+closed meshes, wireframes, or continuous elevation rasters in
+the same coordinate frame. For our benchmark, we represent
+roofs as surface point clouds, which naturally capture multi-
+level structures and intersecting pitches without imposing a
+fixed polygon topology. We sample 10,000 surface points
+with their CAD face normals (Sec. A.5) and canonicalize
+3
+
+
+IoU 0.75 →0.99
+Calgary, 12.5 cm
+LoD2 model
+10,000 points
+Calgary
+Edmonton
+Montréal
+Cape Town
+Cologne
+Düsseldorf
+Dortmund
+Münster
+Bonn
+Basel
+Zurich
+Wellington
+SAM2 mask
+LoD2 footprint
+registered footprint
+true ortho
+conventional ortho
+flat roofs
+130k, 1% flat
+92k, 15% flat
+31k, 5% flat
+112k, 19% flat
+18k, 34% flat
+14k, 32% flat
+27k, 29% flat
+14k, 29% flat
+8k, 25% flat
+17k, 11% flat
+14k, 11% flat
+10k, 12% flat
+Figure 2. OrthoCities at a glance. Left: a Calgary crop with its SAM2 mask, the LoD2 footprint before (dashed) and after (solid) registration,
+and the sampled roof points. Right: one building per city and its building count by orthophoto type (flat roofs hatched).
+them into a local metric frame:
+x′ = x −cx
+s
+,
+y′ = y −cy
+s
+,
+z′ = z −zg
+s
+,
+(1)
+where (cx, cy) is the footprint centroid, zg is terrain ground
+elevation, and s = 16 m is a fixed dataset-wide isotropic
+scaling factor. This formulation preserves true roof slopes
+while anchoring z′ = 0 at ground level, so that vertical
+predictions are physical meters above terrain.
+3.3. Task Formulation and Evaluation Protocols
+Task.
+Given a nadir image and a building mask, a method
+reconstructs the roof surface in the metric frame of Eq. (1).
+The input is a 32×32 m crop (256×256 pixels) centered on
+the mask, given as a soft probability map; terrain elevation
+and building height are withheld, so absolute height must be
+inferred together with shape, and the footprint is not an input:
+it only prompts and selects the mask and fixes the evaluation
+frame. Every prediction, whether points, a mesh, polygons
+or a height field, is resampled to 10,000 surface points with
+the reference sampler, and any post-processing may use only
+the method’s own outputs and the mask (Sec. B.1).
+Splits and protocols.
+Roofs range from low-pitch hips in
+Cape Town and Edmonton to steep gables in the European
+cities, and 13.7 % are flat (relief < 10 cm; Fig. 2, right).
+As three cities hold 68.4 % of the buildings, all metrics are
+averaged over cities. To prevent leakage through shared
+flight dates, sensors and local styles, the splits follow 1–
+1.5 km tiles (2,672 in total) with a 48 m buffer between splits,
+giving 462,091 training, 13,848 validation and 11,269 test
+buildings. P1 (in-distribution) trains on all 12 cities and
+tests on held-out tiles of the same cities. P2 (cross-city)
+removes Cape Town from training and validation and tests
+on 10 buildings from each of its 397 regions. Cape Town’s
+heights lie within those of the other cities, so P2 measures
+transfer to an unseen city, not to unseen heights; its cost is
+measured on the P1 Cape Town roofs (city choice and cost
+in Sec. B.2).
+3.4. Decoupled Evaluation Metrics
+A global Chamfer distance mixes a vertical offset with sur-
+face shape, so we score absolute height, surface shape, facet
+orientation and population realism separately; Sec. B.3 gives
+the full definitions, shows that each metric responds to the
+error it targets, and justifies the 25 cm threshold.
+Height.
+The mean absolute error (MAE) between the area-
+weighted mean heights of the predicted points ˆP and the
+reference points P, in world coordinates and without align-
+ment, with the errors at the eaves (10th percentile of z) and
+the ridge (90th percentile).
+Shape (F1@25 cm).
+To separate shape from vertical bias,
+the prediction is first shifted vertically onto the reference,
+d∗= arg min
+d
+CD
+(︁ˆP + d ez, P
+)︁
+,
+(2)
+with CD the bidirectional Chamfer distance, found by a 1D
+grid search. On the aligned clouds, F1 is the harmonic mean
+of precision and recall at τ = 25 cm. F1 measures whether
+points lie near the reference surface; the orientation error
+and KID capture facet planarity and ridge sharpness.
+Orientation.
+Roof pitch and facet direction are scored in-
+dependently of position by the orientation distance between
+unit normals,
+Dor = 1
+2
+[︁
+δ( ˆ
+N, N) + δ(N, ˆ
+N)
+]︁
+,
+(3)
+where δ(A, B) is the mean angle from each normal in A to
+its nearest in B; predicted normals come from local PCA
+over 16 neighbors, reference normals from the mesh faces.
+Realism (KID).
+To penalize mode collapse and over-
+smoothed average roofs, we compute the KID (×103) [6]
+between the predicted and reference test roofs on the 256-d
+pre-logit features of a PointNet++ [47] pretrained on Model-
+Net40 [71], with a cubic kernel. Each roof enters as 1,024
+uniformly drawn points, median-centered and divided by
+one fixed radius: with the usual farthest-point samples in the
+unit sphere, a few stray points set the input and 2 % floaters
+score a higher KID than a flat roof (1845 vs. 1355; analysis
+in Sec. B.4). The encoder never saw a roof and the centering
+removes position and height, so KID compares roof shapes;
+random training roofs from other neighbourhoods score 7.1
+(test-region roofs: −0.1), so conditional entries can score
+lower.
+4
+
+
+F
+D̂
+H
+D
+F
+DINOv2
+ViT-B/14
+conv
+head
+Point-DiT
+×L̂
+x0 from Point-DiT
+penalised gap̂
+H, held fixed
+DDIM
+step
+base
+height
+self-attention
+cross-attention
+MLP
+RGB + mask M
+g
+xT (noise)̂
+x0
+x0
+lookup at each point's (x, y)
+cross-attention + lookup
+adaLN-Zero (with t)
+Inside one Point-DiT block
+xt (noisy points)
+tokens
+F, D read at
+each point's (x, y)
+adaLN-Zero from t, g
+next
+block
+Height consistency loss (training only)
+x
+y
+z
+z only,
+t < 200
+hc = λc
+Nσh
+N
+∑
+i = 1
+|̂ z0, i −sg[̂H] (sg[π(̂x0, i)]) |
+Figure 3. Overview of OrthoDiT, with its outputs for one building. A fine-tuned DINOv2 maps the crop and mask M to tokens F and an
+embedding g; a convolutional head upsamples F to features D and a 0.5 m height map ˆH. The Point-DiT denoises xT , and a base height
+read from ˆH places the cloud. Bottom: one of its L blocks (left) and the height-consistency loss against a fixed ˆH (right).
+4. Method: OrthoDiT
+Given a nadir aerial crop I (32 × 32 m at 12.5 cm GSD)
+and an aligned instance mask M, OrthoDiT reconstructs the
+3D roof surface as a point cloud x ∈RN×3 (N = 10,000)
+in canonical metric coordinates (Fig. 3). So that tens of
+meters of building height do not drown decimeter relief,
+we decouple elevation [80] into two pathways: a convo-
+lutional upsampler decodes denser features under metric
+height supervision, while a Point Diffusion Transformer
+(Point-DiT) models fine roof relief relative to a local base
+datum. A height-consistency loss ties the two together dur-
+ing training; at inference, the height map only places the
+generated relief at its absolute elevation.
+4.1. Image Encoder and Convolutional Upsampler
+Encoder.
+A DINOv2 ViT [41], fine-tuned end to end to
+adapt foundation features to overhead geometry, encodes the
+crop at 1 m per patch. Features from intermediate layers are
+combined with the building mask and projected into spatial
+tokens F ∈RC×32×32 and a global conditioning embedding
+g ∈RC, where C matches the denoiser width.
+Convolutional upsampler.
+Rather than querying coarse
+1 m patch tokens, a lightweight upsampler with pixel shuf-
+fle [58] decodes F into height-supervised 0.5 m features D
+(64×64), which condition the point denoiser and predict the
+metric height above ground ˆH and the building occupancy
+ˆO. Unlike depth regressors, which predict at full image reso-
+lution, ˆH is deliberately coarse: it captures the roof’s overall
+elevation and leaves the fine relief to the denoiser.
+4.2. Point Diffusion Transformer
+The point denoiser is a DiT [44] operating directly on point
+coordinates as tokens:
+hi = Wxi+PE(xi)+ϕF (F[π(xi)])+ϕD(D[π(xi)]), (4)
+where ϕF and ϕD are MLPs, PE is a multi-frequency sinu-
+soidal positional encoding, π is the orthographic projection
+onto (x, y), and [·] denotes bilinear sampling.
+The backbone stacks L blocks of width C with nh atten-
+tion heads. Each block applies full self-attention across all N
+points, cross-attention to visual tokens F, and an MLP, mod-
+ulated by adaLN-Zero conditioning on diffusion timesteps
+and global embedding g. The denoiser predicts velocity
+ˆv under v-parameterization [53], with an auxiliary MLP
+predicting per-point surface normals during training.
+4.3. Training Objective
+Diffusion target.
+We diffuse horizontal coordinates scaled
+by a dataset-wide constant while isolating vertical relief
+relative to a base datum b:
+x0 =
+(︃x
+σxy
+,
+y
+σxy
+, z −b −µr
+σr
+)︃
+,
+b = Q0.05(z),
+(5)
+where Q0.05(z) is the 5th percentile of reference heights
+(eave level), and σxy = 3.43, µr = 1.10 and σr = 1.45 m
+are fixed dataset-wide constants. Datum b is computed from
+ground truth and used only during training; the denoiser
+never receives or predicts it. We use T = 1000 steps with a
+linear schedule rescaled to zero terminal SNR [30].
+Dense height loss.
+Target grid H is rasterized on the fly
+as the maximum height in each 0.5 m cell, with V denoting
+occupied cells. Supervised by residual r = ˆH −H, the
+upsampler loss is:
+Ldense =
+1
+|V |
+∑︂
+c∈V
+|r(c)| + λg
+K
+K−1
+∑︂
+k=0
+Lgrad
+(︁
+r(k))︁
++ λoBCE( ˆO, V ) + λs|σV ( ˆH) −σV (H)|,
+(6)
+where Lgrad penalizes multi-scale gradient errors [48] across
+K = 4 resolutions (0.5–4 m) to enforce sharp slope transi-
+tions, and σV is the standard deviation of a roof’s heights
+over its occupied cells (λg = 2.0, λo = 0.5, λs = 1).
+5
+
+
+Height consistency.
+Let ˆx0 be the clean points estimated
+from ˆv at step t, decoded to meters with the reference datum
+b (Eq. (5)). For t < tc, we pull the height of each point
+toward the height map at its position (Fig. 3, bottom right):
+Lhc =
+1
+Nσh
+N
+∑︂
+i=1⃓⃓
+ˆz0,i −sg[ ˆH]
+(︁
+sg[π(ˆx0,i)]
+)︁⃓⃓
+,
+(7)
+where sg is the stop-gradient, σh the dataset-wide standard
+deviation of the datum, and tc = 200. The stop-gradients
+make the map a teacher: the loss moves only the generated
+heights, and points cannot slide sideways onto matching
+cells. Comparing ˆz0, decoded with b, to the predicted ˆH
+limits upsampler bias: ˆH is a 1 × 1 projection of D, which
+conditions the denoiser, so Lhc keeps the generator consis-
+tent with its own conditioning, and a per-building offset
+absorbed into the relief cancels in Eq. (9). The last term of
+Eq. (6) keeps the teacher from flattening the relief. Samples
+with dropped conditioning are excluded.
+Total objective.
+OrthoDiT is optimized end to end via
+L = Ldiff +λnLnormal +Ldense +λpLplane +λcLhc, (8)
+where Ldiff is the Min-SNR weighted velocity error (γ =
+5) [16], Lnormal is cosine error weighted by 0.1 + (1 −|nz|)
+to prioritize sloped facets, and Lplane fits local planes over
+16 nearest neighbors on clean estimates ˆx0 at low noise
+(t < 150), with λn = 0.2 and λp = λc = 1. Conditioning is
+dropped with probability 0.1 for classifier-free guidance [17].
+4.4. Inference
+The Point-DiT generates relief only; its absolute elevation
+is read from the height map with a single number. With
+ρi = σr˜zi + µr the generated relief of point i in meters, i.e.,
+its height above the datum (Eq. (5)), we estimate the datum
+ˆb as the median vertical gap between the map and the relief
+at the points’ horizontal positions:
+ˆb = median
+i
+[︁ˆH(π(xi)) −ρi
+]︁
+,
+zi = ρi + ˆb,
+(9)
+and shift all points by it (Fig. 3, top right). The horizontal
+coordinates and the generated relief are left unchanged, so
+the map sets where the roof sits, not its shape.
+Implementation details.
+Our default architecture uses a
+DINOv2 ViT-B/14 backbone and a Point-DiT of L = 16
+blocks with width C = 384 and nh = 6 heads. We train
+for 250k steps with AdamW (learning rate 10−4 for the
+denoiser/upsampler, 10−5 for the unfrozen ViT, 6k warmup,
+cosine decay) with batch size 32 on 16 NVIDIA L40S GPUs,
+b = 2 per GPU. Lplane and Lhc average over the low-noise
+samples on each GPU, so their effective weights are 0.28 and
+0.33 (derived in Sec. C.7). We keep pairs with confidence
+≥0.8 (registration IoU discounted by the image–model time
+gap) and elevation ≤30 m. Section C details every module.
+5. Experiments
+5.1. Experimental Setup
+We compare with two representation classes, all trained on
+OrthoCities: (1) Metric height regressors (Sec. D.1): HTC-
+DC Net [9], RS3DAda [61] (DINOv2 ViT-L), and fine-tuned
+foundation models Depth Anything V2-B [74] and Marigold
+V2 [43] (diffusion transformer adapted as a dense predictor).
+On mask-centered crops, their loss sees only the target roof
+and a 2 m ground collar, with neighboring buildings masked
+out. Raster predictions are converted to 10,000 surface points
+with the reference sampler, inside the input mask where the
+method itself predicts at least 1 m above ground. (2) Point
+diffusion (Sec. D.2): AIM2PC [64], retrained with its net-
+work unchanged. As AIM2PC diffuses scale-normalized
+coordinates without metric elevation, we place its prediction
+at the input mask’s centroid and score it only on placement-
+independent metrics (F1@25 cm at its best vertical shift,
+orientation, KID). For OrthoDiT, we use a single seed, 100
+DDIM steps and a guidance scale of 1.5. Across five seeds,
+the standard deviation of F1 is 0.0006 and that of the orien-
+tation error 0.009◦; at 100 steps, OrthoDiT takes 5.02 s per
+building on one NVIDIA L40S, against 0.008–0.018 s for
+the raster regressors, and 50 steps give the same accuracy in
+half the time (timings and seeds in Sec. D.4).
+5.2. Comparison on All Cities
+As shown in Tab. 2, OrthoDiT achieves the best F1@25 cm
+(0.705) and orientation error of all methods across the twelve
+cities, with a height MAE comparable to Depth Anything
+V2-B [74] (0.66 m vs. 0.64 m; per city in Sec. D.3).
+The primary advantage of point diffusion is structural
+fidelity (Fig. 4; further roofs from eleven cities in Sec. D.6).
+OrthoDiT reduces orientation error to 3.3◦, improving by
+over 1.3◦against regressors whose continuous fields round
+eaves and ridges. This sharpness also shows in KID: Or-
+thoDiT achieves 2.6, an order of magnitude below rasters
+(59.5–378.3), which introduce artificial slopes at building
+boundaries. Unscaled point diffusion (AIM2PC) reaches
+only 0.410 F1 and predicts no metric elevation.
+5.3. Transfer to an Unseen City
+Table 2 evaluates zero-shot transfer with Cape Town with-
+held from training (Sec. 3.3). OrthoDiT achieves the lowest
+height MAE (0.90 m) and orientation error (4.35◦), while
+tying Depth Anything V2-B on F1 (0.703 vs. 0.696).
+The cost of the unseen city reveals that most of the
+height-predicting models incur similar F1 drops (−0.133
+to −0.151), indicating that transfer degradation stems pri-
+marily from regional architectural shifts rather than model
+capacity. OrthoDiT nonetheless keeps the lowest height and
+orientation errors on the unseen city.
+6
+
+
+P1: 12 cities
+P2: held-out Cape Town
+Height MAE (m) ↓
+F1@25 cm ↑
+Orient. (◦) ↓
+KID ↓
+Height MAE (m) ↓
+F1@25 cm ↑
+Orient. (◦) ↓
+KID ↓
+HTC-DC Net [9]
+0.71
+0.645
+5.0
+59.5
+1.07 (+0.32)
+0.590 (−0.139)
+6.70 (+0.84)
+90.1
+Depth Anything V2-B [74]
+0.64
+0.682
+5.0
+225.3
+1.09 (+0.92)
+0.696 (−0.133)
+5.96 (+1.21)
+241.5
+RS3DAda [61]
+0.69
+0.577
+8.0
+378.3
+0.98 (+0.64)
+0.619 (−0.151)
+9.56 (+1.36)
+460.4
+Marigold V2 [43]
+0.95
+0.556
+7.1
+356.0
+1.06 (+0.12)
+0.685 (−0.043)
+6.55 (−0.92)
+346.6
+AIM2PC [64]
+–
+0.410
+7.9
+21.4
+–
+0.503 (−0.030)
+8.25 (+0.89)
+29.9
+OrthoDiT
+0.66
+0.705
+3.3
+2.6
+0.90 (+0.51)
+0.703 (−0.141)
+4.35 (+1.13)
+3.9
+Table 2. P1: 8,340 relief test roofs, 12 cities. P2: 2,627 roofs from 397 Cape Town regions, trained without Cape Town; gray: cost of the
+unseen city, paired per building on P1’s Cape Town roofs. AIM2PC has no absolute height (–). Best bold, second underlined.
+Montréal
+AIM2PC
+HTC-DC Net
+DA-V2-B
+Marigold V2
+Ours
+Reference
+Düsseldorf
+Basel
+Cape Town
+Figure 4. Qualitative comparison on four test roofs, one camera and height scale per row, each prediction at its F1 vertical shift. The rows
+favor OrthoDiT: it is at or above its median F1 and gains most in orientation. Regressors round ridges and scatter points below the eaves;
+OrthoDiT keeps planar facets and sharp ridges.
+Method
+Trained on
+F1 ↑
+EMD×103 ↓
+DCD ↓
+PC2 [36]
+Ren et al.
+0.484
+3.10
+0.730
+CCD-3DR [12]
+Ren et al.
+0.512
+2.80
+0.711
+AIM2PC [64]
+Ren et al.
+0.524
+2.55
+0.696
+GeoPriorPC [26]
+Ren et al.
+0.754
+1.31
+0.598
+OrthoDiT
+OrthoCities
+0.650
+5.09
+0.636
+GeoPriorPC∗
+Ren et al.
+0.769
+1.37
+0.589
+OrthoDiT∗
+OrthoCities
+0.880
+2.30
+0.523
+Table 3. Zero-shot transfer to Ren et al. [50] on GeoPriorPC’s test
+split; rows trained on Ren et al. as published by GeoPriorPC. ∗:
+heights aligned to the dataset’s constants. Best per block bold.
+5.4. Zero-Shot Transfer to Ren et al.
+We evaluate cross-dataset transfer on Ren et al. [50], unseen
+New Zealand cities, on the test split of GeoPriorPC [26]
+(Tab. 3). At native scale (top), OrthoDiT falls behind the
+models trained on Ren et al., which we attribute largely to the
+dataset’s height convention: every roof is synthesized with
+constant body and relief heights (75 px and 70 px), which su-
+pervised models can learn. We therefore map every method’s
+heights onto this convention with one rule that reads only
+the predicted cloud and its input mask, akin to the scale
+alignment of zero-shot depth evaluation [48] but without
+test references (∗; full rule in Sec. D.7). Once aligned (bot-
+tom), zero-shot OrthoDiT is competitive with the in-domain
+GeoPriorPC∗: it is better on F1 (0.880 vs. 0.769) and DCD
+but worse on EMD. Walls and base dominate these whole-
+building scores; on the roof’s top surface alone, the two are
+statistically tied. As the alignment uses the dataset’s height
+constants, these results concern roof geometry, not metric
+height. We read them as evidence that geometry learned on
+OrthoCities transfers once the target height convention is
+matched, not as a replacement for in-domain training.
+5.5. City Diversity and Data Scale
+To decouple geographic diversity from sample volume, we
+train compact models under controlled settings (Tab. 4). At
+fixed budgets of 40,000 rows and 80k steps, R1–R3 vary
+city groups from one to five (excluding Cape Town), while
+R4 swaps Switzerland for Cape Town. At 160k steps, R1′
+and R3′ repeat R1 and R3 on 90,645 rows, and R5 uses all
+336,209 instances of R3’s groups. Diversity drives gen-
+eralization. Broader geographic groups aid unseen cities
+unevenly: Cape Town improves only when all five groups are
+present (F1 0.557 vs. 0.605). Exposure dictates performance:
+omitting a group degrades its F1 (Switzerland: 0.598 →
+0.500), and R5 yields a higher Cape Town height error than
+R4 which observed it (0.73 vs. 0.41 m). Regional exposure
+is thus vital for unseen height estimation. Diversity out-
+weighs raw volume. Even with increased rows and steps,
+R1′ trails R3 on unseen Cape Town (F1 0.562 vs. 0.605)
+and twelve-city mean (0.492 vs. 0.618). Volume accelerates
+performance once diversity is established: R5 achieves the
+highest overall scores, reaching a Cape Town F1 of 0.682.
+5.6. Ablation Studies
+Model components. Table 5a evaluates architectural addi-
+tions over a baseline regressing datums from g via an MLP
+head (Sec. C.8). The height-supervised upsampler yields
+the largest gain (height MAE 0.99 →0.75 m, F1@25 cm
+0.362 →0.490), while ViT-B with multi-scale gradient loss
+enhances all geometric metrics. Adding Lplane sharpens
+facets (5.1◦) at the expense of F1, height, and KID; however,
+Lhc recovers and exceeds that F1 (0.635), while reducing
+orientation error to 3.9◦and KID to 13.9. Height source.
+7
+
+
+A
+CGY
+MTL
+NRW
+CH
+CPT
+Mean
+Run
+Steps
+Rows
+Training
+F1 ↑
+Or. ↓
+H. ↓
+F1 ↑
+Or. ↓
+H. ↓
+F1 ↑
+Or. ↓
+H. ↓
+F1 ↑
+Or. ↓
+H. ↓
+F1 ↑
+Or. ↓
+H. ↓
+F1 ↑
+Or. ↓
+H. ↓
+F1 ↑
+Or. ↓
+H. ↓
+R1
+80k
+40,000
+0.667
+3.97
+0.71
+0.521
+5.31
+0.64
+0.626
+3.17
+5.54
+0.395
+9.47
+1.61
+0.405
+6.68
+3.00
+0.557
+5.01
+1.19
+0.485
+6.84
+1.90
+R2
+80k
+40,000
+0.637
+4.22
+0.72
+0.845
+2.19
+0.44
+0.743
+2.46
+0.82
+0.427
+6.23
+2.59
+0.445
+5.60
+1.75
+0.553
+5.02
+1.43
+0.537
+5.04
+1.72
+R3
+80k
+40,000
+0.611
+4.44
+0.74
+0.818
+2.26
+0.47
+0.724
+2.74
+0.87
+0.570
+4.19
+0.98
+0.598
+3.61
+1.15
+0.605
+4.52
+1.03
+0.618
+3.88
+0.92
+R4
+80k
+40,000
+0.632
+4.28
+0.72
+0.829
+2.17
+0.47
+0.729
+2.75
+0.89
+0.551
+4.27
+1.00
+0.500
+4.06
+2.00
+0.708
+3.51
+0.41
+0.607
+3.87
+1.01
+R1′
+160k
+90,645
+0.665
+3.87
+0.68
+0.507
+5.59
+0.61
+0.628
+3.11
+5.08
+0.410
+8.74
+1.55
+0.414
+6.40
+2.91
+0.562
+4.83
+1.13
+0.492
+6.48
+1.81
+R3′
+160k
+90,645
+0.641
+4.09
+0.70
+0.840
+2.04
+0.42
+0.737
+2.58
+0.79
+0.596
+3.96
+0.87
+0.623
+3.37
+1.04
+0.602
+4.52
+0.96
+0.641
+3.65
+0.83
+R5
+160k
+336,209
+0.693
+3.84
+0.60
+0.901
+1.90
+0.38
+0.736
+2.96
+0.73
+0.635
+3.63
+0.70
+0.635
+3.54
+0.88
+0.682
+3.70
+0.73
+0.679
+3.46
+0.69
+Table 4. City diversity and data scale (smaller model, depth 8, width 256; Sec. 5.5). Groups by inter-city similarity (Sec. A.6): A =
+Edmonton, Wellington; CGY = Calgary; MTL = Montr´eal; NRW = 5 German cities; CH = Basel, Zurich; CPT = Cape Town. Tinted:
+training groups. R1, R3, R1′, R3′: means of two seeds. Best bold, second underlined, per step count.
+Height MAE (m) ↓
+F1@25 cm ↑
+Orient. (◦) ↓
+KID ↓
+(a) Components: smaller model, 60k steps
+Fine-tuned DINOv2-S†
+0.99
+0.362
+9.1
+84.9
++ conv. upsampler
+0.75
+0.490
+6.3
+23.6
++ ViT-B encoder
+0.70
+0.516
+6.1
+25.0
++ multi-scale gradient loss
+0.68
+0.549
+5.5
+19.4
++ plane loss
+0.73
+0.518
+5.1
+22.4
++ height-consistency loss
+0.73
+0.635
+3.9
+13.9
+(b) Height source: final model, 250k steps
+Height map only
+0.66
+0.710
+5.3
+80.7
+OrthoDiT w/o height consistency
+0.67
+0.631
+3.8
+6.7
+OrthoDiT (full)
+0.66
+0.705
+3.3
+2.6
+Table 5. Ablations on P1. (a) Components, smaller model (depth 8,
+width 256, 60k steps); each row adds one. †Heights from an MLP
+head on g. (b) Height source, final model (250k steps).
+Table 5b isolates the height map from the denoiser at full
+scale. Lifted directly to points like the regressors (Sec. 5.1),
+ˆH matches OrthoDiT in height and F1@25 cm but retains
+raster orientation error (5.3◦vs. 3.3◦) and KID (80.7 vs.
+2.6): the map localizes the roof, whereas the denoiser de-
+fines its geometry. Removing Lhc preserves height error but
+degrades F1@25 cm (0.631), orientation (3.8◦), and KID
+(6.7). Since both follow the same datum rule (Eq. (9)), per-
+formance hinges on the structural relief learned under Lhc.
+Height error alone would thus miss what the denoiser adds:
+its gain lies in facet orientation and realism.
+5.7. Generative Capacity
+Unlike depth and height estimators in Tab. 2 that map images
+to a single height raster, OrthoDiT learns a full distribution
+over roof point clouds, which may extend it to completion
+or denoising. After briefly fine-tuning the final model while
+selectively dropping conditioning inputs (Sec. D.5), it syn-
+thesizes roofs from a few known points without image con-
+text, using footprints, point outlines, or no mask (Tab. 6,
+Fig. 5). From a 32-point outline, samples achieve F1@25 cm
+of 0.581 and orientation error of 7.0◦, improving to 0.820
+and 4.6◦with 128 points; even mask-free 128 points yield an
+F1@25 cm of 0.532. Samples converge where constrained
+by known points and diverge where unconstrained: with 32
+points, sample spread is 0.22 m within 2 m of a reference
+point and 0.51 m further away. This behavior suggests that
+OrthoDiT could serve as a spatial prior for roof completion,
+which we leave to future work.
+32 points
+128 points
+Mask
+F1↑
+Or.↓
+Spread
+F1↑
+Or.↓
+Spread
+Footprint
+0.591
+7.1
+0.27
+0.808
+4.8
+0.17
+Outline of the points
+0.581
+7.0
+0.24
+0.820
+4.6
+0.17
+None
+0.380
+8.6
+0.71
+0.532
+6.3
+0.59
+Table 6. OrthoDiT without the image, from 32 or 128 known roof
+points, by mask: F1@25 cm, orientation error (Or., ◦) and spread
+between the four samples of a building (m). 360 test buildings,
+macro over cities.
+Footprint + points
+Düsseldorf
+Outline + points
+Points only
+Reference
+Wellington
+Cologne
+Figure 5. OrthoDiT without the image, from 128 known roof points:
+with the footprint as the mask, with the outline of the points as the
+mask, from the points alone, and the reference. Each panel is the
+best of four samples. Black points represent the known points.
+6. Conclusion
+We introduced OrthoCities, pairing nadir orthophotos with
+registered, metric roof surfaces for 487,332 buildings across
+12 cities, alongside a benchmark that separately evaluates
+height, shape, roof form, and realism across seen and unseen
+cities. We also proposed OrthoDiT, a metric point diffu-
+sion model that outperforms all height-regressor baselines
+on F1@25 cm and orientation error at comparable height
+accuracy, while achieving the lowest height and orientation
+errors on the held-out city. A preliminary experiment further
+suggests that OrthoDiT can be extended to generative tasks
+such as roof completion and potentially denoising. Scaling
+across cities improves unseen-city generalization more than
+adding buildings, making OrthoCities’s geographic breadth
+its primary asset. We will release OrthoCities (release plan
+and licenses in Sec. A.1), the benchmark, and OrthoDiT’s
+code and weights.
+8
+
+
+Limitations.
+Two reference discrepancies remain beyond
+2D planar registration. First, some municipal LoD2 meshes
+terminate at the wall line and omit eave overhangs visible
+in the imagery, penalizing predictions that recover them.
+Second, off-nadir tilt in standard orthophotos makes elevated
+roofs lean from their footprints; planar registration aligns the
+displaced roof but cannot undo the distortion. We quantify
+both on synthetic renders (Sec. E.1) rather than alter the
+meshes, and leave their correction to future work.
+LLM Usage Statement
+During the preparation of this work, the authors used Claude
+(Anthropic) and Gemini (Google) models. The affected
+parts are: (i) code for data curation, training, and evaluation,
+which underlies the dataset (Sec. 3), the method (Sec. 4),
+and all experiments (Sec. 5 and the supplementary); (ii)
+help running experiments; (iii) discussion of ideas for the
+method and experimental design; (iv) language editing of
+all sections; and (v) critical reading of drafts. All scientific
+claims, mathematical formulations, experimental analyses,
+and final text were manually verified, reviewed, and finalized
+by the authors, who take full responsibility for the contents
+of this paper.
+References
+[1] Youssef Abdelhedi, Daniel Panangian, Chaikal Amrullah,
+Houda Chaabouni-Chouayakh, and Ksenia Bittner. LoD2-
+Former: Multi-modal transformer-based 3D building wire-
+frame reconstruction. ISPRS Annals of the Photogrammetry,
+Remote Sensing and Spatial Information Sciences, XI-2-2026:
+187–195, 2026. 2
+[2] Fatemeh Alidoost, Hossein Arefi, and Federico Tombari. 2D
+image-to-3D model: Knowledge-based 3D building recon-
+struction (3DBR) using single aerial images and convolutional
+neural networks (CNNs). Remote Sensing, 11(19):2219, 2019.
+2
+[3] Chaikal Amrullah, Daniel Panangian, and Ksenia Bittner.
+PolyRoof: Precision roof polygonization in urban residential
+building with graph neural networks. In Joint Urban Remote
+Sensing Event (JURSE), pages 1–4, 2025. 2
+[4] Chaikal Amrullah, Daniel Panangian, Guneet Mutreja,
+Youssef Abdelhedi, and Ksenia Bittner. RoofVIP benchmark
+dataset: 2D roof planar polygons and very high-resolution dig-
+ital orthophotos pairs for building roof reconstruction. ISPRS
+Annals of the Photogrammetry, Remote Sensing and Spatial
+Information Sciences, XI-2-2026:207–216, 2026. 2
+[5] Gerald Baier, Antonin Deschemps, Michael Schmitt, and
+Naoto Yokoya. Synthesizing optical and SAR imagery from
+land cover maps and auxiliary raster data. IEEE Transactions
+on Geoscience and Remote Sensing, 60:1–12, 2022. 2
+[6] Mikołaj Bi´nkowski, Danica J. Sutherland, Michael Arbel, and
+Arthur Gretton. Demystifying MMD GANs. In International
+Conference on Learning Representations (ICLR), 2018. 4
+[7] Marc Bosch, Kevin Foster, Gordon Christie, Sean Wang,
+Gregory D. Hager, and Myron Brown. Semantic stereo for
+incidental satellite images. In Proceedings of the IEEE Win-
+ter Conference on Applications of Computer Vision (WACV),
+pages 1524–1532, 2019. 1, 2, 3
+[8] Jiacheng Chen, Yiming Qian, and Yasutaka Furukawa. HEAT:
+Holistic edge attention transformer for structured reconstruc-
+tion. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 3856–
+3865, 2022. 2
+[9] Sining Chen, Yilei Shi, Zhitong Xiong, and Xiao Xiang Zhu.
+HTC-DC Net: Monocular height estimation from single re-
+mote sensing images. IEEE Transactions on Geoscience and
+Remote Sensing, 61:1–18, 2023. 2, 6, 7
+[10] Isaac Corley and Peyman Najafirad. Single-view height esti-
+mation with conditional diffusion probabilistic models. arXiv
+preprint arXiv:2304.13214, 2023. 2
+[11] Isaac Corley, Jonathan Lwowski, and Peyman Najafirad. ZRG:
+A dataset for multimodal 3D residential rooftop understand-
+ing. In Proceedings of the IEEE/CVF Winter Conference on
+Applications of Computer Vision (WACV), pages 4623–4631,
+2024. 2, 3
+[12] Yan Di, Chenyangguang Zhang, Pengyuan Wang, Guangyao
+Zhai, Ruida Zhang, Fabian Manhardt, Benjamin Busam, Xi-
+angyang Ji, and Federico Tombari. CCD-3DR: Consistent
+conditioning in diffusion for single-image 3D reconstruction.
+arXiv preprint arXiv:2308.07837, 2023. 3, 7
+[13] Pedram Ghamisi and Naoto Yokoya. IMG2DSM: Height
+simulation from single imagery using conditional generative
+adversarial net. IEEE Geoscience and Remote Sensing Letters,
+15(5):794–798, 2018. 2
+[14] Gerhard Gr¨oger, Thomas H. Kolbe, Claus Nagel, and Karl-
+Heinz H¨afele. OpenGIS city geography markup language
+encoding standard 2.0. Technical Report OGC 12-019, Open
+Geospatial Consortium, 2012. 1
+[15] Ayman F. Habib, Eui-Myoung Kim, and Chang-Jae Kim. New
+methodologies for true orthophoto generation. Photogram-
+metric Engineering & Remote Sensing, 73(1):25–36, 2007.
+2
+[16] Tiankai Hang, Shuyang Gu, Chen Li, Jianmin Bao, Dong
+Chen, Han Hu, Xin Geng, and Baining Guo. Efficient diffu-
+sion training via Min-SNR weighting strategy. In Proceedings
+of the IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 7441–7451, 2023. 6
+[17] Jonathan Ho and Tim Salimans. Classifier-free diffusion
+guidance. arXiv preprint arXiv:2207.12598, 2022. 6
+[18] Zhongcheng Hong, Tong Wu, Zhiyuan Xu, and Wufan Zhao.
+Depth2Elevation: Scale modulation with depth anything
+model for single-view remote sensing image height estima-
+tion. IEEE Transactions on Geoscience and Remote Sensing,
+63:1–14, 2025. 2
+[19] Jin Huang, Jantien Stoter, Ravi Peters, and Liangliang Nan.
+City3D: Large-scale building reconstruction from airborne
+LiDAR point clouds. Remote Sensing, 14(9):2254, 2022. 2
+[20] Shangfeng Huang, Ruisheng Wang, and Xin Wang. Building-
+World: A structured 3D building dataset for urban foundation
+models. In Proceedings of the AAAI Conference on Artificial
+Intelligence, pages 5085–5094, 2026. 1, 2, 3, 13
+[21] Zixuan Huang, Justin Johnson, Shoubhik Debnath, James M.
+Rehg, and Chao-Yuan Wu. PointInfinity: Resolution-invariant
+9
+
+
+point diffusion models. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 10050–10060, 2024. 3
+[22] Chenru Jiang, Chengrui Zhang, Xi Yang, Jie Sun, Yifei Zhang,
+Bin Dong, and Kaizhu Huang. Consistency diffusion models
+for single-image 3D reconstruction with priors. arXiv preprint
+arXiv:2501.16737, 2025. 3
+[23] Jaewook Jung and Gunho Sohn. A line-based progressive
+refinement of 3D rooftop models using airborne LiDAR data
+with single view imagery. ISPRS Journal of Photogrammetry
+and Remote Sensing, 149:157–175, 2019. 2
+[24] Jaewook Jung, Gunho Sohn, Kiin Bang, Andreas Wichmann,
+Costas Armenakis, and Martin Kada. Matching aerial images
+to 3D building models using context-based geometric hashing.
+Sensors, 16(6):932, 2016. 3
+[25] Jaewook Jung, Yoonseok Jwa, and Gunho Sohn. Implicit
+regularization for reconstructing 3D building rooftop models
+using airborne LiDAR data. Sensors, 17(3):621, 2017. 2
+[26] Youssef Korny, Sunghwan Yoo, Daniel Panangian, Ksenia
+Bittner, Andreas Wichmann, and Gunho Sohn. GeoPriorPC:
+Nadir-view to 3D point cloud reconstruction for buildings via
+two-stage diffusion priors. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR) Workshops, pages 39–48, 2026. 2, 3, 7, 25
+[27] Weijia Li, Lingxuan Meng, Jinwang Wang, Conghui He, Gui-
+Song Xia, and Dahua Lin. 3d building reconstruction from
+monocular remote sensing images. In 2021 IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), pages
+12528–12537, 2021. 2
+[28] Weijia Li, Yawen Lai, Linning Xu, Yuanbo Xiangli, Jinhua
+Yu, Conghui He, Gui-Song Xia, and Dahua Lin. OmniCity:
+Omnipotent city understanding with multi-level and multi-
+view images. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+17397–17407, 2023. 2
+[29] Weijia Li, Haote Yang, Zhenghao Hu, Juepeng Zheng, Gui-
+Song Xia, and Conghui He. 3D building reconstruction from
+monocular remote sensing images with multi-level super-
+visions. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+27728–27737, 2024. 2
+[30] Shanchuan Lin, Bingchen Liu, Jiashi Li, and Xiao Yang. Com-
+mon diffusion noise schedules and sample steps are flawed.
+In Proceedings of the IEEE/CVF Winter Conference on Appli-
+cations of Computer Vision (WACV), pages 5404–5411, 2024.
+5
+[31] Kyle Shih-Huang Lo, J¨org Peters, and Eric Spellman. RoofD-
+iffusion: Constructing roofs from severely corrupted point
+data via diffusion. In Proceedings of the European Confer-
+ence on Computer Vision (ECCV), pages 38–57, 2024. 3
+[32] Shitong Luo and Wei Hu. Diffusion probabilistic models for
+3D point cloud generation. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 2837–2845, 2021. 3
+[33] Johann Lussange, Mulin Yu, Yuliya Tarabalka, and Florent
+Lafarge. KIBS: 3D detection of planar roof sections from a
+single satellite image. ISPRS Journal of Photogrammetry and
+Remote Sensing, 220:207–216, 2025. 2
+[34] Jisan Mahmud, True Price, Akash Bapat, and Jan-Michael
+Frahm. Boundary-aware 3D building reconstruction from a
+single overhead image. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 441–451, 2020. 2
+[35] Qipeng Mei, Dimitri Bulatov, and Dorota Iwaszczuk. Polygo-
+nizing roof segments from high-resolution aerial images using
+YOLOv8-based edge detection. In International Joint Confer-
+ence on Computer Vision, Imaging and Computer Graphics
+Theory and Applications (VISAPP), pages 39–49, 2025. 2
+[36] Luke Melas-Kyriazi, Christian Rupprecht, and Andrea
+Vedaldi.
+PC2: Projection-conditioned point cloud diffu-
+sion for single-image 3D reconstruction. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 12923–12932, 2023. 3, 7
+[37] Shentong Mo, Enze Xie, Ruihang Chu, Lanqing Hong,
+Matthias Nießner, and Zhenguo Li. DiT-3D: Exploring plain
+diffusion transformers for 3D shape generation. In Advances
+in Neural Information Processing Systems (NeurIPS), pages
+67960–67971, 2023. 3
+[38] Lichao Mou and Xiao Xiang Zhu. IM2HEIGHT: Height
+estimation from single monocular imagery via fully resid-
+ual convolutional-deconvolutional network. arXiv preprint
+arXiv:1802.10249, 2018. 2
+[39] Nelson Nauata and Yasutaka Furukawa. Vectorizing world
+buildings: Planar graph reconstruction by primitive detection
+and relationship inference. In Proceedings of the European
+Conference on Computer Vision (ECCV), pages 711–726,
+2020. 2
+[40] Alex Nichol, Heewoo Jun, Prafulla Dhariwal, Pamela
+Mishkin, and Mark Chen. Point-E: A system for generat-
+ing 3D point clouds from complex prompts. arXiv preprint
+arXiv:2212.08751, 2022. 3
+[41] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy V.
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mido
+Assran, Nicolas Ballas, Wojciech Galuba, Russell Howes,
+Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rab-
+bat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herv´e J´egou,
+Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr Bo-
+janowski. DINOv2: Learning robust visual features without
+supervision. Transactions on Machine Learning Research,
+2024. 5, 16
+[42] Daniel Panangian and Ksenia Bittner. Diffusion transformers
+for roof graph synthesis and reconstruction. arXiv preprint
+arXiv:2608.25652, 2026. Accepted at the ICPR 2026 Work-
+shop on Pattern Recognition in Remote Sensing. 2
+[43] Igor Pavlovic, Thiemo Wandel, Anton Obukhov, Luca Bar-
+tolomei, Andrey Davydov, Fabio Tosi, Matteo Poggi, Sabine
+S¨usstrunk, and Dengxin Dai. Marigold V2: Revisiting dif-
+fusion transformers for monocular depth estimation. arXiv
+preprint arXiv:2609.08084, 2026. 2, 6, 7
+[44] William Peebles and Saining Xie. Scalable diffusion mod-
+els with transformers. In Proceedings of the IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), pages
+4195–4205, 2023. 3, 5
+[45] Claudio Persello, Ronny H¨ansch, Gemine Vivone, Kaiqiang
+Chen, Zhiyuan Yan, Deke Tang, Hai Huang, Michael Schmitt,
+10
+
+
+and Xian Sun. 2023 IEEE GRSS data fusion contest: Large-
+scale fine-grained building classification for semantic urban
+reconstruction. IEEE Geoscience and Remote Sensing Maga-
+zine, 11(1):94–97, 2023. 2
+[46] Ravi Peters, Bal´azs Dukai, Stelios Vitalis, Jordi van Liempt,
+and Jantien Stoter. Automated 3D reconstruction of LoD2 and
+LoD1 models for all 10 million buildings of the Netherlands.
+Photogrammetric Engineering & Remote Sensing, 88(3):165–
+170, 2022. 1, 2, 3
+[47] Charles Ruizhongtai Qi, Li Yi, Hao Su, and Leonidas J.
+Guibas. PointNet++: Deep hierarchical feature learning on
+point sets in a metric space. In Advances in Neural Informa-
+tion Processing Systems (NeurIPS), 2017. 4
+[48] Ren´e Ranftl, Katrin Lasinger, David Hafner, Konrad
+Schindler, and Vladlen Koltun. Towards robust monocular
+depth estimation: Mixing datasets for zero-shot cross-dataset
+transfer. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 44(3):1623–1637, 2022. 5, 7
+[49] Nikhila Ravi, Valentin Gabeur, Yuan-Ting Hu, Ronghang
+Hu, Chaitanya Ryali, Tengyu Ma, Haitham Khedr, Roman
+R¨adle, Chloe Rolland, Laura Gustafson, Eric Mintun, Junting
+Pan, Kalyan Vasudev Alwala, Nicolas Carion, Chao-Yuan
+Wu, Ross Girshick, Piotr Doll´ar, and Christoph Feichtenhofer.
+Sam 2: Segment anything in images and videos. In Interna-
+tional Conference on Learning Representations (ICLR), 2025.
+3, 13
+[50] Jing Ren, Biao Zhang, Bojian Wu, Jianqiang Huang, Lubin
+Fan, Maks Ovsjanikov, and Peter Wonka. Intuitive and effi-
+cient roof modeling for reconstruction and synthesis. ACM
+Transactions on Graphics, 40(6), 2021. 2, 3, 7, 25
+[51] Yoones Rezaei and Stephen Lee. sat2pc: Generating building
+roof’s point cloud from a single 2D satellite images.
+In
+Proceedings of the ACM/IEEE International Conference on
+Cyber-Physical Systems (ICCPS), pages 221–230, 2023. 2
+[52] F. Rottensteiner, G. Sohn, J. Jung, M. Gerke, C. Baillard, S.
+Benitez, and U. Breitkopf. The ISPRS benchmark on urban
+object classification and 3D building reconstruction. ISPRS
+Annals of the Photogrammetry, Remote Sensing and Spatial
+Information Sciences, I-3:293–298, 2012. 1, 2
+[53] Tim Salimans and Jonathan Ho. Progressive distillation for
+fast sampling of diffusion models. In International Confer-
+ence on Learning Representations (ICLR), 2022. 5
+[54] P. Schuegraf, M. Fuentes Reyes, Y. Xu, and K. Bittner.
+ROOF3D: A real and synthetic data collection for individual
+building roof plane and building sections detection. ISPRS
+Annals of the Photogrammetry, Remote Sensing and Spatial
+Information Sciences, X-1/W1-2023:971–979, 2023. 2
+[55] Philipp
+Schuegraf,
+Jie
+Shan,
+and
+Ksenia
+Bittner.
+PLANES4LOD2:
+Reconstruction of LoD-2 building
+models using a depth attention-based fully convolutional
+neural network.
+ISPRS Journal of Photogrammetry and
+Remote Sensing, 211:425–437, 2024. 2
+[56] Ruizhe Shao, JiangJiang Wu, Jun Li, Shuang Peng, Hao
+Chen, and Chun Du. SingleRecon: Reconstructing building
+3-D models of LoD1 from a single off-nadir remote sensing
+image. IEEE Journal of Selected Topics in Applied Earth
+Observations and Remote Sensing, 17:19588–19600, 2024. 2
+[57] Mohammad Moein Sheikholeslami, Muhammad Kamran, An-
+dreas Wichmann, and Gunho Sohn. Enhancing polygonal
+building segmentation via oriented corners. arXiv preprint
+arXiv:2407.12256, 2024. 2
+[58] Wenzhe Shi, Jose Caballero, Ferenc Husz´ar, Johannes Totz,
+Andrew P. Aitken, Rob Bishop, Daniel Rueckert, and Zehan
+Wang. Real-time single image and video super-resolution
+using an efficient sub-pixel convolutional neural network. In
+Proceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), 2016. 5
+[59] Gunho Sohn and Ian Dowman. Data fusion of high-resolution
+satellite imagery and LiDAR data for automatic building ex-
+traction. ISPRS Journal of Photogrammetry and Remote
+Sensing, 62(1):43–63, 2007. 2
+[60] Gunho Sohn, Xianfeng Huang, and Vincent Tao. Using a
+binary space partitioning tree for reconstructing polyhedral
+building models from airborne lidar data. Photogrammetric
+Engineering & Remote Sensing, 74(11):1425–1438, 2008. 2
+[61] Jian Song, Hongruixuan Chen, Weihao Xuan, Junshi Xia, and
+Naoto Yokoya. SynRS3D: A synthetic dataset for global 3D
+semantic understanding from monocular remote sensing im-
+agery. In Advances in Neural Information Processing Systems
+(NeurIPS), Datasets and Benchmarks Track, 2024. 2, 6, 7
+[62] Shivangi Srivastava, Michele Volpi, and Devis Tuia. Joint
+height estimation and semantic labeling of monocular aerial
+images with CNNs. In Proceedings of the IEEE International
+Geoscience and Remote Sensing Symposium (IGARSS), pages
+5173–5176, 2017. 2
+[63] Guy Tevet, Sigal Raab, Brian Gordon, Yonatan Shafir, Daniel
+Cohen-Or, and Amit H. Bermano. Human motion diffusion
+model. In International Conference on Learning Representa-
+tions (ICLR), 2023. 3
+[64] Soulaimene Turki, Daniel Panangian, Houda Chaabouni-
+Chouayakh, and Ksenia Bittner. AIM2PC: Aerial image to 3D
+building point cloud reconstruction. International Archives
+of the Photogrammetry, Remote Sensing and Spatial Informa-
+tion Sciences, XLVIII-G-2025:1477–1484, 2025. 2, 3, 6, 7,
+25
+[65] Michał J. Tyszkiewicz, Pascal Fua, and Eduard Trulls.
+GECCO: Geometrically-conditioned point diffusion models.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision (ICCV), pages 2128–2138, 2023. 3
+[66] Adam Van Etten, Dave Lindenbaum, and Todd M. Bacastow.
+SpaceNet: A remote sensing dataset and challenge series.
+arXiv preprint arXiv:1807.01232, 2018. 1, 2, 3
+[67] Jinwang Wang, Lingxuan Meng, Weijia Li, Wen Yang, Lei
+Yu, and Gui-Song Xia. Learning to extract building footprints
+from off-nadir aerial images. IEEE Transactions on Pattern
+Analysis and Machine Intelligence, 45(1):1294–1301, 2023.
+2, 3
+[68] Ruisheng Wang, Shangfeng Huang, and Hongxin Yang. Build-
+ing3D: A urban-scale dataset and benchmarks for learning
+roof structures from point clouds. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 20076–20086, 2023. 1, 2, 3
+[69] Yao Wei, George Vosselman, and Michael Ying Yang. BuilD-
+iff: 3D building shape generation using single-image con-
+ditional point cloud diffusion models. In Proceedings of
+11
+
+
+the IEEE/CVF International Conference on Computer Vision
+Workshops (ICCVW), pages 2902–2911, 2023. 3
+[70] A. Wichmann, A. Agoub, and M. Kada. RoofN3D: Deep
+learning training data for 3D building reconstruction. Interna-
+tional Archives of the Photogrammetry, Remote Sensing and
+Spatial Information Sciences, XLII-2:1191–1198, 2018. 1, 2,
+3
+[71] Zhirong Wu, Shuran Song, Aditya Khosla, Fisher Yu, Lin-
+guang Zhang, Xiaoou Tang, and Jianxiong Xiao.
+3D
+ShapeNets: A deep representation for volumetric shapes. In
+Proceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 1912–1920, 2015. 4
+[72] Haiyang Xu, Yu Lei, Zeyuan Chen, Xiang Zhang, Yue Zhao,
+Yilin Wang, and Zhuowen Tu. Bayesian diffusion models for
+3D shape reconstruction. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 10628–10638, 2024. 3
+[73] Ritu Yadav, Andrea Nascetti, and Yifang Ban. A multi-modal,
+multi-temporal, multi-resolution benchmark dataset for build-
+ing height estimation. Scientific Data, 13:9, 2025. 2
+[74] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-
+gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth anything
+V2. In Advances in Neural Information Processing Systems
+(NeurIPS), pages 21875–21911, 2024. 2, 6, 7
+[75] Dayu Yu, Fan Ye, Peng Yue, Min Chen, and Filip Biljecki.
+RooFormer: Reconstructing detailed 3D roof models from
+high-resolution remote sensing imagery using transformer.
+ISPRS Journal of Photogrammetry and Remote Sensing, 227:
+745–758, 2025. 2
+[76] Xiaohui Zeng, Arash Vahdat, Francis Williams, Zan Gojcic,
+Or Litany, Sanja Fidler, and Karsten Kreis. LION: Latent
+point diffusion models for 3D shape generation. In Advances
+in Neural Information Processing Systems (NeurIPS), pages
+10021–10039, 2022. 3
+[77] Fuyang Zhang, Nelson Nauata, and Yasutaka Furukawa.
+Conv-MPN: Convolutional message passing neural network
+for structured outdoor architecture reconstruction. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 2795–2804, 2020. 2
+[78] Kang Zhao, Muhammad Kamran, and Gunho Sohn. Bound-
+ary regularized building footprint extraction from satellite
+images using deep neural networks. In ISPRS Annals of the
+Photogrammetry, Remote Sensing and Spatial Information
+Sciences, pages 617–624, 2020. 2
+[79] Linqi Zhou, Yilun Du, and Jiajun Wu. 3D shape generation
+and completion through point-voxel diffusion. In Proceed-
+ings of the IEEE/CVF International Conference on Computer
+Vision (ICCV), pages 5826–5835, 2021. 3
+[80] Xiao Xiang Zhu, Zhitong Xiong, Yi Wang, Adam J. Stewart,
+Konrad Heidler, Yuanyuan Wang, Zhenghang Yuan, Thomas
+Dujardin, Qingsong Xu, and Yilei Shi. On the foundations of
+Earth foundation models. Communications Earth & Environ-
+ment, 7:103, 2026. 5
+12
+
+
+OrthoCities: A Cross-City Aerial Benchmark and
+Height-Consistent Point Diffusion for Metric Roof Reconstruction
+Supplementary Material
+A. OrthoCities Construction and Curation De-
+tails
+This supplementary document provides comprehensive spec-
+ifications for OrthoCities, detailing primary geospatial
+sources, legal licensing terms, multi-stage filtering proto-
+cols, geometric canonicalization, and distributional proper-
+ties across each metropolitan domain.
+A.1. Data Sources, Sensor Profiles, and Licensing
+Table S1 outlines the municipal geometry providers, aerial
+survey specifications, spatial resolutions, and licenses across
+all 12 evaluated urban centers. Models and orthophotos
+are matched in time where the sources allow: image and
+model years agree within one year everywhere except Cal-
+gary (three years). In Cape Town, where aerial surveys
+span multi-year temporal intervals, each building instance is
+paired with imagery from the flight campaign matching its
+cadastre survey vintage. A minority of Cape Town and North
+Rhine-Westphalia buildings has larger acquisition gaps.
+Licenses.
+The sources carry different terms (Tab. S1). The
+North Rhine-Westphalia LoD2 models and DOP10 orthopho-
+tos are published under Datenlizenz Deutschland – Zero 2.0,
+which permits any use without conditions. swisstopo’s swiss-
+BUILDINGS3D and SWISSIMAGE and the Basel-Stadt
+cadastre are open government data that require attribution
+only, the Stadt Z¨urich roof model is published for open use,
+and Land Information New Zealand releases the Wellington
+orthophotos under CC BY 4.0. The geometry of Calgary,
+Edmonton, Montr´eal, Cape Town, and Wellington comes
+from BuildingWorld [20], which is licensed under CC BY-
+NC-SA 4.0 (non-commercial, share-alike). The City of Cape
+Town permits redistribution of its orthophotos with attribu-
+tion; only the Calgary, Edmonton, and Montr´eal orthophotos
+require their providers’ permission to be redistributed.
+Release.
+For out-of-the-box reproducibility, the pre-
+processed OrthoCities will be hosted on Hugging Face
+Datasets with a permanent DOI: orthophoto crops, SAM2.1
+masks, registered LoD2 meshes, 10,000-point clouds and
+the P1/P2 splits, each file with a checksum, in one download
+without external fetching or regeneration. The benchmark
+scripts, which compute every metric and protocol of Secs. 3.3
+and 3.4, will be released in the same repository. The source
+imagery of all twelve cities is already publicly accessible:
+every orthophoto we use is served by its provider’s public
+map service, so anyone can obtain the same images today.
+The nine cities whose imagery may be redistributed (the five
+North Rhine-Westphalia cities, Basel, Zurich, Wellington
+and Cape Town, the P2 city) will be available by unauthenti-
+cated download. For Calgary, Edmonton and Montr´eal, the
+repository will hold the meshes, point clouds and splits with
+a script that fetches the identical crops from the providers’
+public services and verifies them against the published check-
+sums, so the full benchmark can be reproduced from the first
+release. Our curated crops of these three cities will be added
+to it, behind a click-through research agreement (CC BY-NC-
+SA 4.0 and municipal attribution), upon license approval,
+which we requested in November 2026. Each released file
+will keep the license of its source (Tab. S1); because the
+geometry of five cities derives from BuildingWorld, OrthoC-
+ities as a whole will be released under CC BY-NC-SA 4.0.
+A.2. Instance Filtering and Pipeline Ingestion
+Candidate architectural structures undergo strict geometric
+admission checks:
+1. Scale and Extent: The ground-plane footprint area must
+be at least 20 m2, pruning temporary auxiliary sheds and
+digitization noise.
+2. Centroid Bounding Radius: Every footprint boundary
+vertex must lie within 14 m of the footprint centroid. Be-
+cause training patches span 32 m × 32 m, this constraint
+guarantees an isotropic safety margin of at least 2 m under
+arbitrary in-plane rotations.
+In Calgary and Montr´eal, buildings taller than 60 m are omit-
+ted at ingestion. In every city, buildings taller than 30 m
+are then excluded from training and evaluation. In all cities
+except Calgary, Montr´eal and Wellington, the number of
+buildings per region is capped, so that dense commercial
+districts do not dominate a city’s distribution.
+Each crop covers 48 m × 48 m at 12.5 cm per pixel (384×
+384), in a local east-north-up frame centered on the footprint
+centroid. A 32 m training window rotated freely spans at
+most
+√
+2 · 32 ≈45.3 m, so it stays inside real image pixels.
+A.3. Instance Masks
+We segment every building with a single frozen SAM2.1 [49]
+(Hiera-B+) checkpoint across all cities, passing each mask
+alongside RGB as an unthresholded 8-bit probability map.
+Predicting masks from the image rather than rasterizing
+cadastre polygons captures the visible roof extent, including
+off-nadir relief displacement (lean), and supports inference
+without a 3D model or cadastre.
+Prompting experiment.
+We evaluate six SAM2.1 strate-
+gies on 2,000 buildings per city by median IoU (binarized
+13
+
+
+City
+Geometry source
+Geometry license
+Imagery source
+GSD (cm)
+Ortho
+Image / model year
+Image license
+Calgary
+BuildingWorld (City of Calgary)
+CC BY-NC-SA 4.0
+City of Calgary orthophoto
+7.5
+true
+2025 / 2022
+© City of Calgary; redistribution requested§
+Edmonton
+BuildingWorld (City of Edmonton)
+CC BY-NC-SA 4.0
+City of Edmonton 2019 (Pictometry)
+7.5
+conv.
+2019 / 2019
+no open license; redistribution requested§
+Montr´eal
+BuildingWorld (Ville de Montr´eal)
+CC BY-NC-SA 4.0
+CMM orthophoto 2016
+6
+true
+2016 / 2016
+© CMM; no open license; redistribution requested§
+Cape Town
+BuildingWorld (Cape Town LoD2)
+CC BY-NC-SA 4.0
+City of Cape Town, epoch matched per building
+8∗
+conv.
+2013–2023, matched
+© City of Cape Town; redistribution with attribution
+Wellington
+BuildingWorld
+CC BY-NC-SA 4.0
+LINZ Wellington urban aerial
+7.5
+conv.
+2021 / 2021
+CC BY 4.0
+Dortmund, Cologne,
+OpenGeodata.NRW LoD2 (CityGML)
+dl-de/zero-2-0
+NRW DOP10
+10
+true
+2025 / 2025†
+dl-de/zero-2-0
+D¨usseldorf, Bonn
+M¨unster
+OpenGeodata.NRW LoD2 (CityGML)
+dl-de/zero-2-0
+NRW DOP10
+10
+true
+2026 / 2025
+dl-de/zero-2-0
+Basel
+swissBUILDINGS3D 3.0, Basel-Stadt cadastre
+swisstopo OGD; Basel-Stadt OGD
+swisstopo SWISSIMAGE
+10
+conv.
+2024 / 2024
+swisstopo OGD
+Zurich
+Stadt Z¨urich roof model
+open use
+swisstopo SWISSIMAGE
+10
+conv.
+2025 / 2024
+swisstopo OGD
+Table S1. Overview of geometric models and visual data sources in OrthoCities, with licenses as checked in November 2026. §Redistribution
+requested from the provider in November 2026: its crops will be hosted directly once permission is granted, and a checksum-verified script
+that fetches them from the provider’s public service will be provided (Sec. A.1). ∗Cape Town includes 1,451 instances sampled at 5 cm GSD.
+†A subset of the North Rhine-Westphalia models originates from 2016–2017 cadastre surveys.
+at 0.5) against the unregistered cadastre footprint (Tab. S2).
+We pair two prompts, the footprint centroid (Point) and the
+footprint bounding box plus centroid (Box), with three selec-
+tion rules over center-covering candidates: highest SAM2
+confidence (Score), smallest area (Smallest), and highest
+footprint IoU (Fp. IoU, an oracle upper bound).
+Box prompts outperform Point prompts in every city un-
+der every rule, and once constrained by a box, the selection
+rule barely matters (Tab. S2). Point prompts succeed on
+detached housing (e.g., Edmonton, Calgary, Wellington) but
+fail where buildings touch (e.g., Basel, Zurich), even under
+the oracle Fp. IoU rule (0.56 and 0.57): a single click on
+a contiguous roof is ambiguous between a roof facet, the
+building, and the city block, causing Smallest to latch onto
+individual facets everywhere. We therefore use Box + Fp.
+IoU as the benchmark’s delivered mask.
+Robustness to mask errors.
+Perturbing only the test-
+time mask channel with fixed model weights and sampling
+(Tab. S3, second group) shows that OrthoDiT relies on the
+mask primarily for instance localization rather than exact
+contours. Replacing the soft SAM2.1 mask with a hard bi-
+nary LoD2 footprint improves the results slightly (F1@25 cm
+of 0.713 vs. 0.705). Eroding or dilating by 1 m moderately
+lowers F1 (0.667 and 0.667) with negligible impact on height
+or orientation. Shifting the mask by 2 m drops F1 to 0.592
+while height MAE stays constant (0.66 m), as the roof is
+reconstructed intact at the shifted location. Conversely, an
+empty or full-white mask removes the instance cue and col-
+lapses all metrics (F1 of 0.327 and 0.137). Severe segmenta-
+tion failures, such as a mask that merges an adjacent building
+or truncates a roof wing, propagate directly into the gener-
+ated point cloud.
+Footprint-free inference.
+Because the cadastre only sup-
+plies a coarse prompt box for the delivered mask, deployment
+without footprints can simply prompt SAM2.1 with a box
+from any 2D detector, OpenStreetMap, or user input using
+the reference-free Score rule, which matches the delivered
+mask’s IoU (Tab. S2).
+To test the stricter zero-box setting, we evaluate OrthoDiT
+with a point-only mesh-free mask (Point + Score), centering
+the crop and reference frame on the active mask’s centroid
+(Tab. S3, Mesh-free). Across all cities, switching to a center
+Wellington
+detached
+Delivered mask
+Mesh-free mask
+Ours, delivered
+Ours, mesh-free
+Reference
+Calgary
+detached
+Calgary
+detached
+Edmonton
+detached
+Dortmund
+touching
+Cologne
+touching
+F1 0.98
+F1 0.98
+F1 1.00
+F1 1.00
+F1 0.94
+F1 0.38
+F1 0.98
+F1 0.33
+F1 0.83
+F1 0.64
+F1 0.94
+F1 0.84
+Figure S1. Delivered vs. mesh-free masks on detached roofs where
+both succeed (top), detached failure cases of the mesh-free mask
+(middle), and touching roofs (bottom), with OrthoDiT F1@25 cm.
+Examples have delivered F1 ≥0.8 and are selected by rule (touch-
+ing pair chosen among typical roofs). Rings mark collapsed speck
+masks.
+click reduces mean F1@25 cm from 0.705 to 0.568 and
+increases orientation and height errors (3.3◦to 4.7◦; 0.66 m
+to 0.80 m). Splitting test roofs by cadastre adjacency shows
+that this drop is concentrated on touching buildings, where
+point-mask IoU falls to 0.63 (vs. 0.78 on detached) and
+median per-roof F1 drops by 0.050 (vs. 0.007 on detached).
+On detached roofs, point prompts fail only when SAM2.1
+isolates a single roof tier or collapses to a speck around the
+click (Fig. S1, middle). Thus, a single click suffices for
+most detached buildings, whereas contiguous roofs require a
+coarse bounding box.
+14
+
+
+Center point
+Footprint box
+City
+Score
+Smallest
+Fp. IoU
+Score
+Smallest
+Fp. IoU
+Edmonton
+0.91
+0.45
+0.93
+0.93
+0.93
+0.94
+Calgary
+0.87
+0.38
+0.91
+0.92
+0.92
+0.93
+Wellington
+0.85
+0.44
+0.91
+0.91
+0.91
+0.93
+Montr´eal
+0.74
+0.65
+0.84
+0.88
+0.87
+0.89
+Cape Town
+0.65
+0.43
+0.77
+0.81
+0.81
+0.83
+Bonn
+0.55
+0.45
+0.71
+0.77
+0.77
+0.79
+M¨unster
+0.55
+0.43
+0.74
+0.81
+0.79
+0.82
+Cologne
+0.52
+0.42
+0.70
+0.79
+0.78
+0.81
+D¨usseldorf
+0.52
+0.44
+0.70
+0.80
+0.79
+0.82
+Dortmund
+0.51
+0.44
+0.74
+0.81
+0.79
+0.82
+Zurich
+0.42
+0.30
+0.57
+0.81
+0.78
+0.84
+Basel
+0.41
+0.33
+0.56
+0.80
+0.79
+0.83
+Table S2. SAM2.1 prompting experiment: median IoU with the
+unregistered cadastre footprint on 2,000 buildings per city. Point +
+Score is the mesh-free mask, Box + Score the reference-free gate
+mask, and Box + Fp. IoU the delivered mask.
+A.4. Registration
+To align each cadastre footprint with the image, we cross-
+correlate (via FFT) the footprint against the binarized
+SAM2.1 candidates (thresholded at 0.5) from both prompts
+on the crop grid; because translation preserves area, the cor-
+relation peak directly maximizes IoU. A building is rejected
+if no valid shift is found, if its post-shift IoU remains below
+0.5, or if the shift exceeds a per-city cap (1.5–3.8 m). This
+quality filter discards 2.2 % of eligible buildings overall and
+16.8 % in Montr´eal, where large offsets frequently exceed
+the cap (Tab. S4).
+Post-registration agreement, measured as the IoU between
+the shifted footprint and its matched candidate, improves in
+every city, showing the largest gains in Calgary and Montr´eal
+and the smallest in the five NRW cities, whose orthopho-
+tos and 3D models originate from the same state survey
+(Fig. S2). Across the corpus, median IoU reaches 0.936
+(10th percentile: 0.838) and 0.924 on the test split (Tab. S4).
+This IoU serves as a consistency check rather than a metric
+alignment error: it is unitless and scale-dependent, since an
+identical boundary offset penalizes a small footprint more
+heavily than a large one. Moreover, it remains below 1
+even under a perfect shift because the image captures roof
+overhangs and perspective lean where the cadastre traces
+ground-level walls, alongside inherent SAM2.1 boundary
+noise.
+Any residual misalignment has little impact on bench-
+mark scoring.
+Orientation error is translation-invariant
+(Sec. B.3), and horizontally displacing a perfect prediction
+by one crop pixel (12.5 cm) leaves its F1@25 cm at 0.999,
+while a two-pixel shift (25 cm) lowers it only from 0.999 to
+0.992 (mean over 64 relief roofs per city).
+Validation on synthetic renders.
+The post-shift IoU of
+Tab. S4 shows that the footprint and the mask agree, not that
+the shift is correct, and real imagery provides no ground-
+0.75
+0.80
+0.85
+0.90
+0.95
+Median IoU of footprint and SAM2 candidate
+Calgary
+Montréal
+Basel
+Zurich
+Edmonton
+Cape Town
+Wellington
+Cologne
+Dortmund
+Düsseldorf
+Bonn
+Münster
+SWISSIMAGE
+10cm
+NRW
+DOP10
+Before
+After, true orthophoto
+After, conventional orthophoto
+Figure S2. Median IoU between the cadastre footprint and its
+SAM2.1 candidate before and after registration per city, grouped
+by imagery program.
+truth position to check it against. We therefore apply the
+same registration to synthetic scenes from an Unreal Engine-
+based renderer, where the true position is known. The test
+set comprises 254 buildings that meet the benchmark filters,
+each rendered as a true orthophoto under eight sun azimuths
+(2,032 images) and as views tilted by 3–20◦along two direc-
+tions (2,794 images), with masks from SAM2.1 under the
+Box prompt of Sec. A.3.
+On true orthophotos, where the correct shift is zero, the
+median estimated shift is 0 m and 90 % of shifts stay within
+one pixel (12.5 cm); only 2.5 % exceed 25 cm, mostly where
+trees hide part of the roof.
+On tilted views, the roof is displaced by z tan θ, and we
+compare the estimated shift with the shift that registers the
+footprint to the rendered roof and wall silhouette (Tab. S5).
+The median error is 0 m up to 10◦, 0.125 m at 15◦and 0.25 m
+at 20◦, and after registration the correlation between building
+height and shift falls from 0.61 to 0.24. At 20◦, however,
+21 % of the views are off by more than 1 m, where SAM2.1
+either misses an occluded part of the roof or includes the
+exposed wall. Up to about 15◦, the registration thus places
+the reference on the visible roof, as intended.
+A.5. Roof Points and Confidence
+The 10,000 roof points are sampled with a seed tied to the
+building id and take the normal of their mesh face. The
+frame of Eq. (1) points to true north, correcting the meridian
+convergence (0.23◦–0.56◦across Edmonton), and s and zg
+are stored per building so world coordinates can be recovered.
+Each pair has a confidence
+w = IoUgate · 0.5 ∆t/15,
+(S1)
+with ∆t the image–model gap in years; both factors are
+stored, and the benchmark uses w ≥0.8. The 15-year half-
+life is a fixed prior shared by all cities, not a fitted value:
+under the gate w ≥0.8 it admits an image–model gap of at
+15
+
+
+All test roofs
+Touching
+Detached
+Mask
+Height (m) ↓
+F1 ↑
+Orient. (◦) ↓
+Height (m) ↓
+F1 ↑
+Orient. (◦) ↓
+Height (m) ↓
+F1 ↑
+Orient. (◦) ↓
+Delivered (footprint box)
+0.66
+0.705
+3.3
+0.71
+0.687
+3.3
+0.65
+0.703
+3.5
+Footprint box, SAM2 score
+0.67
+0.704
+3.3
+0.71
+0.685
+3.3
+0.65
+0.703
+3.5
+LoD2 footprint
+0.67
+0.713
+3.3
+0.72
+0.694
+3.3
+0.66
+0.711
+3.5
+Eroded by 1 m
+0.70
+0.667
+3.4
+0.75
+0.651
+3.4
+0.69
+0.664
+3.6
+Dilated by 1 m
+0.64
+0.667
+3.5
+0.69
+0.650
+3.4
+0.62
+0.665
+3.6
+Shifted by 2 m
+0.66
+0.592
+3.7
+0.71
+0.583
+3.7
+0.64
+0.587
+3.9
+Mesh-free (center point)
+0.80
+0.568
+4.7
+0.84
+0.533
+4.9
+0.78
+0.571
+4.8
+Empty (all 0)
+1.66
+0.327
+6.6
+1.79
+0.301
+6.5
+1.61
+0.337
+6.7
+Full view (all 1)
+0.99
+0.137
+6.8
+1.03
+0.127
+6.7
+0.97
+0.140
+6.9
+Table S3. OrthoDiT across test-time masks using a fixed checkpoint, sampler, and seed (first row matches the main paper). Touch-
+ing/Detached‡: grouped by cadastre adjacency (‡source GIS schemas lack valid neighbor splits in two cities, so predominantly detached
+Calgary is assigned to detached and rowhouse-dense Montr´eal to touching). Metrics: height MAE (m), F1@25 cm, and orientation error (◦).
+Shift (m)
+Rejected
+IoU after
+Test IoU
+City
+p50 / p95
+(%)
+p50 / p10
+p50
+Calgary
+1.15 / 1.74
+0.7
+0.963 / 0.936
+0.961
+Edmonton
+0.52 / 1.15
+0.7
+0.943 / 0.860
+0.946
+Wellington
+0.35 / 0.84
+1.2
+0.933 / 0.830
+0.929
+Zurich
+0.71 / 2.13
+6.3
+0.916 / 0.858
+0.920
+M¨unster
+0.18 / 0.64
+1.5
+0.912 / 0.866
+0.913
+D¨usseldorf
+0.28 / 0.73
+2.1
+0.911 / 0.867
+0.914
+Cologne
+0.28 / 0.80
+1.8
+0.911 / 0.867
+0.914
+Dortmund
+0.28 / 0.76
+1.6
+0.909 / 0.867
+0.905
+Basel
+0.76 / 2.16
+3.1
+0.903 / 0.826
+0.903
+Bonn
+0.28 / 0.79
+1.7
+0.901 / 0.863
+0.907
+Cape Town
+0.35 / 1.12
+3.5
+0.901 / 0.741
+0.919
+Montr´eal
+1.23 / 2.30
+16.8
+0.896 / 0.760
+0.908
+Corpus
+0.62 / 1.67
+2.2
+0.936 / 0.838
+0.924
+Table S4. Per-city registration summary: applied shift magnitude,
+share of eligible buildings rejected, and post-shift footprint-to-
+candidate IoU across all buildings and on the test split, ranked by
+median IoU.
+View
+True
+Est.
+Med. err.
+p90 err.
+True ortho
+0
+0
+0
+0.125
+3◦
+0.25
+0.25
+0
+0.125
+6◦
+0.45
+0.45
+0
+0.125
+10◦
+0.76
+0.75
+0
+0.177
+15◦
+1.00
+1.00
+0.125
+0.707
+20◦
+1.38
+1.13
+0.25
+1.5
+Table S5. Registration on synthetic renders with known positions
+(meters, medians; one pixel is 0.125 m). True: shift that registers
+the footprint to the rendered roof and wall silhouette. Est.: shift
+estimated from the SAM2.1 mask. Error: estimated against true
+shift.
+most 15 log2 1.25 ≈4.8 years even at perfect IoU, so older
+pairs enter neither training nor the benchmark.
+A.6. City Similarity
+To verify that each city contributes distinct data and to pre-
+vent cities from the same regional survey from leaking across
+splits in our city-diversity experiment (Tab. 4), we group
+cities by quantifying inter-city similarity across three dis-
+tances in [0, 1]. For building geometry and label quality,
+we compute the mean Jensen–Shannon distance between
+city-level histograms of geometric attributes (footprint ra-
+dius, height, area, relief, and roof planes) and quality metrics
+(delivered-mask IoU, confidence, and registration shift). For
+visual appearance, we run a nearest-neighbor two-sample
+test on frozen DINOv2 ViT-B/14 [41] features extracted
+from 2,000 unmasked evaluation views per city: within each
+city pair, every view is assigned the city label of its nearest
+neighbor, and the resulting accuracy a defines the distance
+max(0, 2a −1), ranging from 0 (indistinguishable distri-
+butions) to 1 (perfectly separable). We average the three
+distances into a combined metric and cluster cities via aver-
+age linkage (Fig. S3).
+The resulting distances confirm the need for cluster-level
+splits. The five North Rhine-Westphalia (NRW) cities, which
+share a single aerial survey and 3D model source, are the
+closest across every modality (geometry: 0.04–0.08; images:
+0.30–0.83), so holding out entire clusters rather than single
+cities keeps four nearly identical NRW neighbors out of the
+training set. Beyond NRW, visual appearance is almost com-
+pletely separable between cities: image distance ranges from
+0.86 to 1.00 across different aerial programs, and reaches
+0.87 even between Basel and Zurich, which share the same
+national survey. Each city thus contributes distinct imaging
+characteristics alongside its architectural geometry.
+Cutting the combined dendrogram yields the six clusters
+used in Tab. 4 (Fig. S3d), two of which are driven by label
+quality rather than geometry or appearance. Specifically,
+Calgary is closest to Edmonton in both geometry (0.21) and
+imagery (0.86), but its large registration shifts and corpus-
+leading post-registration agreement (Tab. S4) yield a mean
+label-quality distance of 0.71 to all other cities, isolating it
+as a singleton cluster. Conversely, Edmonton and Welling-
+ton pair through similar label quality (0.17) and building
+geometry (0.23), even though their images are almost fully
+separable (0.99).
+16
+
+
+0.0
+0.2
+0.4
+Distance
+Cape Town (CPT)
+Montréal (MTL)
+Zurich (CH)
+Calgary (CGY)
+Edmonton (A)
+Wellington (A)
+Basel (CH)
+Bonn (NRW)
+Cologne (NRW)
+Düsseldorf (NRW)
+Dortmund (NRW)
+Münster (NRW)
+(a) Buildings
+0.0
+0.5
+1.0
+Distance
+Montréal (MTL)
+Calgary (CGY)
+Edmonton (A)
+Bonn (NRW)
+Cologne (NRW)
+Münster (NRW)
+Dortmund (NRW)
+Düsseldorf (NRW)
+Basel (CH)
+Zurich (CH)
+Cape Town (CPT)
+Wellington (A)
+(b) Images
+0.00
+0.25
+0.50
+Distance
+Calgary (CGY)
+Edmonton (A)
+Wellington (A)
+Cape Town (CPT)
+Montréal (MTL)
+Münster (NRW)
+Bonn (NRW)
+Dortmund (NRW)
+Cologne (NRW)
+Düsseldorf (NRW)
+Basel (CH)
+Zurich (CH)
+(c) Label quality
+0.00
+0.25
+0.50
+Distance
+Calgary (CGY)
+Montréal (MTL)
+Bonn (NRW)
+Cologne (NRW)
+Münster (NRW)
+Dortmund (NRW)
+Düsseldorf (NRW)
+Basel (CH)
+Zurich (CH)
+Cape Town (CPT)
+Edmonton (A)
+Wellington (A)
+(d) Combined
+Figure S3. Inter-city distance matrices clustered by average linkage: (a) building geometry, (b) image appearance (frozen DINOv2), (c) label
+quality, and (d) their combined mean, with the dashed cut defining the six clusters of Tab. 4 (in brackets).
+B. Benchmark Details
+B.1. Input and Output
+At test time, each method receives a north-up 32 m RGB
+view (256 × 256 pixels, cropped from the 48 m patch) and
+the soft SAM2.1 mask, both centered on the mask centroid.
+Along with the image and mask, we provide the scale factor,
+source GSD, and orthophoto type. The reference lives in the
+frame of Eq. (1), centered on the footprint centroid, which
+differs from the mask-centered view by the offset between
+the two centroids. Because this offset is derived from the
+reference footprint, it only defines the scoring frame and is
+never an input: no method, including OrthoDiT, receives
+it. The evaluation harness adds it to every prediction after
+inference, a pure translation that is equivalent to scoring
+prediction and reference in the mask-centered frame, so hor-
+izontal placement is still judged against the mask alone. All
+other metadata—including ground elevation, building height,
+and the cadastre footprint—are withheld; methods that con-
+sume the ground-truth footprint are reported separately as an
+oracle. Any spatial trimming of the output geometry must
+rely solely on the method’s own predictions using an explic-
+itly stated rule. For uniform evaluation, every submission is
+resampled to 10,000 points: meshes via area-weighted sur-
+face sampling (seeded by the sample identifier), height fields
+on a jittered grid, interpolated bilinearly, inside the input
+mask where the method predicts at least 1 m above ground
+(Sec. D.1), and point clouds via farthest-point sampling (sub-
+missions with fewer than 10,000 points are rejected).
+B.2. Held-Out Protocol
+In our cross-city generalization protocol (P2), the held-out
+city cluster contributes no buildings to training or model
+selection, while models trained with and without the cluster
+share an identical architecture, training recipe, step count,
+and sampler. We hold out Cape Town for this protocol: it
+is among the most visually and geometrically distinct cities
+(Sec. A.6), lies on a separate continent, and features the
+oldest imagery and shallowest roofs in the corpus. Unlike
+Basel and Zurich, none of Cape Town’s test buildings exceed
+the 99th height percentile of the remaining training corpus,
+ensuring that height error measures domain shift to an unseen
+city rather than out-of-distribution building heights.
+The zero-shot P2 evaluation set comprises 10 buildings
+from each of the 397 Cape Town regions across every split,
+selected under the standard in-distribution (P1) filters. P2
+reports both the standalone zero-shot score of the model
+trained without Cape Town and the generalization gap (the
+cost of the unseen city), defined as the per-building score
+difference between the models trained without and with Cape
+Town on the Cape Town roofs of the P1 test split (with 95 %
+bootstrap confidence intervals). As a control, we also verify
+that this difference remains near zero across the other eleven
+in-distribution cities. P2 thus measures full-scale zero-shot
+transfer on a single held-out city; the city-diversity study
+(Tab. 4) evaluates transfer to further unseen city groups, but
+with scaled-down models rather than the full architecture.
+B.3. Metric Details
+We first define the metrics and then verify that each responds
+to the error it is meant to measure, and that the F1 threshold
+does not decide the comparison.
+Height.
+Let ˆzi and zj be the heights of the points of ˆP and
+P, and Qq the q-quantile. Per building,
+eh = ¯ˆz −¯z,
+eeave = Q0.1(ˆz) −Q0.1(z),
+eridge = Q0.9(ˆz) −Q0.9(z),
+(S2)
+where the bar is the mean over points, an area-weighted
+mean since points are sampled uniformly by area. We report
+the mean of |e| over buildings and the signed bias, the mean
+of eh.
+17
+
+
+Where a reference omits the eave overhang, eeave is biased
+downward for a correct prediction (Sec. E.1).
+Vertical alignment.
+With dB(a) = minb∈B∥a −b∥, the
+Chamfer distance of Eq. (2) is
+CD(A, B) = 1
+|A|
+∑︂
+a∈A
+dB(a)2 + 1
+|B|
+∑︂
+b∈B
+dA(b)2.
+(S3)
+d∗is found by a dense scan, as the objective has a local
+minimum wherever a predicted plane snaps to a reference
+plane, over
+d ∈[d0 −w, d0 + w],
+d0 = ¯z −¯ˆz,
+w = r( ˆP) + r(P) + 0.5 m,
+(S4)
+with r(·) = max z −min z the relief, on 1,024 points per
+cloud, first with a step of at most 5 cm and then of 0.5 cm
+around the best coarse shift. The window never clips the
+optimum, and the scan is exactly equivariant to vertical trans-
+lation.
+Shape F1.
+On the aligned prediction ˆP′ = ˆP + d∗ez,
+Prτ =
+1
+| ˆP′|
+∑︂
+ˆp∈ˆ
+P′
+1
+[︁
+dP(ˆp) < τ
+]︁
+,
+Reτ =
+1
+|P|
+∑︂
+p∈P
+1
+[︁
+d ˆ
+P′(p) < τ
+]︁
+,
+(S5)
+and F1τ = 2 PrτReτ/(Prτ +Reτ), with τ = 25 cm, chosen
+as described below.
+Orientation and pitch.
+For the unit normals ˆ
+N and N, all
+oriented upward, the one-sided term of Eq. (3) is
+δ(A, B) =
+1
+|A|
+∑︂
+a∈A
+min
+b∈B arccos
+(︁
+a⊤b
+)︁
+,
+(S6)
+A Chamfer distance between the Gaussian images of
+the two roofs, on 4,096 points per cloud. Opposite slopes
+are not merged. Predicted normals are fitted by PCA over
+16 neighbors; the reference keeps its exact face normals,
+since PCA normals turn vertical along ridges. The pitch,
+descriptive and not scored, is
+θ(n) = arccos |nz|,
+pitch = median
+{︁
+θ(n) : θ(n) > 10◦}︁
+,
+(S7)
+and 0 for a roof with no face steeper than 10◦.
+Realism.
+KID (Sec. 3.4), with the uniform input of
+Sec. B.4, is computed once over the relief roofs of all twelve
+cities, between the set of predictions and the set of refer-
+ences of the same buildings, with the unbiased estimator;
+its spread is the standard deviation over 20 random halves
+of the buildings. The real-roof floor draws training roofs,
+matched in number per city, against the same references.
+Defect
+Height (m)
+F1@25 cm
+Orient. (◦)
+KID (FPS)
+KID
+None (perfect roof)
+0.01
+0.999
+0.3
+−2
+−2
+Placement
+1 m too high
+1.00
+0.999
+0.3
+−2
+−2
+25 cm sideways
+0.01
+0.992
+0.3
+−2
+−2
+50 cm sideways
+0.01
+0.818
+0.3
+−2
+−2
+Rotated by 15◦
+0.01
+0.555
+4.3
+−1
+−1
+Rotated by 90◦
+0.01
+0.258
+14.7
+−1
+−1
+Shape
+Relief ×0.75
+0.01
+0.767
+4.0
+30
+31
+Relief halved
+0.01
+0.518
+8.5
+178
+178
+Flat, at the true height
+0.01
+0.328
+18.2
+1355
+1258
+Upside down
+0.01
+0.202
+2.6
+591
+544
+Ridges rounded
+0.01
+0.962
+2.7
+7
+5
+Ridges rounded, strongly
+0.02
+0.906
+3.4
+41
+33
+Points
+5 cm noise
+0.01
+0.999
+4.5
+30
+21
+15 cm noise
+0.01
+0.935
+13.1
+264
+128
+0.5 % floaters
+0.01
+0.997
+0.4
+707
+23
+2 % floaters
+0.03
+0.989
+0.7
+1845
+123
+10 % floaters
+0.14
+0.947
+2.3
+1645
+538
+25 % of the roof missing
+0.13
+0.849
+0.4
+1
+12
+50 % of the roof missing
+0.18
+0.579
+1.2
+25
+65
+Identity
+Another building, same city
+3.08
+0.171
+13.9
+−2
+−2
+Table S6. Response of each metric to one controlled defect of
+768 perfect roofs (64 per city). Height is the mean absolute error,
+KID is ×103 with the uniform input used throughout, KID (FPS)
+the usual input (Sec. B.4). Floaters replace points by uniform
+points in the bounding box widened by 2 m and extended 3 m
+upward; rounded ridges replace each height by the mean over its 64
+horizontal neighbors; the missing part is one end of the roof along
+its long axis. Shaded: the metric moved, by more than 5 cm for
+height, more than three half-sample standard deviations for KID,
+and more than 5 % of its change from the perfect to the flat roof
+otherwise.
+What each metric responds to.
+Table S6 applies one
+controlled defect at a time to perfect predictions, fresh draws
+of 10,000 points from the reference mesh, of 768 test roofs
+(64 per city), and scores them with the benchmark. Each
+metric responds to the error it is meant for. Height error is
+the only metric that sees a roof placed 1 m too high (1.00 m),
+while F1, orientation and KID stay at their perfect values.
+Conversely, a flat roof at the true height keeps the height error
+of a perfect roof (0.01 m) but lowers F1 to 0.328 and raises
+the orientation error to 18.2◦. Only F1 sees a horizontal shift
+(0.818), since the orientation distance is translation-invariant;
+orientation sees a rotation (14.7◦) and rounded ridges (2.7◦),
+which F1 notices only weakly (0.962). KID compares the set
+of predicted roofs with the set of references, each centered
+on its median, so it does not see placement, rotation or a roof
+taken from another building (−2), which the other metrics
+penalize, but it reacts to every change of roof shape.
+Choice of τ.
+F1 depends on the sampling as well as on
+the shape. Two independent draws of 10,000 points from
+the same surface do not coincide at small distances, so a
+perfect roof scores only 0.433 at τ = 5 cm and 0.847 at
+10 cm. The limit fades between 15 cm (0.971) and 25 cm
+(0.999), and we use τ = 25 cm, where it no longer affects
+F1. The choice does not decide the comparison: the ranking
+of the methods of Tab. 2 is the same at every threshold from
+5 to 100 cm (Fig. S4 shows 15 cm and above), and the area
+under the F1 curve from 5 to 50 cm ranks them in the same
+order (Kendall’s rank correlation with the ranking at 25 cm:
+18
+
+
+15
+20
+25
+30
+40
+50
+75
+100
+Threshold τ (cm)
+0.4
+0.6
+0.8
+1.0
+F1
+HTC-DC Net
+RS3DAda
+Marigold V2
+AIM2PC
+Perfect roof
+Ours
+DA-V2-B
+Figure S4. F1 against its threshold for the methods of Tab. 2 and
+for a perfect roof, a fresh draw of points from the reference mesh.
+The dotted line marks the benchmark threshold of 25 cm.
+1.00 at every threshold, 1.00 for the area).
+Height and shape.
+Height and shape are scored separately
+because their errors are largely independent.
+Per build-
+ing, the error of the roof’s relief, the mean of its top 10 %
+of heights minus the mean of its bottom 10 %, correlates
+only weakly with the height error (Spearman 0.19–0.29 over
+the methods of Tab. 2, except AIM2PC, which predicts no
+height).
+B.4. KID Input
+KID is usually computed on 1,024 farthest-point samples of
+each cloud, centered on their mean and scaled to the unit
+sphere by the farthest point. This input over-reacts to stray
+points: farthest-point sampling picks isolated points first, so
+almost every floater becomes a set-abstraction center, and a
+single far point sets the scale and shrinks the roof. In Tab. S6,
+replacing 0.5 % of a perfect roof’s points by floaters raises
+this KID (FPS) from −2 to 707, and 2 % floaters score 1845,
+more than a flat roof (1355), although their F1@25 cm stays
+at 0.989.
+We therefore draw the 1,024 points uniformly at random,
+center them on their median, and divide every roof by one
+fixed radius, the median radius of the test references; the
+encoder, its weights and the kernel are unchanged. Floaters
+then enter in proportion to their share of the cloud: 2 %
+floaters score 123, against 1258 for the flat roof, while
+changes of relief, rounded ridges and point noise still register
+(Tab. S6). This KID is used throughout the paper.
+B.5. Aggregation and Leakage
+Per-city means carry 95 % confidence intervals from 1,000
+seeded bootstrap resamples of the buildings. The headline
+is the mean over cities with equal weights, as a mean over
+buildings would be dominated by Calgary, Cape Town and
+Edmonton. Every scored building carries its city, relief class,
+Stage
+Grid
+Cell
+Source image
+2562
+12.5 cm
+Encoder input (bilinear)
+4482
+7.1 cm
+ViT-B/14 patches, spatial tokens F
+322
+1.0 m
+Upsampler output D, ˆH, ˆO
+642
+0.5 m
+Height target
+642
+0.5 m
+Positional embedding, xy
+–
+55 m to 3.4 cm
+Positional embedding, relief
+–
+23 m to 1.5 cm
+Benchmark shape tolerance
+–
+25 cm
+Table S7. Spatial resolution at each stage of OrthoDiT, over the
+32 m view. For the positional embeddings, the range of wave-
+lengths.
+number of roof planes, height, area, radius, source GSD,
+orthophoto type, registration IoU and confidence, so any
+subset can be evaluated without scoring again. A sampled
+method also varies with its random seed; we report this
+sampling noise for our model, and a difference below it is
+not a result.
+The benchmark guards against leakage in three ways. The
+splits are region-disjoint with a 48 m buffer (Sec. 3.3); in
+P2 no building of the held-out group is used for training or
+model selection; and no setting is chosen on the scored test
+buildings. One source is shared by every method and cannot
+be controlled: the pretraining data of image encoders such
+as DINOv2 may contain aerial images.
+C. Model Details
+This section provides the full architectural specifications,
+hyperparameters, and design justifications supporting the
+method described in Secs. 4 and 4.1 to 4.4. OrthoDiT outputs
+a dense point cloud rather than a watertight, polygonal LoD2
+mesh; converting it into a compact CAD model requires
+downstream plane fitting and topological surface assembly,
+which we do not address in this work.
+C.1. Resolutions
+Table S7 summarizes the spatial resolution at each stage of
+OrthoDiT across the 32 × 32 m view. Because the point
+denoiser operates in continuous 3D space with positional
+embeddings reaching down to 1.5 cm, the convolutional up-
+sampler only needs to decode image features to a 642 grid
+(0.5 m cells) rather than full image resolution.
+C.2. Encoder and Adapter
+Spatial Tokens and Adapter. Each input crop is resized
+to 448 × 448 px, corresponding to 1 m per ViT-B/14 patch
+on a 32 × 32 grid. We extract patch tokens from ViT lay-
+ers 3, 7, and 11 and concatenate them with the building
+mask (average-pooled to the same 32 × 32 grid), yielding a
+2,305-channel representation (3 × 768 + 1 mask channel).
+The adapter maps this tensor to the spatial tokens F via a
+BatchNorm layer followed by two 3×3 convolutional blocks
+19
+
+
+(reducing the width to 384 channels), each equipped with
+GroupNorm and SiLU activations.
+Global Embedding. The global conditioning vector
+is computed by combining pooled spatial tokens with
+multi-layer class tokens:
+g
+=
+LN
+(︁
+W1 avgpool(F) +
+W2 [CLS3; CLS7; CLS11]
+)︁
+.
+Applying LayerNorm (LN)
+keeps g at unit scale; this normalization is critical for train-
+ing stability because g drives every adaLN modulation; an
+unnormalized embedding contributed to an early divergence
+in our runs.
+Backbone Fine-Tuning. During training, the DINOv2
+ViT backbone is fine-tuned at 0.1× the base learning rate
+with its gradients clipped separately at a maximum norm of
+1.0. We keep the backbone in evaluation mode throughout
+training; because DINOv2 contains neither BatchNorm nor
+dropout layers, this ensures deterministic feature extraction
+without freezing the weights.
+C.3. Convolutional Upsampler
+Architecture and Predictions. Table S8 details the archi-
+tecture of the convolutional upsampler. A pixel-shuffle layer
+and two 3 × 3 convolutional blocks decode the 1.0 m spa-
+tial tokens F into 0.5 m dense features D. From D, two
+parallel 1 × 1 convolutions predict the height map ˆH and
+the occupancy map ˆO. Heights are predicted unbounded
+in standardized units, hstd = (h −µh)/σh, using dataset
+statistics µh = 5.55 m and σh = 3.39 m. In the multi-scale
+gradient term of Eq. (6), coarser residuals are computed as
+occupancy-weighted averages of finer residuals, and finite
+differences are evaluated solely between mutually occupied
+neighboring cells.
+Target Construction and Augmentation. The ground-
+truth height of each 0.5 m cell is defined as the highest ref-
+erence point falling within that cell. Because we rasterize
+this target on the fly from the transformed 3D point cloud
+for every training sample, the height map remains strictly
+registered with the image under arbitrary continuous rota-
+tions and crop jitter, without requiring pre-computed rasters.
+By contrast, the raster-based baselines in Tab. 2 rely on pre-
+rendered unrotated target grids, restricting their geometric
+augmentation to the eight discrete dihedral transforms of a
+square (Tab. S9). Note that taking the maximum height over
+a sloped cell yields a value slightly higher than the true plane
+height at the cell center. While this constant offset does not
+alter the slope of planar facets, reading the datum of Eq. (9)
+from ˆH can introduce a minor upward shift on pitched roofs.
+C.4. Point Denoiser
+Coordinate and Feature Embeddings. The positional em-
+bedding in Eq. (4) encodes each of the three spatial axes us-
+ing 16 log-spaced wavelengths ranging from 16 to 0.01 stan-
+dardized units. Applying sine and cosine functions yields a
+96-dimensional vector (3×32), which a linear layer projects
+Step Operation
+Output
+Cell
+In
+Spatial tokens F
+384 × 322
+1.0 m
+1
+Conv 3 × 3, 384 →768
+768 × 322
+1.0 m
+2
+Pixel shuffle (×2), GN, SiLU
+192 × 642
+0.5 m
+3
+2×[conv 3 × 3, GN, SiLU] →D 192 × 642
+0.5 m
+4a
+Conv 1 × 1 →height ˆH
+1 × 642
+0.5 m
+4b
+Conv 1 × 1 →occupancy ˆO
+1 × 642
+0.5 m
+Table S8. Layers of the convolutional upsampler and its two 1 × 1
+prediction layers. GN: GroupNorm.
+Depth Anything V2 (DPT) OrthoDiT upsampler
+Encoder grid
+372 at 518 px, 0.86 m
+322 at 448 px, 1.0 m
+Decoder
+4 layers, 4 scales, fusion
+1 level, 1 pixel shuffle
+Output cell
+12.5 cm (2562)
+0.5 m (642)
+Mask
+At the patch embedding
+Pooled, after the ViT
+Target
+Rendered mesh, 12.5 cm
+Highest point per cell
+Rotation augmentation 8 dihedral transforms
+Any angle
+Table S9. The convolutional upsampler against the DPT head of
+the Depth Anything V2 baseline.
+to 384 channels. To perform the 2D feature lookups into
+F and D, the standardized horizontal coordinates xy are
+rescaled by σxy/s (where s is the frame scale from Eq. (1))
+to map them into the image’s [−1, 1] normalized coordinate
+frame. Dedicated MLPs then project the bilinearly sampled
+features from F and D to 384 channels.
+Transformer Backbone and Initialization. For cross-
+attention, the image context consists of the spatial tokens
+F augmented with a 2D sine-cosine positional embedding
+and flattened into a sequence of 1,024 tokens. Within each
+Point-DiT block, self-attention is computed densely across
+all N points using fused attention kernels, and the feedfor-
+ward MLP uses a hidden dimension of 1,536. Drop-path
+regularization increases linearly with depth from 0 to 0.1.
+All adaLN modulation layers and the final output projection
+are zero-initialized so that every transformer block acts as
+an identity mapping at the start of training; an earlier run
+without it diverged. Finally, the auxiliary surface-normal
+prediction head (LayerNorm, SiLU, a linear projection to 3
+channels with bias initialized toward +z, and ℓ2 normaliza-
+tion) is evaluated exclusively during training to compute the
+normal loss.
+C.5. Diffusion Schedule and Loss Details
+Coordinate Normalization. The normalization constants in
+Eq. (5) are σxy = 3.43 m (horizontal coordinates are scaled
+without centering), µr = 1.10 m, and σr = 1.45 m. Both the
+elevation datum and the dense height map are standardized
+using µh = 5.55 m and σh = 3.39 m.
+Noise Schedule. We use a linear variance schedule rang-
+ing from β1 = 10−5 to βT = 8 · 10−3 over T = 1000
+diffusion steps, rescaled to enforce a zero terminal signal-to-
+noise ratio (SNR). Enforcing zero terminal SNR is essential:
+without it, the most corrupted state xT retains a faint resid-
+ual of x0, allowing the network to infer building height
+20
+
+
+from residual noise rather than from the input image. Con-
+sequently, inference uses trailing timestep spacing so that
+generation begins strictly from the terminal noise level at
+t = T −1.
+Plane Loss Stability. To compute the planar consistency
+loss in Eq. (8), we fit a plane z = ax+by+c at 2,048 sampled
+points, each to its 16 nearest neighbors, via ordinary least
+squares rather than Principal Component Analysis (PCA), as
+the backward pass through an eigendecomposition becomes
+numerically unstable on flat patches.
+Classifier-Free Guidance Dropout. To enable classifier-
+free guidance (CFG), we drop all image conditioning simul-
+taneously with probability 0.1 per training sample. Specifi-
+cally, the global embedding g, the spatial tokens F (affecting
+both cross-attention and the per-point lookup in Eq. (4)),
+and the per-point features sampled from D are replaced
+by learned null embeddings. Because the building mask
+only enters the network through these representations, an
+unconditioned sample receives neither image nor mask in-
+formation. We implement this replacement as an arithmetic
+blend, (1 −m) c + m c∅with m ∈{0, 1}, rather than array
+indexing, ensuring that the learned null embeddings receive
+valid gradients at every training step.
+C.6. Sampling
+At inference, the vertical datum ˆb (Eq. (9)) is estimated
+across all N generated points. Because it anchors the whole
+cloud, a global bias in ˆH shifts the entire reconstructed roof
+vertically even when its relief is predicted accurately. We
+sample point clouds using 100 deterministic DDIM steps
+(η = 0) with trailing timestep spacing (t = 999, 989, . . . , 9).
+Note that the activation threshold tc in Eq. (7) denotes a dif-
+fusion noise level rather than a sampling step index. At each
+denoising step, the conditional and unconditional branches
+are evaluated together in a single concatenated batch, and
+their predicted velocities are combined across all three spa-
+tial coordinates using a uniform guidance weight w = 1.5:
+ˆv = ˆv∅+ w (ˆvc −ˆv∅).
+C.7. Training Setup
+Table S10 summarizes our training hyperparameters and
+data filtering criteria. Two practical design choices merit
+emphasis. First, the photometric augmentation strength was
+calibrated so that a single random augmentation perturbs the
+DINOv2 image embedding by roughly the same magnitude
+as shifting between different cities in the dataset. Second,
+filtering out buildings taller than 30 m keeps rare high-rise
+towers and spires, whose elevations fall far into the tail of
+the relief distribution, out of training.
+Effective loss weights.
+Lplane and Lhc use only the sam-
+ples whose diffusion step lies below their threshold (t < 150
+and t < tc = 200; Lhc also skips samples whose condition-
+ing was dropped) and average over those within each GPU’s
+Data
+12 cities; footprint radius ≤14 m, pair confi-
+dence ≥0.8 (Eq. (S1)), height ≤30 m
+City repeats
+1 (Calgary, Edmonton), 3 (Montr´eal), 4
+(Wellington), 2 (others)
+Geometric aug.
+Rotation uniform in [0, 360◦), crop jitter σ =
+1 m; the same transform for image, mask,
+points and normals
+Photometric aug. Strength 1.5, p = 0.9: brightness, contrast,
+saturation, hue, gamma, channel gain, noise,
+blur and sharpening; RGB only
+Optimizer
+AdamW, β = (0.9, 0.999), weight decay
+10−4
+Learning rate
+10−4 (encoder 10−5), 6k warmup steps, co-
+sine to 10−6
+Clipping
+Norm 1.0, separately for the encoder and the
+rest
+Update guard
+Skip non-finite gradients and those > 20× the
+median of the last 200
+Precision
+bf16 autocast
+Batch
+2 × 16 GPUs (4 nodes × 4 NVIDIA L40S)
+= 32, no accumulation; effective weights of
+Lplane and Lhc by Eq. (S8)
+Steps
+250k; final checkpoint
+Table S10. Training setup of OrthoDiT.
+batch, so a batch without such a sample contributes nothing.
+With steps drawn uniformly from T = 1000, a sample is
+used with probability p (pplane = 0.15, phc = 0.9 × 0.2 =
+0.18), and with b samples per GPU the loss is active on a
+fraction 1 −(1 −p)b of the GPU batches. As gradients are
+averaged over GPUs, its weight in expectation is
+λeff = λ
+[︁
+1 −(1 −p)b]︁
+,
+(S8)
+which for the final model (b = 2, λp = λc = 1) is 0.28 for
+Lplane and 0.33 for Lhc. The same λ weighs more at a larger
+per-GPU batch: 0.73 and 0.80 for the ablation models of
+Sec. C.8 (b = 8), and 0.48 for Lplane in the model without
+Lhc of Tab. 5b (b = 4). The weights we state therefore hold
+for the per-GPU batch they were trained with.
+C.8. Ablation Models
+To keep computational costs manageable, the component
+ablation in Tab. 5a uses a scaled-down Point-DiT backbone
+(depth 8, width 256, and 4 attention heads) trained for 60k
+steps with a 1k-step linear warmup and cosine learning rate
+decay, while maintaining the full batch size of 32 and all
+other settings from Tab. S10. Every model variant is trained
+from scratch on the full multi-city training split and evaluated
+using the exact sampling protocol of Tab. 2 (100 DDIM steps,
+guidance scale 1.5, random seed 0, and height-map datum
+alignment via Eq. (9) whenever the upsampler is present).
+Starting from the base configuration (which already in-
+cludes the surface-normal loss Lnormal), each subsequent
+row in Tab. 5a introduces a single modification over the
+preceding row:
+1. Adding the convolutional upsampler to predict D, ˆH, and
+ˆO, supervised by the dense loss (Eq. (6)) with a single-
+scale gradient term (λg = 0.5);
+21
+
+
+2. Scaling the image encoder from ViT-S/14 to ViT-B/14;
+3. Expanding the gradient loss term in Eq. (6) to four spatial
+scales with weight λg = 2;
+4. Enabling the local plane-fitting loss Lplane;
+5. Incorporating the height-consistency loss Lhc.
+Table 5b compares full-scale models (Tab. S10, 250k
+steps). The second row is trained with the recipe of OrthoDiT
+but without the height-consistency loss and the spread term
+of Eq. (6) (λc = λs = 0), and is placed by its own height
+map with Eq. (9), as OrthoDiT is. The first row reads out
+OrthoDiT’s height map ˆH and lifts it to points with the rule
+of the height regressors (Sec. D.1).
+D. Experiment Details
+D.1. Height Regressors
+Target isolation and supervision.
+All four monocular
+height regressors are trained on the exact filtered building
+split of OrthoDiT using top-down height rasters rendered
+from the reference roof meshes at the native 12.5 cm image
+resolution. Because standard RGB-only regressors have
+no explicit prompt indicating which building in a crop to
+reconstruct, we design the supervision to isolate the target
+structure: each ground-truth raster contains only the target
+roof and a surrounding 2 m collar of ground pixels set to
+height zero, while all other pixels (including neighboring
+buildings) are masked out of the training loss. Combined
+with mask-centered cropping, this supervision teaches each
+regressor both which building to reconstruct and where the
+local ground datum lies.
+Input parity and model-specific fine-tuning.
+To ensure
+a fair comparison, we preserve each baseline’s native ar-
+chitecture, pretrained initialization, and training objective,
+adapting only the training data and the post-processing rule
+used to lift 2D height maps into 3D point clouds (Tab. S11).
+While HTC-DC Net, RS3DAda, and Marigold V2 operate
+on RGB images as originally published, we additionally
+equip the strongest regressor, Depth Anything V2-B, with
+the building mask so that it receives the exact same input
+modalities as OrthoDiT:
+• Depth Anything V2-B: To inject the building mask with-
+out perturbing pretrained features at initialization, we add
+a parallel single-channel convolution (matching the kernel
+size and stride of the RGB patch embedding) initialized to
+zero. The model is fine-tuned from its official metric-depth
+checkpoint across the full training set using its native ℓ1
+and gradient-matching losses on height above ground.
+• HTC-DC Net: We train and fine-tune the model on the full
+training set following its published protocol and select the
+checkpoint with the lowest validation RMSE. We applied
+minor compatibility fixes to the public codebase (resolving
+a backbone check, a syntax error, and a loss NaN under
+modern PyTorch) that leave the architecture and training
+Method
+Input
+Output to points
+HTC-DC Net
+RGB
+Lifting rule
+Depth Anything V2-B RGB + mask∗
+Lifting rule
+RS3DAda
+RGB
+Lifting rule
+Marigold V2
+RGB
+Lifting rule
+AIM2PC
+RGB + mask + edges Placed at the mask centroid
+OrthoDiT
+RGB + mask
+Its own points
+Table S11. Inputs of each method and how its output becomes the
+10,000 points that are scored. ∗Zero-initialized extra channel of the
+patch embedding. Every method sees the same crop, centered on
+the mask.
+Lifting rule
+Height MAE (m) ↓
+F1@25 cm ↑
+Orient. (◦) ↓
+KID ↓
+Mask and own height ≥1 m (used)
+0.64
+0.682
+5.0
+225.3
+Mask only
+0.85
+0.458
+6.0
+380.0
+Reference height map, same rule (oracle)
+0.06
+0.981
+0.5
+1.7
+Table S12. Turning a height map into points: the Depth Anything
+V2-B checkpoint of Tab. 2 on the P1 test roofs, sampled inside
+the SAM2 mask where it predicts at least 1 m above ground, as
+for every regressor of Tab. 2, or inside the mask only. Oracle: the
+reference height raster lifted with the rule used.
+objective completely unchanged.
+• RS3DAda: Starting from the authors’ released synthetic-
+to-real checkpoint (DINOv2 ViT-L with a DPT head), we
+fine-tune the network using its native optimizer and loss
+on the same training targets and iteration budget as Depth
+Anything V2-B, selecting the best validation checkpoint.
+• Marigold V2: Following its two-stage protocol, we adapt
+the diffusion transformer backbone (Qwen-Image-Edit
+with 4-bit QLoRA) to regress height above ground in a sin-
+gle deterministic step: Stage 1 fine-tunes the transformer
+with the VAE frozen, and Stage 2 jointly fine-tunes the
+VAE decoder. We report results from the best Stage 2
+validation checkpoint.
+Lifting height maps to 3D point clouds.
+Because 2D
+regressors output dense height predictions over the entire
+image crop (including background ground and adjacent struc-
+tures), evaluating them on 3D roof reconstruction requires
+extracting 10,000 target points. We apply a single, uniform
+lifting rule across all four regressors that relies strictly on test-
+time inputs and the model’s own predictions: a mask-aware
+bilinear sampler draws 10,000 points within the SAM2 build-
+ing mask at locations where the predicted height is at least
+1 m above ground. As shown in Tab. S12, this 1 m height
+threshold actively benefits the baselines. Sampling across
+the entire SAM2 mask without height filtering causes back-
+ground ground pixels along soft mask boundaries to be lifted
+as roof points, degrading Depth Anything V2-B’s F1@25 cm
+from 0.682 to 0.458 while worsening height MAE, orien-
+tation error, and KID. The lifting itself is not the source of
+the regressors’ orientation error: the reference height raster
+pushed through the same rule scores 0.06 m, F1@25 cm
+0.981 and 0.5◦(Tab. S12, oracle), so the orientation gap of
+the raster rows in Tab. 2 comes from their predicted surfaces,
+not from the conversion to points.
+22
+
+
+D.2. Point Diffusion: AIM2PC
+Architecture and training adaptations.
+We retrain
+AIM2PC while keeping its core generative pipeline intact:
+its point-voxel denoiser, frozen image encoder, multi-modal
+inputs (RGB, building mask, and edge map), and 1,000-step
+DDPM sampler. To give AIM2PC the strongest possible
+footing on our benchmark, we introduce two targeted adap-
+tations: we train it on the exact multi-city data mixture
+of OrthoDiT, and we replace its approximated perspective
+camera with the exact orthographic projection of the aerial
+orthophotos, centered on the SAM2 mask.
+World-frame placement and metric fairness.
+Unlike Or-
+thoDiT, AIM2PC denoises a canonical, zero-mean roof point
+cloud and therefore predicts neither horizontal translation
+nor absolute building elevation above the ground. For evalu-
+ation in Tab. 2, we place each generated point cloud in the
+world frame using only test-time information by aligning
+its horizontal center with the input SAM2 mask centroid
+and resting its lowest points on the ground plane (z = 0).
+Neither our shape metrics nor our reporting choices penalize
+AIM2PC for this canonical representation:
+• Insensitivity to placement: Replacing the test-time mask
+centroid with an oracle that snaps the generated cloud to
+the ground-truth 3D roof centroid shifts F1@25 cm only
+marginally (from 0.410 to 0.414) and leaves orientation
+error unchanged at 7.9◦, as F1 optimizes over vertical
+shifts while both orientation error and KID are translation-
+invariant.
+• Omission of Height MAE: Because AIM2PC models
+only the roof shell without predicting wall height, resting
+its lowest points on the ground yields a height MAE of
+6.42 m that merely measures the missing wall elevation
+rather than roof reconstruction error. We therefore omit
+Height MAE for AIM2PC in Tab. 2.
+D.3. Per-City Results
+Table S13 breaks down the P1 evaluation metrics by city. The
+relative difficulty of each city is consistent across all evalu-
+ated methods: Calgary and Edmonton yield the best scores
+overall, whereas Wellington, M¨unster, and Bonn prove the
+most challenging. Note that the test splits for Calgary and
+Montr´eal span only two and three geographic regions, respec-
+tively, so their city-level averages reflect a smaller sample of
+neighborhoods.
+D.4. Sampling Steps, Inference Cost and Seeds
+Sampling steps vs. reconstruction quality.
+Figure S5
+evaluates the accuracy of OrthoDiT as a function of DDIM
+sampling steps, alongside the latency measurements in
+Tab. S14. Halving the sampling schedule from our default
+100 steps to 50 steps keeps every metric within the 95% con-
+fidence intervals (F1@25 cm: 0.706 vs. 0.705; orientation
+error: 3.3◦vs. 3.3◦; height MAE: 0.67 m vs. 0.66 m; KID:
+10
+25
+50
+100
+0.650
+0.675
+0.700
+F1@25 cm ↑
+10
+25
+50
+100
+3.5
+4.0
+4.5
+5.0
+Orient. error ( ∘) ↓
+10
+25
+50
+100
+DDIM steps
+0.65
+0.70
+0.75
+Height MAE (m) ↓
+10
+25
+50
+100
+DDIM steps
+3
+10
+30
+100
+300
+KID ↓ (log)
+Ours
+DA-V2-B
+HTC-DC Net
+Figure S5. Accuracy of OrthoDiT on the P1 test roofs against the
+number of DDIM steps (100 throughout the paper), with the two
+raster regressors of Tab. S14 as horizontal lines; the two coincide in
+orientation error. Bars and bands: 95% confidence intervals. KID
+on a logarithmic axis.
+2.4 vs. 2.6) while cutting inference time in half (2.50 s vs.
+5.02 s per building). At 25 steps, accuracy degrades only
+marginally, and OrthoDiT still surpasses both 2D regressors
+in F1, orientation error, and KID. Reducing the schedule
+to 10 steps, however, noticeably degrades all metrics (F1:
+0.654, KID: 22.2), causing OrthoDiT to fall below Depth
+Anything V2-B in F1 and behind both regressors in height
+MAE.
+Computational cost.
+As detailed in Tab. S14, iterative 3D
+point denoising is inherently more compute-intensive than
+single-pass 2D height regression: OrthoDiT requires 5.02 s
+per building at 100 steps (and 0.50 s at 10 steps), compared
+to 0.008–0.018 s for the feed-forward regressors. Its peak
+GPU memory, 1.26 GB, is independent of the step count
+and modestly above that of the regressors (0.63–0.81 GB),
+and it uses 161 M parameters compared to 98 M and 121 M.
+Even at 50 steps, which keep the accuracy (2.50 s per build-
+ing), diffusion sampling remains a bottleneck for city-scale
+mapping.
+Variance across random seeds.
+Table S15 evaluates the
+stochastic variance of OrthoDiT across five random seeds on
+the first 200 relief test buildings of each city (2,330 buildings
+in total, excluding tuning buildings). Across the five seeds,
+the standard deviation is only 0.001 m in height MAE, 0.0006
+in F1, and 0.009◦in orientation error. The five samples of a
+building are not identical, however: choosing the best of the
+five per building and per metric would lower height MAE to
+23
+
+
+F1@25 cm ↑
+Orient. (◦) ↓
+Height MAE (m) ↓
+City
+n
+OrthoDiT
+DAv2-B
+HTC-DC
+OrthoDiT
+DAv2-B
+HTC-DC
+OrthoDiT
+DAv2-B
+HTC-DC
+Calgary
+1,380
+0.912
+0.895
+0.875
+1.88
+3.55
+3.86
+0.38
+0.35
+0.41
+Cape Town
+591
+0.800
+0.796
+0.757
+2.93
+4.16
+4.98
+0.36
+0.36
+0.38
+Edmonton
+672
+0.882
+0.865
+0.850
+3.01
+4.48
+4.67
+0.29
+0.33
+0.32
+Montr´eal
+585
+0.767
+0.727
+0.718
+2.36
+4.84
+3.82
+0.77
+0.83
+0.90
+Dortmund
+618
+0.679
+0.658
+0.609
+3.15
+4.88
+4.90
+0.57
+0.57
+0.59
+Cologne
+457
+0.691
+0.676
+0.627
+3.38
+5.14
+5.03
+0.61
+0.57
+0.59
+Basel
+768
+0.642
+0.607
+0.561
+3.09
+5.17
+5.35
+0.82
+0.78
+0.85
+D¨usseldorf
+531
+0.650
+0.608
+0.574
+4.13
+5.41
+5.26
+0.82
+0.84
+0.88
+M¨unster
+629
+0.623
+0.592
+0.548
+3.91
+5.33
+5.38
+0.70
+0.64
+0.70
+Zurich
+833
+0.665
+0.634
+0.599
+3.37
+5.83
+5.27
+0.99
+0.93
+1.05
+Wellington
+804
+0.537
+0.551
+0.495
+4.48
+5.93
+6.30
+0.95
+0.89
+1.10
+Bonn
+472
+0.614
+0.576
+0.529
+4.09
+5.84
+5.75
+0.70
+0.62
+0.72
+Table S13. P1 results per city on the test roofs with relief, for OrthoDiT and the two raster baselines. Best per city and metric in bold,
+compared at the printed precision.
+Method
+Steps
+Time (s) ↓
+Memory (GB) ↓
+Params (M)
+OrthoDiT
+10
+0.50
+1.26
+161
+25
+1.25
+1.26
+161
+50
+2.50
+1.26
+161
+100
+5.02
+1.26
+161
+Depth Anything V2-B
+–
+0.008
+0.81
+98
+HTC-DC Net
+–
+0.018
+0.63
+121
+Table S14. Inference cost on one NVIDIA L40S at batch size 1:
+time per building, peak GPU memory and parameters. Times are
+measured after warm-up with the inputs already on the GPU; for the
+regressors they include the conversion of the height field to 10,000
+points, and for OrthoDiT both passes of classifier-free guidance
+and the datum of Eq. (9).
+Height MAE (m) ↓
+F1@25 cm ↑
+Orient. (◦) ↓
+Seed 0 (reported)
+0.66
+0.709
+3.35
+Seed 1000
+0.66
+0.709
+3.36
+Seed 2000
+0.66
+0.708
+3.36
+Seed 3000
+0.66
+0.710
+3.34
+Seed 4000
+0.66
+0.709
+3.36
+Mean over seeds
+0.66
+0.709
+3.35
+Std over seeds
+0.001
+0.0006
+0.009
+Oracle: best of 5
+0.62
+0.735
+2.92
+Table S15. OrthoDiT sampled with five seeds on 2,330 test build-
+ings (the first 200 with relief per city, tuning buildings excluded).
+Seed 0 is the sample reported throughout; the values differ from
+Tab. 2 because they cover a subset. Oracle: per building and per
+metric, the best of the five seeds.
+0.62 m and orientation error to 2.92◦and raise F1 to 0.735,
+so the small standard deviation reflects averaging over 2,330
+buildings rather than a sampler that always returns the same
+roof. Because the run-to-run variation of these averages
+is far smaller than the performance gaps between methods
+in Tab. 2, a single seed (seed 0) reliably represents model
+performance.
+D.5. Generative Capacity
+Section 5.7 tests whether OrthoDiT, as a generative model,
+can be extended beyond prediction from the image. This
+section details the fine-tune, the sampling from known points
+and the full results.
+Fine-tune.
+We fine-tune the final OrthoDiT checkpoint for
+35k steps in total at learning rate 3 × 10−5; the model used
+here is the result of the last 15k steps, in which the image is
+replaced by uniform gray in 25 % of the samples, 15–60 %
+of the building is occluded in 20 %, image-free samples also
+replace the upsampler’s point features by their learned null,
+and the whole condition is dropped in 20 % of the samples
+instead of 10 %.
+Known points and sampling.
+The known points are a
+fresh sample of the reference roof mesh, drawn indepen-
+dently of the point cloud used for scoring and perturbed with
+Gaussian noise of 10 cm standard deviation. They enter at
+sampling time only. At diffusion times t ≤500 (of 1,000),
+the predicted clean sample is moved vertically toward them,
+by the median height residual between the known points and
+their horizontally nearest generated points, and locally by
+these residuals weighted with a Gaussian of 1 m radius; both
+corrections use weight 0.5. We sample with 200 stochastic
+DDIM steps (η = 1) and guidance scale 1.5. The mask is
+the footprint or the convex hull of the points widened by
+0.5 m; without a mask, no condition is given and the points
+alone guide the sampling. Each of 360 test buildings (30 per
+city) is sampled four times; Fig. 5 shows the best of the four
+by F1@25 cm, and Fig. S6 all four for six buildings chosen
+without regard to their scores.
+Results.
+Table S16 lists every metric. For every mask,
+more points raise F1@25 cm and lower the orientation error,
+the height error and the spread. The outline of the points
+serves as well as the footprint (F1@25 cm 0.581 vs. 0.591
+with 32 points, 0.820 vs. 0.808 with 128), so the known
+points need no footprint. Without a mask, the extent of the
+roof is open: F1@25 cm drops to 0.380 and 0.532, and the
+spread grows to 0.71 and 0.59 m. Accuracy concentrates near
+the known points: with the outline of 32 points, F1@25 cm
+24
+
+
+is 0.608 within 2 m of a known point and 0.167 farther away,
+where the samples are plausible roofs but not the reference
+one and differ more from each other (spread 0.22 vs. 0.51 m).
+Although the known points carry 10 cm of noise, the gener-
+ated surfaces are planar to 0.5 cm (references: 0.1 cm), the
+property a denoising use would rely on.
+Limitations.
+From points alone, the orientation error (4.6◦
+with the outline of 128 points) stays above that of OrthoDiT
+with the image (3.3◦, Tab. 2). The samples are flat less
+often than the references (flat share 0.08 vs. 0.22) and have
+a higher median relief (3.35 vs. 2.77 m), so the fine-tuned
+model favors pitched roofs. The known points are resampled
+from the reference mesh rather than measured by a sensor.
+We read these results as first evidence that the model can be
+extended to such tasks, not as a method for roof completion
+or denoising.
+D.6. Qualitative Comparison
+Figures S7 and S8 present additional qualitative compar-
+isons on test roofs across all cities for the methods in Tab. 2.
+Following Fig. 4, all reconstructions in a given row share a
+common camera viewpoint and height color scale, with each
+predicted point cloud rendered at the vertical shift used to
+evaluate its F1@25 cm score.
+Across these examples, the visual differences reflect each
+method’s underlying representation. The 2D height regres-
+sors tend to smooth sharp ridges and step edges into sloped
+ramps while scattering spurious points below the roof eaves.
+Meanwhile, AIM2PC, which operates without metric height
+supervision, frequently collapses pitched structures into
+nearly flat roofs. By contrast, OrthoDiT preserves crisp
+ridge lines, hip intersections, and discrete elevation steps
+between adjacent roof levels.
+D.7. Zero-Shot Transfer Implementation Details
+Test set and evaluation protocol.
+We evaluate zero-shot
+transfer on the benchmark of Ren et al. [50] (preprocessed
+following AIM2PC [64]) using the exact test split and un-
+modified evaluation code of GeoPriorPC [26]. In this bench-
+mark, ground-truth references represent complete building
+volumes (roof, vertical walls, and ground base) in pixel co-
+ordinates, and each point cloud is normalized independently
+prior to scoring: F1 and DCD shift the origin to zero and
+scale by the overall bounding-box extent, whereas EMD
+rescales each axis independently to [0, 1]. While isotropic
+bounding-box normalization removes absolute position and
+scale, it preserves the ratio of building height to footprint
+extent, meaning that F1 and DCD still penalize predictions
+whose height-to-footprint proportions differ from the ground-
+truth convention. In Tab. 3, results for in-domain baselines
+trained on Ren et al. (top block) are reported directly from
+GeoPriorPC, while all remaining rows are evaluated through
+our unified pipeline.
+Inference and building-shell completion.
+OrthoDiT
+takes the same test inputs as AIM2PC and GeoPriorPC, the
+RGB image and roof mask, resampled to its native 12.5 cm
+grid and centered on the mask, using an edge-padding rule
+calibrated on 200 training buildings from Ren et al. Pre-
+dicted 3D points are mapped back to the evaluation coordi-
+nate frame by inverting the crop transform and converting
+elevations from meters to pixels via the imagery’s ground
+sampling distance (0.05 m/px, derived from footprint areas
+and official aerial orthophotos). Because the benchmark ref-
+erences are whole buildings (roof, walls and base) whereas
+OrthoDiT reconstructs only the roof surface, we complete
+each predicted roof by extruding vertical walls along the
+mask boundary down to a flat base and sampling points uni-
+formly by surface area across the roof, walls, and base. (The
+flat prism baseline in Tab. S17 applies this exact extrusion to
+a flat roof.) Resampling the reference meshes of Ren et al.
+through this pipeline yields an F1 of 0.997, confirming that
+the conversion itself introduces negligible error.
+Bridging the synthetic height convention.
+Unlike real
+cities, the dataset of Ren et al. assigns every building a fixed,
+synthetic body height and roof relief (75 px and 70 px). In-
+domain models trained on Ren et al. memorize this conven-
+tion: GeoPriorPC predicts median eave and relief heights of
+67.5 px and 66.1 px, closely matching the ground-truth medi-
+ans of 68.3 px and 67.8 px. By contrast, when applied zero-
+shot, OrthoDiT predicts realistic metric heights learned from
+real-world cities: across 200 calibration buildings, its me-
+dian predicted eave and relief heights are 89.6 px and 30.2 px
+(versus 76.6 px and 66.3 px in the synthetic references). To
+prevent this synthetic dataset convention from confounding
+geometric evaluation, our height alignment rule (†) maps
+any method’s predicted elevations onto the canonical scale
+using only the predicted cloud and input mask (never the
+test reference). Specifically, it extracts the predicted cloud’s
+ground level (5th percentile of z), eave height (median z
+along the mask boundary), and apex (99th percentile of z),
+and maps them piecewise-linearly to 0, E = 68.25 px, and
+E + R (with R = 67.95 px), where E and R are obtained
+by applying the same percentile estimator to the training
+calibration references. We apply this identical rule across all
+evaluated methods; notably, it also boosts the in-domain Geo-
+PriorPC baseline by +0.054 F1 by eliminating inter-building
+height variance. Because every method is aligned to the
+dataset’s constants, this experiment validates cross-dataset
+roof geometry rather than absolute metric height.
+Whole-building vs. top-surface evaluation tracks.
+Ta-
+bles S17 and S18 report performance across two evaluation
+tracks: the whole building (roof, walls, and base, match-
+ing Tab. 3) and the top surface (the upper surface visible
+from nadir, extracted identically from predictions and ref-
+erences). Separating these tracks reveals a critical property
+of the benchmark: vertical walls and the flat base heavily
+25
+
+
+F1@25 cm
+Spread (m)
+Mask
+Points
+all
+near
+far
+Or. (◦)
+Height (m)
+all
+near
+far
+Relief (m)
+Flat
+Plan. (cm)
+Footprint
+32
+0.591
+0.621
+0.244
+7.1
+0.23
+0.27
+0.23
+0.58
+3.62
+0.07
+0.6
+128
+0.808
+0.811
+0.117
+4.8
+0.10
+0.17
+0.17
+0.82
+3.32
+0.10
+0.5
+Outline of the points
+32
+0.581
+0.608
+0.167
+7.0
+0.23
+0.24
+0.22
+0.51
+3.35
+0.08
+0.5
+128
+0.820
+0.822
+0.086
+4.6
+0.10
+0.17
+0.17
+0.81
+3.42
+0.10
+0.5
+None
+32
+0.380
+0.428
+0.095
+8.6
+0.31
+0.71
+0.52
+1.50
+3.49
+0.05
+0.5
+128
+0.532
+0.556
+0.029
+6.3
+0.16
+0.59
+0.47
+2.00
+3.37
+0.06
+0.5
+Table S16. OrthoDiT without the image (fine-tuned, Sec. D.5), from 32 or 128 known roof points, by mask. 360 test buildings, four samples
+each, macro over cities. Near / far: within 2 m of a known point / farther from every known point. With 128 points, few buildings have a far
+region: F1 far averages 50 buildings, and spread far 78, 52 and 211 (footprint, outline, none). Height: median vertical error of the reference
+points to the horizontally nearest generated point. Spread: mean nearest-neighbor distance between two samples of a building. Relief
+and flat: median roof relief and share of flat roofs over all samples. Plan.: planarity, the median smallest principal deviation of 16-point
+neighborhoods.
+Calgary
+Input: 128 points + outline
+Sample 1
+Sample 2
+Sample 3
+Sample 4
+Reference
+Montréal
+Düsseldorf
+Zurich
+Cape Town
+Wellington
+Figure S6. OrthoDiT without the image, from 128 known roof points (black) with their outline as the mask: all four samples of six buildings,
+colored by height. One building per city group, the first eligible test building of the city: the buildings are not selected by score, and the
+quality is mixed. Calgary, D¨usseldorf and Zurich match their references; on the near-flat Montr´eal roof, three samples are flat and one adds
+ridges; in Wellington, the main roof is right but the small detached part is not; the multi-part Cape Town roof fails, its parts blended.
+dominate whole-building metrics, so much so that a trivial
+flat prism extruded solely from the 2D input mask matches
+the in-domain GeoPriorPC baseline on the whole-building
+track. Isolating the top surface directly evaluates roof ge-
+ometry: here, zero-shot aligned OrthoDiT statistically ties
+the in-domain aligned GeoPriorPC model in F1 (a paired
+26
+
+
+Edmonton
+AIM2PC
+HTC-DC Net
+DA-V2-B
+Marigold V2
+Ours
+Reference
+Calgary
+Calgary
+Calgary
+Montréal
+Edmonton
+Cape Town
+Cape Town
+Cape Town
+Cape Town
+Cape Town
+Cape Town
+Figure S7. Additional test roofs from Edmonton, Calgary, Montr´eal, and Cape Town, reconstructed by the methods of Tab. 2 and rendered
+using the same conventions as Fig. 4.
+27
+
+
+Wellington
+AIM2PC
+HTC-DC Net
+DA-V2-B
+Marigold V2
+Ours
+Reference
+Wellington
+Wellington
+Wellington
+Cologne
+Dortmund
+Münster
+Düsseldorf
+Basel
+Zurich
+Zurich
+Zurich
+Figure S8. Additional test reconstructions following Fig. S7, covering Wellington, Cologne, Dortmund, M¨unster, D¨usseldorf, Basel, and
+Zurich.
+28
+
+
+difference of +0.014, with a 95% bootstrap confidence inter-
+val of [-0.037, +0.064]), while on the whole-building track
+aligned OrthoDiT leads by +0.111 F1. All GeoPriorPC rows
+are computed directly from the authors’ released predictions
+using this unified scoring pipeline.
+E. Limitations
+This section examines the limitations of both our benchmark
+dataset and OrthoDiT. While our preprocessing pipeline
+registers ground-truth 3D models to the visible roof in each
+aerial image (Sec. A.4, validated on synthetic renders in
+Tab. S5), certain geometric discrepancies between aerial
+imagery and municipal LoD2 models cannot be removed by
+2D rigid alignment alone (Sec. E.1).
+E.1. Reference Eaves and Orthophoto Type
+Unmodeled eave overhangs in LoD2 references.
+While
+aerial imagery captures the full visible extent of a roof, in-
+cluding eave overhangs that project beyond the supporting
+exterior walls, some municipal LoD2 references end at the
+wall line and omit overhangs. Because an overhang extends
+outward on opposite sides of a building simultaneously, no
+rigid 2D translation during registration can align a wall-
+bounded LoD2 reference with the wider roof visible in the
+image. Consequently, an image-conditioned model that faith-
+fully reconstructs the visible overhang is slightly penalized
+when evaluated against a truncated wall-line reference.
+To quantify how often this occurs, we sampled 580 test
+buildings using pre-specified selection criteria and measured,
+for each building, the fraction of the SAM2.1 image roof
+outline that extends more than 25 cm outside the registered
+LoD2 reference. In North Rhine-Westphalia (NRW), this me-
+dian excess share reaches 23 % on pitched roofs (n = 208),
+compared to only 6 % on NRW flat roofs (n = 92) and 6 %
+on pitched roofs across all other cities (n = 259; p < 10−11).
+This confirms that NRW references terminate at the wall line,
+leaving an unmodeled overhang band of 12–40 cm along
+opposite eaves (Fig. S9). To estimate how much this discrep-
+ancy penalizes an ideal prediction, we scored exact synthetic
+roofs with overhangs against identical roofs truncated at
+the walls (Tab. S19). While a 0.5 m missing overhang re-
+duces F1@25 cm to 0.943 and shifts apparent eave height
+by roughly 24 cm, the empirically measured 12–40 cm band
+in NRW corresponds closely to the 0.25 m synthetic row,
+where F1@25 cm remains high at 0.987. Although NRW
+cities also exhibit a lower test F1 overall (0.651 vs. 0.744
+elsewhere), regional architecture, roof complexity, and sen-
+sor characteristics are confounded, so we do not attribute
+that performance gap solely to eave truncation.
+Camera tilt in conventional vs. true orthophotos.
+True
+orthophotos warp aerial imagery using a full 3D surface
+model so that roofs appear directly above their ground foot-
+prints in strict nadir projection. In contrast, conventional
+0
+5
+10
+15
+20
+25
+30
+Roof outline >25 cm outside the reference
+(median share per building, %)
+Bonn
+Dortmund
+Cologne
+Düsseldorf
+Basel
+Münster
+Montréal
+Wellington
+Zurich
+Cape Town
+Edmonton
+Calgary
+27%
+25%
+24%
+22%
+17%
+14%
+11%
+10%
+9%
+2%
+1%
+0%
+North Rhine-Westphalia
+Other cities
+Figure S9. Median share of the SAM2.1 roof outline lying more
+than 25 cm outside the registered LoD2 roof outline, per city (580
+test buildings).
+orthophotos rectify imagery using only a bare-earth terrain
+model; as a result, when a camera views a building at an
+off-nadir tilt angle θ, a roof point at height z is horizontally
+displaced by z tan θ relative to its ground footprint, exposing
+the building’s fac¸ade (Fig. S10). Although our registration
+pipeline shifts the 3D reference to track the displaced roof,
+strong camera tilt still alters apparent roof proportions and
+reveals vertical walls in the image crop.
+To measure how off-nadir viewing angles affect OrthoDiT,
+we rendered 254 synthetic buildings (154 main residential
+houses and 100 small single-storey annexes) both as true
+orthophotos (0◦) and under viewing tilts ranging from 3◦to
+20◦(4,455 images total), evaluating the same model across
+each pair. Because the model exhibits a domain gap on syn-
+thetic renders relative to real photography, we analyze only
+the paired change relative to the 0◦true orthophoto. When
+references are registered to the visible roof, the height MAE
+of main houses changes by at most 0.10 m for tilts up to
+10◦and by 0.17 m at 20◦(Tab. S20), while small annexes
+prove more sensitive to severe obliquity (changing by up to
+0.52 m at 20◦). F1@25 cm remains stable across tilt angles
+(+0.02) when the reference is registered to the roof, whereas
+leaving the reference anchored to the ground footprint causes
+F1@25 cm to drop by up to 0.31, which supports our roof-
+registration stage (Sec. A.4). We note, however, that these
+synthetic scenes use a single illumination angle and few
+distinct building heights.
+E.2. Benchmark Coverage
+• Geographic distribution:
+While OrthoCities spans
+twelve cities across five countries and four continents,
+cities in Asia and Latin America are currently unrepre-
+sented.
+• Building scale and urban density: Dense high-rise cores
+fall outside the scope of the benchmark. By design, build-
+29
+
+
+Whole building
+Top surface
+F1 ↑
+EMD×103 ↓
+DCD ↓
+F1 ↑
+EMD×103 ↓
+DCD ↓
+GeoPriorPC
+0.715
+1.38
+0.612
+0.535
+1.62
+0.683
+OrthoDiT
+0.650
+5.09
+0.636
+0.171
+9.03
+0.885
+GeoPriorPC∗
+0.769
+1.37
+0.589
+0.661
+1.59
+0.627
+OrthoDiT∗
+0.880
+2.30
+0.523
+0.675
+1.93
+0.635
+Flat prism
+0.720
+23.64
+0.596
+0.269
+42.63
+0.831
+Reference, resampled
+0.997
+0.67
+0.447
+0.955
+0.54
+0.473
+Table S17. Zero-shot transfer to Ren et al. on the whole building and on its top surface. GeoPriorPC: its released predictions, scored with
+our pipeline. ∗: heights aligned to the dataset’s convention. Flat prism: the input mask extruded with a flat roof. Best of each pair in bold.
+Whole building
+Top surface
+∆F1 ↑
++0.111 [+0.079, +0.142]
++0.014 [−0.037, +0.064]
+∆EMD×103 ↓
++0.93 [+0.58, +1.29]
++0.33 [−0.09, +0.92]
+∆DCD ↓
+−0.066 [−0.079, −0.051]
++0.009 [−0.011, +0.029]
+Table S18. Aligned OrthoDiT minus aligned GeoPriorPC on the tracks of Tab. S17, paired per building, with 95% bootstrap intervals. An
+interval containing zero is a tie.
+Main house
+9.1 m
++0.3 m
+True ortho
++0.0 m
+6° diagonal
+−0.1 m
+10° diagonal
+−0.5 m
+15° diagonal
+−0.8 m
+20° diagonal
+Main house
+6.8 m
++0.4 m
++0.4 m
++0.3 m
++1.0 m
++2.0 m
+Annex
+4.9 m
++0.1 m
++0.2 m
++0.5 m
++1.1 m
++3.9 m
+Figure S10. Three buildings rendered as a true orthophoto and as views tilted along the diagonal. The roof and the exposed fac¸ade move
+away from the footprint (orange), while the reference registered to the roof (cyan) follows it. Labels: height error of the model (prediction
+minus reference).
+ings taller than 60 m are excluded in Calgary and Montr´eal,
+every building footprint must fit within a 14 m radius of
+its centroid, and per-region sampling caps prevent dense
+commercial zones from dominating city splits (Sec. A.2).
+Furthermore, because OrthoDiT is trained strictly on build-
+ings up to 30 m tall (Tab. S10), high-rise structures are
+absent from its training distribution.
+• Temporal acquisition gaps: Aerial imagery and 3D city
+models were acquired within one year of each other in
+every city except Calgary, which has a three-year gap
+(Sec. A.1). Buildings constructed or renovated during that
+interval can introduce label noise if the change is subtle
+enough to pass our registration consistency filters.
+30
+
+
+Overhang
+F1@25 cm
+eh (cm)
+eeave (cm)
+none
+0.999
+–
+–
+0.25 m
+0.987
+−6 to −9
+−12
+0.5 m
+0.943
+−12 to −17
+−23 to −24
+1.0 m
+0.859
+−25 to −34
+−45 to −48
+Table S19. An exact synthetic roof with an overhang, scored against
+the same roof without it (Eq. (S2)). Ranges span the roof types.
+Main houses
+Annexes
+Tilt
+axis
+diagonal
+axis
+diagonal
+3◦
++0.03
++0.03
+−0.05
+−0.00
+6◦
++0.06
++0.05
+−0.11
+−0.00
+10◦
++0.05
++0.10
+−0.02
++0.01
+15◦
++0.04
++0.07
++0.18
++0.23
+20◦
++0.09
++0.17
++0.42
++0.52
+Table S20. Change in height MAE (m) from the true orthophoto to
+a tilted view of the same building, reference registered to the roof;
+positive is worse. Main houses: the residential buildings (154);
+annexes: small single-storey garages and sheds (100).
+31
