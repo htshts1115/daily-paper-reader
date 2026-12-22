@@ -1,0 +1,509 @@
+Title: When Frozen Foundation Features Help Geometry: Learning Correspondence with No Extra Inference Cost
+
+URL Source: https://arxiv.org/pdf/2612.30120v1
+
+Published Time: Mon, 21 Dec 2026 02:11:52 GMT
+
+Number of Pages: 23
+
+Markdown Content:
+# When Frozen Foundation Features Help Geometry: Learning Correspondence with No Extra Inference Cost 
+
+# Sebasti´ an Salazar-Colores 1* , Pedro Alfonso Ram´ ırez-Pedraza 2,E. Ulises Moya-S´ anchez 3, Juan Terven 2, Thomas Batard 4
+
+> 1*
+
+Centro de Investigaciones en ´Optica, A.C. (CIO), Le´ on, Guanajuato, Mexico. 
+
+> 2
+
+CICATA, Instituto Polit´ ecnico Nacional, Quer´ etaro, Mexico. 
+
+> 3
+
+Direcci´ on de Inteligencia Artificial, Gobierno de Jalisco, Guadalajara, Jalisco, Mexico. 
+
+> 4
+
+Centro de Investigaci´ on en Matem´ aticas (CIMAT), Guanajuato, Mexico. *Corresponding author(s). E-mail(s): sebastian.salazar@cio.mx; 
+
+Abstract 
+
+Vision systems need reliable geometry to navigate and measure within limited computational resources. Learning correspondence from image appearance is difficult when lighting changes or texture is weak. Frozen visual features offer another training signal. We examine when this signal improves stereo, optical flow, and monocular depth alongside existing supervision using Feature-Metric Correspondence (FM-Corr), an auxiliary loss that compares cached features at locations selected by predicted geometry. Deployment keeps the same architecture, inputs, operations, and inference cost. In drive-disjoint stereo adaptation with matched data exposure, the DINOv2 and VGG-16 extractors lower mean disparity error on the ETH3D dataset by 2.84% and 8.67%; both paired confidence intervals include zero. Cached source disparities provide a stronger teacher, reducing error by 51.19% in the separate 5,000-update comparison. In optical flow, DINOv2 lowers zero-shot error on the KITTI dataset by 2.57% across five seeds. A 30-model depth study finds essentially unchanged clean KITTI error and no gain from local weighting. A separate eight-seed study under an exposure-perturbed photometric objective reduces depth error by 9.98% against the baseline and 8.34% against a random transformer with matched architecture, sampling, and initial loss contribution. Both comparisons improve in every seed. Transfer gains on the Make3D dataset are smaller. Frozen representations can supervise correspondence without increasing inference cost; their benefit depends on the training signal already available. 
+
+Keywords: Self-supervised learning, Stereo matching, Monocular depth, Optical flow, Foundation models, Correspondence loss 
+
+# 1 Introduction 
+
+Vision systems that navigate a vehicle, guide a robot, or inspect a structure need to estimate where surfaces lie and how they move. Errors in these estimates can place an obstacle at the wrong dis-tance or distort a measurement. These applications also operate within memory and computation lim-its, so improving geometry cannot always rely on a larger predictor. Stereo matching estimates dis-parity between two views, optical flow estimates image motion, and monocular depth estimates scene structure from a single camera at prediction time. In self-supervised depth, neighboring frames provide the correspondence used during training. 1arXiv:2612.30120v1 [cs.CV] 18 Dec 2026 Relating image locations that describe the same scene point therefore connects the three tasks. Learning geometry without labels often begins with a simple observation. If a prediction identifies the same scene point in two images, their RGB val-ues should agree (Godard et al. 2019; Meister et al. 2018). A photometric loss measures this agreement and supplies a dense training signal. However, expo-sure and illumination can make the same point look different, while weak texture can make differ-ent locations look alike. Occlusion can remove the correspondence altogether. These conditions allow a network to reduce its image-reconstruction loss without necessarily improving the geometry that matters outside the training domain. Large visual models pretrained on broad image collections offer a second way to compare scene content. These vision foundation models provide reusable features that describe more than raw color (Oquab et al. 2024). Using their features to supervise training allows the geometric estimator to run alone afterward. Feature-space reconstruc-tion already supervises depth, pose, and optical flow (Zhan et al. 2018; Shu et al. 2020; Spencer et al. 2020; Im et al. 2020), including frozen exter-nal descriptors used only during training (Zhan et al. 2018). The question is when this additional com-parison helps the learner. A feature signal may complement an unreliable photometric objective, add little beside existing supervision, or be less use-ful than the geometry predicted by a strong source model. We therefore ask under which training con-ditions frozen visual features improve geometric learning, and how their contribution compares with these other sources of supervision. We study this question with Feature-Metric Correspondence (FM-Corr), an auxiliary loss based on frozen, precomputed feature maps. The geomet-ric network predicts where a pixel should appear in another view. FM-Corr samples that location in the other view’s feature map and compares the two descriptors with cosine distance. The disagreement updates the geometric network through the sam-pling coordinate. The external extractor and its cached maps receive no gradients and are absent at inference. The deployed model therefore retains its baseline inputs, architecture, operations, and inference cost. The experiments examine three training con-ditions. Stereo adaptation tests whether feature supervision helps retain geometry learned by a strong source model, whose cached disparities also provide a direct teacher for comparison. Super-vised flow finetuning tests whether the feature loss adds a useful cue beside motion labels. Depth learning with clean and weakened photometric com-parisons tests whether its benefit changes when image appearance becomes a less reliable training signal. Random-feature controls help assess how much the pretrained representation contributes to these effects. These conditions produce different answers. In drive-disjoint stereo with matched repeat exposure, DINOv2 and VGG-16 reduce mean ETH3D error by 2.84% and 8.67%, respectively, with inconclu-sive paired contrasts. Cached source disparities are a stronger teacher, reducing error by 51.19% in the clean 5,000-update comparison. DINOv2 reduces zero-shot flow error by 2.57%. In depth, it leaves clean KITTI error essentially unchanged. A separate eight-seed comparison under a weak-ened photometric objective lowers error by 9.98% against baseline and 8.34% against a random trans-former with the same architecture and feature sampling. Both contrasts improve in every seed after matching the initial feature-loss contribution. Local weighting does not improve the fixed feature target. The contributions are threefold: 1. Paired studies of stereo adaptation, super-vised flow transfer, and depth learning that measure how the benefit changes with the training objective. The exposure intervention changes the photometric objective and its iden-tity mask while keeping network inputs and cached features clean. 2. A common implementation of training-only fea-ture supervision for disparity, optical flow, and depth-and-pose warps, with no change to the deployed estimator. 3. Controls that compare pretrained fields with random features and source outputs, and test resolution, loss weight, and local distinctive-ness. An eight-seed depth comparison holds the feature architecture, sampling, and initial loss contribution fixed to assess the benefit of pretrained weights. 22 Related Work 
+
+An external representation can help geometry through the training objective, remain inside the predictor, or supply correspondences directly. A task model can also teach through its predicted outputs. These choices determine what informa-tion the geometric learner receives and whether an additional model is needed at deployment. 
+
+Self-supervised geometry and adaptation. 
+
+Photometric objectives learn geometry by recon-structing one view from another. Monodepth2 com-bines temporal reprojection with minimum repro-jection and auto-masking (Godard et al. 2019); Lite-Mono reduces the estimator’s cost (Zhang et al. 2023b), and Mono-ViFI extends its temporal context (Liu et al. 2024). Related image compar-isons train stereo and unsupervised flow (Godard et al. 2017; Meister et al. 2018; Stone et al. 2021). Their usefulness depends on how well appearance identifies correspondence. Unsuper-vised stereo adaptation uses these signals to update a source model from unlabeled target pairs. Exist-ing approaches study modular updates, learned initializations, distillation, and federated adapta-tion (Tonioni et al. 2019a,b; Wang et al. 2020; Poggi and Tosi 2024). Our stereo experiments examine retention: how much geometry an auxiliary target preserves when photometric adaptation degrades a strong source checkpoint. 
+
+Feature-space warp supervision. 
+
+A feature-metric loss compares representations at locations linked by predicted geometry. Zhan et al. use auxiliary deep-feature reconstruction for depth and visual odometry, including a frozen external descriptor used only during training (Zhan et al. 2018). Feature-Metric Loss trains a dedicated Fea-tureNet for depth and egomotion (Shu et al. 2020); DeFeat-Net learns features jointly with depth and pose (Spencer et al. 2020); and learned features also supervise flow and stereo warps (Im et al. 2020; Chen et al. 2022; Song et al. 2023). Pixel-Perfect SfM optimizes geometry against precomputed fea-tures, including VGG-16 (Lindenberger et al. 2021). Its optimized variables are cameras and scene structure. FM-Corr studies fixed external fields across three geometric estimators, with paired con-trols for the training signal, random features, and source-output teachers. 
+
+Training-only teachers. 
+
+Output distillation transfers predictions from a teacher to a student (Hinton et al. 2015), while generalized distillation treats information avail-able only during training (Lopez-Paz et al. 2016). Learning without Forgetting preserves a previous model’s outputs during further learning (Li and Hoiem 2016). Source-output teachers also appear in stereo adaptation (Wang et al. 2020), and Fast-FoundationStereo distills expensive stereo priors into a smaller student (Wen et al. 2026). FM-Corr supplies a feature comparison instead of a task prediction. Our source-output control tests this distinction by preserving disparities cached from a strong source model. 
+
+Representations used at prediction time. 
+
+FlowSeek supplies foundation features to an optical-flow network (Poggi and Tosi 2025); RoMa uses DINOv2 in a dense matcher (Edstedt et al. 2024); CroCo v2 and DUSt3R use cross-view pre-training (Weinzaepfel et al. 2023; Wang et al. 2024a); and Depth Anything provides a pretrained depth estimator (Yang et al. 2024). CoProU combines uncertainty across views to weight pho-tometric residuals; its two-frame depth predictor uses a frozen foundation encoder with a DPT decoder (Xie et al. 2026). FoundationStereo and other feature fusion methods also retain pretrained representations at deployment (Wen et al. 2025; Zhang et al. 2024, 2025; Vankadari et al. 2024; Wang et al. 2026a,b). Their design gives each new image access to that representation. A training-only target instead teaches an estimator that subsequently runs alone. 
+
+Frozen features as correspondence fields. 
+
+Multiview probes, cross-view completion, and learned feature alignment examine whether visual representations identify corresponding points (El Banani et al. 2024; An et al. 2025; Liu et al. 2025). DIFT, SD-DINO, and DINO-Tracker use foundation features for matching and tracking (Tang et al. 2023; Zhang et al. 2023a; Tumanyan et al. 2024). Perceptual losses also use pretrained features to compare images (Johnson et al. 2016; Zhang et al. 2018). In FM-Corr, predicted geom-etry selects the feature coordinates, and the task network learns through those sampling locations. 3We therefore study both the frozen field and the training condition in which it is used. 
+
+# 3 Method 
+
+# 3.1 Frozen features as a training-only correspondence target 
+
+FM-Corr separates two operations. Predicted geom-etry determines where to look in a second view; a frozen feature field measures whether the two locations agree. The field should describe the same scene point similarly across views while distinguishing nearby incorrect matches. Consider a reference image Ia and a sec-ond image Ib. At pixel p = ( u, v )⊤, a network with parameters θ predicts a correspondence 
+
+Wa→b(p; θ). Photometric supervision compares the RGB values at those locations: 
+
+Lphoto = 1
+
+|Ωphoto |∑︂ p∈Ωphoto 
+
+ρ(Ia(p), I b[Wa→b(p; θ)]) .
+
+(1) Here, brackets denote bilinear sampling, ρ is the baseline image-comparison penalty, and Ω photo 
+
+contains the pixels retained by that baseline. A lower value indicates closer RGB agreement. Stereo rejects samples outside the right image; depth retains its native minimum reprojection and iden-tity auto-mask. These task-specific rules determine which image comparisons contribute to learning. The proposed feature loss asks the same cor-respondence to explain a second signal. A frozen extractor Φ provides maps Φ ℓ(I) ∈ RHℓ×Wℓ×Cℓ at layers ℓ ∈ S . A vector za,ℓ (pℓ) describes the refer-ence location on layer ℓ’s grid. The corresponding source vector is read at W (ℓ)
+
+> a→b
+
+(pℓ; θ), the task warp expressed on that grid. Spatial augmentations are also applied to the cached maps to align their coor-dinates with the images. This construction does not require group equivariance of Φ. We compare descriptor directions with cosine distance, cosim( x, y) = x⊤y/(∥x∥2∥y∥2), so fea-ture norms do not set the comparison scale. The cosine is evaluated on the sampled vectors, including their norms after interpolation. On unit-normalized descriptors, cosine distance equals half the squared Euclidean distance: 1 − cosim( x, y) =  
+
+> 12
+
+∥ˆ︁ x −ˆ︁ y∥22. Averaging this disagreement over valid locations gives 
+
+LFM =∑︂ 
+
+> ℓ∈S
+
+wℓ
+
+|ΩFM  
+
+> ℓ
+
+|∑︂ pℓ∈ΩFM 
+
+> ℓ
+
+[︂ 
+
+1−
+
+cosim (︂ za,ℓ (pℓ),
+
+zb,ℓ (W (ℓ)
+
+> a→b
+
+(pℓ; θ)) )︂]︂ .
+
+(2) Here, wℓ weights the selected layers and Ω FM 
+
+> ℓ
+
+is the valid feature domain. Stereo and flow use task-specific feature-coordinate masks. Depth addi-tionally requires an in-image reprojection, positive depth, and acceptance by the finest-scale identity mask. Consequently, the depth exposure interven-tion also changes which feature locations contribute to the loss. Flow’s feature term does not use the supervised-flow valid-pixel mask. Stereo applies the term to its final disparity and averages three layers. Depth uses its finest prediction scale, weights each of three layers by .33, and sums the two adjacent source-frame losses. Flow uses one late layer. A low feature loss means that the proposed locations have similar descrip-tors; it indicates useful geometry only when the field distinguishes correct from incorrect matches. The full objective adds this comparison to the native task loss: 
+
+L = Ltask + λLFM . (3) For stereo and depth, Ltask contains photometric reconstruction and edge-aware smoothness. Flow retains RAFT’s supervised sequence loss. Each FM-Corr arm keeps its baseline objective and weights; 
+
+λ weights the additional feature term. Smoothness penalizes the ℓ1 spatial gradient of normalized dis-parity, with image edges reducing the penalty. Its exact expression and the baseline aggregation are given in Supplementary Section S14. The source descriptor in eq. (2) depends on the predicted coordinate. Its gradient therefore passes through the sampler and warp into the task net-work. The cached descriptors receive no gradients. After training, the estimator runs with its original inputs and operations, as illustrated in fig. 1. 
+
+# 3.2 Three geometric warps 
+
+Each task supplies a different answer to where the second view should be sampled. Rectified stereo 4p
+
+view Ia
+
+p′
+
+view Ib
+
+predicted correspondence 
+
+geometric estimator ( θ)
+
+Wa→b(p; θ) = p′
+
+za,ℓ = Φ ℓ(Ia)[ pℓ] zb,ℓ = Φ ℓ(Ib)[ p′
+
+> ℓ
+
+]
+
+frozen features (cached) 
+
+rℓ(p) = 1 − cosim (za,ℓ , zb,ℓ 
+
+)
+
+LFM : aggregate valid residuals predicted geometry selects p′; frozen feature similarity scores that correspondence 
+
+∇θ LFM 
+
+through Wa→b
+
+(extractor frozen) 
+
+one auxiliary correspondence loss, three directed warps: Depth W depth  
+
+> t→s
+
+· Stereo W stereo  
+
+> L→R
+
+· Flow W flow 1→2
+
+the extractor and cache are removed after training; the inference architecture is unchanged Fig. 1 FM-Corr during training. The task network predicts a directed geometric warp, instantiated for depth, stereo, or flow in eqs. (4) to (6). Cached external features score the two locations joined by that warp. The displayed residual rℓ(p) is aggregated over valid locations and layers as in eq. (2). The gradient reaches θ through the sampler; the extractor is frozen and absent at inference 
+
+moves horizontally by the predicted disparity, flow moves in two image directions, and depth projects a three-dimensional point into a neighboring camera: 
+
+W stereo  
+
+> L→R
+
+(p; d) = (︁ u − d(p), v )︁ ⊤, (4) 
+
+W flow 1→2(p; f ) = p + f (p), (5) 
+
+Xt(p) = Dt(p)K−1˜︁ p,W depth  
+
+> t→s
+
+(p) = π(K [Rt→sXt(p) + tt→s]) . (6) Here, d(p) = uL − uR is positive disparity, and 
+
+f (p) ∈ R2 is motion from image 1 to image 2. For depth, Dt and the intrinsic matrix K back-project ˜︁ 
+
+p = ( u, v, 1) ⊤ into the point Xt. The predicted relative pose ( Rt→s, tt→s) transforms that point to source camera s, and π([ x, y, z ]⊤) = ( x/z, y/z )⊤
+
+projects it into the image (Zhou et al. 2017; Godard et al. 2019). The feature grid is coarser than the image, so a feature index must be tied to its actual image location. In the calibrated depth study, we read depth at the descriptor center, apply the camera warp, and convert the projected image location 
+
+p′ to feature index ( p′ − oℓ)/s ℓ, using the source stride sℓ and center offset oℓ. DINOv2 has stride 14 and first center (6 .5, 6.5), as does the random transformer used in the depth confirmation. The random-CNN control has stride 16 and first cen-ter (0 , 0). Horizontal augmentation updates these centers along with the map. Both calibrated depth studies use aligned RGB reconstruction. One clean control uses endpoint-aligned feature coordinates to isolate their effect. The additional depth studies and the stereo and flow experiments use their stated sampling conven-tions. Supplementary Section S14 gives the coordi-nate conversions, masks, and sampler settings for each case. 
+
+# 3.3 Feature targets and loss weight 
+
+FM-Corr requires a spatial feature field, so its tar-get need not be a foundation model. We compare 5DINOv2, DINOv3, MAE, SigLIP, EVA-02, and ImageNet-supervised VGG-16 (Oquab et al. 2024; Sim´ eoni et al. 2025; He et al. 2022; Zhai et al. 2023; Fang et al. 2024; Simonyan and Zisserman 2015). For stereo and depth, the 24-block trans-formers supply blocks {8, 16 , 23 } using zero-based indices. VGG supplies pre-ReLU conv3 3, conv4 3, and conv5 3 features, pooled to 12 × 40. Patch-16 and patch-14 targets use 12 × 40 and 14 × 46 grids, respectively. Frozen random-CNN and learned Fea-tureNet controls test whether simpler spatial fields can provide supervision; their architectures are described in Appendix A. The depth confirmation compares DINOv2 ViT-L/14 with the same transformer initialized at random and frozen. Both provide three distinct 1024-channel maps, with the same blocks, regis-ter tokens, preprocessing, and descriptor centers. Images are padded from 192 × 640 to 196 × 644 to obtain the 14 × 46 grid. One random extractor initialization is held fixed across student seeds. Flow uses one late map. Its primary DINOv2 target consists of final-block attention keys; the other transformers provide final-block outputs and VGG provides conv5 3. These different readouts support a target-sensitivity study rather than a controlled ranking. The flow arm labeled SigLIP uses SigLIP 2 with non-native input normalization and is excluded from family inference. Exact check-point identifiers, preprocessing, and readouts are provided in Supplementary Section S14. Different fields can produce different initial loss scales. For stereo and clean depth, the reference coefficient is set from initialization batches: 
+
+λ∗ = r
+
+1 − r
+
+L(0) task 
+
+L(0) FM 
+
+. (7) The bars denote batch means before endpoint eval-uation, and r is the intended initial fraction of the total objective: approximately 13% in stereo and 3% in clean depth. This balances scalar loss contri-butions. It does not equalize gradients with respect to geometry or trainable parameters. Stereo uses reference weights .10, .20, .15, .05, .04, and .09 for DINOv2, DINOv3, MAE, SigLIP, EVA-02, and VGG-16. A shared relative grid 
+
+{λ∗/3, λ ∗, 3λ∗} tests sensitivity. Flow uses λ = 1 .0; the three-seed depth study uses λ = .005 for DINOv2 and the random CNN. In the depth con-firmation, DINOv2 retains .005 and the random transformer uses .00614318, calibrated on the same initialization batches to match the weighted feature loss before training. Supplementary Section S18 gives the calibration. A separate stereo control resamples DINOv2 to 12 × 40 and recalibrates its coefficient from the initial losses. Its protocol is given in Supplementary Section S14. 
+
+# 3.4 Experimental design 
+
+The tasks examine three uses of the auxiliary: retaining transferred stereo geometry, adding a flow cue beside motion labels, and supporting a weak-ened depth objective. Table 1 lists the training data and evaluation endpoints. Full optimizer, aug-mentation, and supporting-control protocols are provided in Supplementary Section S15 (Online Resource 1). 
+
+Stereo adaptation. 
+
+IGEV-Stereo starts from its public SceneFlow checkpoint (Xu et al. 2023; Mayer et al. 2016). We optimize its recurrent update path, including the context projections and upsampling modules, on unlabeled KITTI raw pairs. BatchNorm2d is held in evaluation mode; BatchNorm3d running statis-tics continue to update. The baseline combines structural similarity (SSIM) and ℓ1 reconstruction with weight .85 on SSIM, an in-bounds mask, and 10 −3 edge-aware smoothness. The all-raw corpus contains 5,315 pairs, includ-ing 15 frames corresponding to KITTI-2015 train-ing examples. Their labels were unused; KITTI evaluation in this regime is therefore descriptive. ETH3D and DrivingStereo have no images in this corpus. The drive-disjoint protocol removes all 29 mapped KITTI-2015 drives, leaving 3,775 pairs. We evaluate both 5,000 updates and 3,551 updates, the latter matching the all-raw protocol’s 3.7629 passes through the data with 3.7626 passes through the clean corpus. Each primary comparison uses paired seeds 40–44 and its fixed final checkpoint. ETH3D is the primary endpoint. Training uses batch 4 and AdamW with learn-ing rate 5 × 10 −5 after a 200-update warm-up. The source-output teacher caches the initial model’s 6Table 1 Training data and evaluation endpoints used for the three task-specific questions. The stereo rows distinguish the all-raw and drive-disjoint adaptation corpora. 
+
+Dataset Role Protocol KITTI raw (Geiger et al. 2012) stereo adaptation All-raw corpus: 5,315 unlabeled stride-8 pairs; drive-disjoint corpus: 3,775 pairs; 192 × 640 ETH3D (Sch¨ ops et al. 2017) stereo primary end-point 27 indoor/outdoor scenes with valid ground truth, zero-shot EPE DrivingStereo (Yang et al. 2019) stereo replication 500 fog and 500 rain frames with ground truth KITTI 2015 (Menze and Geiger 2015) stereo/flow endpoint 200 ground-truth pairs; all-raw stereo measurement is descriptive; drive-disjoint stereo evaluation; zero-shot flow evaluation Sintel (Butler et al. 2012) flow finetuning supervised clean/final training split KITTI 
+
+eigen zhou (Geiger et al. 2012; Eigen et al. 2014; Garg et al. 2016; Zhou et al. 2017) depth train-ing/evaluation standard monocular split; Eigen/Garg eval-uation Make3D (Saxena et al. 2009) depth transfer end-point 134 images; center crop, median scaling, 70 m cap 
+
+final disparities. Its normalized discrepancy is 
+
+Ldist = mean n, p |dθ − stopgrad( dsrc )|
+
+mean n, p |dsrc | + 10 −7 . (8) Here, n indexes batch elements, p indexes pixels, and stopgrad keeps the cached source prediction fixed. This replaces the feature term with a direct task target. The coefficient .1 was selected using parameter displacement on a separate pilot seed, before the five-seed endpoint comparison. 
+
+Optical flow. 
+
+RAFT starts from FlyingChairs+FlyingThings pre-training and is finetuned on labeled Sintel, then evaluated zero-shot on KITTI (Teed and Deng 2020; Dosovitskiy et al. 2015; Mayer et al. 2016; Butler et al. 2012). The five paired runs use the nominal 100,000-step schedule, batch 6, 368 × 768 crops, and AdamW with learning rate 1 .25 × 10 −4.FM-Corr acts on the final flow prediction. Cached maps receive the recorded spatial scale, flips, and crop under the feature-grid convention in Supplementary Section S14. 
+
+Calibrated monocular depth. 
+
+To test when the auxiliary helps, we compare ordi-nary photometric training with a controlled expo-sure change. Only the source-image copies used by photometric warping and identity reprojection are altered: 
+
+CE (Ij ) = clip (︂ 2σ(j)E Ij , 0, 1)︂ . (9) Here, E is exposure in EV and σ(j) ∈ {− 1, +1 }
+
+assigns each adjacent source frame a fixed bright-ening or darkening, shared across arms and epochs. The target image, depth and pose inputs, fea-ture cache, and evaluation images stay clean. This changes the training comparison while preserving the information available to both networks. The three-seed calibrated study trains Mon-odepth2 with an ImageNet-initialized ResNet18 on 39,810 KITTI triplets at 192 × 640, using batch 12 and paired seeds 46–48. Adam runs for 20 epochs: 14 at 10 −4 and six at 10 −5. Smooth-ness has weight 10 −3/2k at prediction scale k ∈{0, 1, 2, 3}, retained across all arms. Only final checkpoints are evaluated. Clean training has four arms: baseline, fixed DINOv2, fixed random CNN, and DINOv2 with endpoint-aligned feature coordi-nates. At 0.75 EV, the six arms are baseline, fixed 7DINOv2, fixed random CNN, selective DINOv2, and the same-mass and permuted controls. These ten configurations yield 30 trained models. A separate confirmation trains baseline, fixed DINOv2, and fixed random ViT for eight paired seeds (46–53), giving 24 models at 0.75 EV. Within each seed, the three arms share their initial student weights, augmented training batches, and numer-ical precision. All models use the same 20-epoch schedule and 66,340 optimizer updates. These inde-pendently trained models are analyzed separately from the three-seed study. The selective variant weights a correspon-dence by the distinctiveness of its 3 × 3 feature neighborhood. The same-mass control replaces those weights by their image-and-layer mean; the permuted control rearranges them among valid locations. Both preserve the total weight computed from their own prediction. They test whether spa-tial assignment improves on simply reducing the auxiliary weight. Appendix A.2 defines the rule. KITTI evaluation uses all 697 Eigen images with Garg crop, per-image median scaling, and an 80 m cap. Make3D uses 134 images, the speci-fied center crop, median scaling, and a 70 m cap. Additional clean-depth replications and the 27-run exposure matrix are reported separately in Supplementary Sections S8 and S15. 
+
+# 3.5 Evaluation and implementation 
+
+End-point error (EPE) measures absolute dispar-ity error for stereo and Euclidean motion-vector error for flow. Depth absolute relative error is AbsRel = N −1∑︁ i |ˆ︁ Di − Di|/D i. Here, ˆ︁ Di and Di
+
+are predicted and reference depth at the N valid pixels. Lower values indicate better predictions. Relative changes compare the means of paired runs with the stated baseline; negative changes indicate improvement. The independently trained seed is the unit of inference. We report paired differences, 95% t inter-vals, paired t tests, and improving-seed counts. The standardized paired effect is dz = δ/s δ , where δ
+
+and sδ are the mean and sample standard deviation of the paired differences. Exact two-sided sign-flip tests have minimum attainable values .0625 for five seeds and .25 for three; eight seeds allow .0078125. Holm–Bonferroni correction (Holm 1979) covers the two planned clean matched-exposure stereo contrasts and, separately, the six all-raw targets. Flow fixes DINOv2 as primary; the four valid sec-ondary targets receive a separate Holm sensitivity analysis. The three-seed depth study reports all 16 fixed contrasts, eight per dataset, with unadjusted inter-vals from three seeds. The prespecified criteria for the selective variant were at least 2% lower KITTI error against fixed DINOv2, same-mass, and per-muted controls, improvement over fixed DINOv2 in every seed, and no more than 2% Make3D degra-dation. Scene- and image-level analyses describe where errors occur; they do not add independent training runs. The eight-seed depth confirmation specifies two primary KITTI contrasts, DINOv2 minus baseline and DINOv2 minus random ViT, with Holm cor-rection across the pair. Make3D uses a separate two-contrast secondary family. Seeds 49–53 form a predefined sensitivity subset, not an independent replication. The design and analysis were fixed before endpoint evaluation. 
+
+Implementation. 
+
+Experiments use single-GPU training on NVIDIA A100 or V100 hardware. The depth confirmation uses mixed FP16 network computation with FP32 geometry, losses, and optimizer state; evaluation is FP32. Frozen maps are precomputed for training, and deployment retains the baseline architecture, inputs, and operations. 
+
+AI-assisted research and manuscript preparation. 
+
+OpenAI Codex assisted with manuscript drafting and revision, language editing, debugging of train-ing and evaluation code, experiment execution and monitoring, and preparation of analysis and visu-alization scripts. The authors retain responsibility for the study design, interpretation of the evidence, and final manuscript. 
+
+# 4 Results 
+
+We compare each run with its same-seed baseline using the statistical procedure in section 3.5. Unless stated otherwise, error changes are relative and negative values indicate improvement. 84.1 Stereo: retaining transferred geometry during self-supervised adaptation 
+
+The drive-disjoint comparisons test whether a frozen field preserves geometry after the KITTI-2015 drives are excluded from adaptation. The all-raw study then examines the broader sensitivity to feature targets and training conditions. 
+
+Drive-disjoint result at 5,000 updates. 
+
+The drive-disjoint comparison uses 5,000 updates (table 2). Photometric adaptation reaches 0.6967 ETH3D EPE, and DINOv2 reaches 0.6953. The paired difference is −0.00137 EPE, or −0.20% between means, with 2/5 seeds improving (95% CI [−0.0410 , 0.0383], paired t p = .928, exact sign-flip 
+
+p = 1 .0). Thus, the clean 5,000-update experiment does not reproduce the DINOv2 gain under all-raw adaptation. A task-specific teacher formed from cached source disparities reaches 0.3401 EPE, a 51.19% reduction from the paired photometric baseline, and improves all five seeds (95% CI for the abso-lute change [ −0.3944 , −0.3189], paired t p = 1 .26 ×
+
+10 −5, exact sign-flip p = .0625). It remains above the deterministic SceneFlow source reference at 0.2886. On KITTI-2015, reported descriptively, DINOv2 changes the clean baseline by −1.39%, whereas the source-output teacher changes it by 
+
+−29 .71%. When a strong task model already sup-plies the needed geometry, its outputs are the more direct teacher in this experiment. 
+
+Drive-disjoint result at matched exposure. 
+
+Removing drives changes how often each remain-ing pair is seen. The all-raw protocol makes 3.7629 effective passes through 5,315 pairs, whereas 5,000 updates on 3,775 clean pairs make 5.2980 passes. We therefore repeat the clean compari-son at 3,551 updates, or 3.7626 passes. DINOv2 lowers mean ETH3D EPE from 0.6695 to 0.6505 (−2.84%), with 3/5 seeds improving. Its interval crosses zero and the contrast is inconclusive (95% CI [ −0.0967 , 0.0587], Holm-adjusted p = .534). VGG-16 lowers the mean to 0.6114 ( −8.67%) and improves all five seeds, but its interval and multiplicity-adjusted test also remain inconclu-sive (95% CI [ −0.1358 , 0.0197], raw p = .107, Holm p = .213; exact sign-flip p = .0625). The observed direction therefore returns at matched repeat exposure, more consistently for VGG-16 (table 3 and fig. 2). On the descriptive endpoints, VGG-16 lowers mean EPE on KITTI-2015 and on the fog and rain subsets of DrivingStereo, with all five seeds lower on each EPE comparison. DINOv2 is nearly unchanged on KITTI-2015 and has higher means on both weather subsets. These endpoints were not assigned confirmatory tests. The preselected ETH3D example in fig. 3 shows the corresponding disparity and error maps. The clean schedules show smaller and less cer-tain feature-loss effects than the all-raw protocol, with the most consistent reductions from VGG-16. A checkpoint-state control at 3,551 updates shows that restoring the source BatchNorm3d statistics leaves the adapted baseline at 0.657 EPE, well above the source model’s 0.2885 in the same reevaluation. Keeping the source weights and using adapted statistics leaves error near 0.285 across arms. Thus, the large transfer loss persists with the adapted weights even after the original statis-tics are restored (Supplementary Section S16). The broader study below examines sensitivity to the target and adaptation settings. 
+
+Target sensitivity under all-raw adaptation. 
+
+The broader all-raw study shows how much the tar-get and adaptation setting can change the result. Photometric adaptation increases ETH3D EPE from the source checkpoint’s 0.2883 to 0.8152. DINOv2 reduces the adapted error to 0.7252, recov-ering part of the lost transfer in all five seeds. The 11.0% reduction is larger than under either clean schedule. The adapted model still falls short of the source checkpoint; the effect is retention within this adaptation regime. Target choice matters (table 4). VGG-16, DINOv3, and DINOv2 pass the six-target Holm criterion. MAE, EVA-02, and SigLIP remain incon-clusive, so a large pretrained representation does not automatically supply a useful training target. The supporting controls clarify that pattern. On the shared relative-weight grid, VGG and DINOv3 improve with increasing weight, DINOv2 and EVA-02 have their lowest observed error at the middle weight, and MAE and SigLIP worsen as weight increases. Resampling DINOv2 to the com-mon 12 × 40 grid retains 81.35% of its native-grid absolute reduction; the direct grid comparison is inconclusive. The frozen random CNN and learned 9Table 2 Drive-disjoint stereo adaptation at 5,000 updates. ETH3D is the fixed paired endpoint; KITTI-2015 is descriptive. Means use seeds 40–44, except for the single deterministic SceneFlow reference. Changes are relative to photometric adaptation. 
+
+Arm ETH3D EPE Change Improved KITTI EPE SceneFlow checkpoint 0.2886 — — 1.2112 Photometric adaptation 0.6967 — — 1.6818 +DINOv2 FM-Corr 0.6953 −0.20% 2/5 1.6585 Source-output distillation 0.3401 −51 .19 % 5/5 1.1821 
+
+Table 3 Drive-disjoint matched-exposure stereo result on ETH3D. All comparisons use the fixed update-3,551 checkpoint and paired seeds 40–44. Negative changes mean lower error. The two raw p-values form the planned Holm family. 
+
+Arm EPE ∆ EPE 95% CI Improved Raw paired p Holm p Exact sign-flip p
+
+Photometric baseline 0.6695 — — — — — —+ DINOv2 FM-Corr 0.6505 −0.0190 [−0.0967 , +0 .0587] 3/5 0.5343 0.5343 0.5625 + VGG-16 FM-Corr 0.6114 −0.0581 [−0.1358 , +0 .0197] 5/5 0.1067 0.2134 0.0625 0.2 0.4 0.6 0.8 1seed 40 seed 41 seed 42 seed 43 seed 44 ETH3D EPE (lower is better) 
+
+# (a) DINOv2 vs. baseline 
+
+baseline DINOv2 0.2 0.4 0.6 0.8 1seed 40 seed 41 seed 42 seed 43 seed 44 ETH3D EPE (lower is better) 
+
+# (b) VGG-16 vs. baseline 
+
+baseline VGG-16 
+
+Fig. 2 Paired ETH3D results under drive-disjoint, exposure-matched stereo adaptation. DINOv2 has lower error in three of five seeds; VGG-16 has lower error in all five. The intervals and the planned two-contrast Holm family are reported in table 3 
+
+Table 4 All-raw frozen-target ablation on ETH3D ( n = 5 seeds). Holm adjustment protects the six-extractor family. 
+
+Target EPE Change Raw paired p Holm p Result VGG-16 0.657 −19 .4% 0.0003 0.0015 helps DINOv3 0.717 −12 .0% 0.0082 0.041 helps DINOv2 0.725 −11 .0% 0.0120 0.048 helps EVA-02 0.779 −4.4% 0.325 0.974 inconclusive MAE 0.823 +0 .9% 0.766 1.000 inconclusive SigLIP 0.822 +0 .9% 0.709 1.000 inconclusive Baseline 0.815 — — — —
+
+10 (a) Left input (c) SceneFlow source 
+
+(d) Photometric (e) DINOv2 FM-Corr 
+
+(f ) VGG-16 FM-Corr 
+
+(b) Ground-truth disparity 
+
+(g) (h) (i) (j) 
+
+Absolute disparity error (px) 0 1 2 ≥ 3 No valid ground truth Fig. 3 Qualitative comparison under drive-disjoint, exposure-matched stereo adaptation. The ETH3D forest scene and seed 42 were selected before evaluation. (a) Left input and (b) ground-truth disparity. (c–f) Disparities predicted by the deterministic SceneFlow source checkpoint, photometric baseline, DINOv2 FM-Corr, and VGG-based FM-Corr, respectively. (g–j) Corresponding absolute-error maps for (c–f), shown on the same 0–3-pixel scale. All disparity maps use the same scene-level color scale. The source checkpoint is a reference, not an additional trained seed. Input image and ground truth: ETH3D (Sch¨ ops et al. 2017), CC BY-NC-SA 4.0; resized for display 
+
+FeatureNet also reduce error in the three-seed functional subset, showing that a spatially struc-tured field can help without foundation-model pretraining. Source-output distillation gives the larger reten-tion benefit in this regime as well: 0.3572 EPE, compared with 0.7252 for DINOv2. The regional comparison does not concentrate the gain in the lowest-texture quartile: its contrast with the highest-texture quartile is inconclusive. Driv-ingStereo and RAFT-Stereo provide supporting transfer and architecture checks. Supplementary Section S16 reports the complete numerical com-parisons, seed plots, and dose responses. 
+
+# 4.2 Optical flow: an additional correspondence cue beside motion labels 
+
+RAFT learns from ground-truth motion during Sintel finetuning. This experiment tests whether FM-Corr adds a correspondence cue that improves transfer from synthetic Sintel images to KITTI. KITTI labels are used only for evaluation. DINOv2 final-block attention keys give a small but consistent improvement in this transfer: zero-shot KITTI EPE falls from 3.952 to 3.850 ( −2.57%, paired t-test p = .022, exact sign-flip p = .0625, 5/5 seeds; table 5 and Supplementary Figure S7). The consistent reduction shows that the frozen target can add a useful correspondence cue beside supervised motion labels in this synthetic-to-real setting. The improvement varies across images and metrics. After averaging seeds, DINOv2 reduces EPE on 108 of the 200 KITTI pairs. KITTI Fl-all changes from 12.538% to 12.459%, while Sintel-final training-set EPE changes from 1.036 to 1.041. Supplementary Section S17 reports these additional endpoints and image-level variation. The remaining targets form a heterogeneous sensitivity panel rather than a model ranking: it mixes DINOv2 attention keys, other ViT block outputs, a VGG map, a shared uncalibrated weight, and non-native SigLIP 2 preprocessing. DINOv2 is the fixed primary test. The post-hoc mean across the five targets excluding SigLIP 2 falls by 1.63% in all five seeds ( p = .0156), but remains descriptive: no valid secondary survives the four-arm Holm test. The random-CNN control tests whether a fixed random local field also improves flow transfer. Random features reduce EPE by 0.0304 ( −0.77%, 
+
+p = .093, 4/5 seeds), whereas DINOv2 reduces it by 0.1016 ( p = .022, 5/5). The direct DINOv2-minus-random difference is −0.0713 EPE (95% CI [−0.1868 , 0.0443], paired p = .162; exact sign-flip 
+
+p = .25). DINOv2 has the larger mean reduction, but its direct comparison with the random field remains inconclusive. 11 Table 5 RAFT flow transfer after Sintel finetuning and zero-shot evaluation on KITTI ( n = 5 paired seeds; shared  
+
+> λ= 1 .0); lower EPE is better. DINOv2 keys is the fixed primary comparison, and the remaining rows are heterogeneous sensitivity targets. “Holm n.s.” marks a raw paired test that does not survive the four-target Holm correction; “n.s.” marks a raw paired test that is not statistically clear.
+
+Target/readout KITTI EPE Change Raw paired p Paired dz Role DINOv2 keys 3.850 −2.57 % 0.022 −1.63 primary VGG-16 3.888 −1.61% 0.031 −1.46 Holm n.s. DINOv3 3.888 −1.61% 0.042 −1.32 Holm n.s. SigLIP 2 a 3.888 −1.60% 0.105 −0.93 descriptive MAE 3.903 −1.23% 0.258 −0.59 n.s. EVA-02 3.906 −1.15% 0.410 −0.41 n.s. Baseline 3.952 — — — —
+
+> aExecuted with ImageNet rather than native SigLIP 2 normalization; excluded from multiplicity and family inference.
+
+# 4.3 Monocular depth: pretrained features support a weakened objective 
+
+The 30-model study compares clean photomet-ric training with a controlled exposure change, using the same architecture and training budget across arms. Table 6 reports every configura-tion on KITTI and Make3D. At 0.75 EV, fixed DINOv2 lowers KITTI AbsRel by 9.67%, from 0.136274 to 0.123095. The random CNN reaches 0.128175. With three seeds, the direct DINOv2– random contrast remains inconclusive, and the DINOv2–baseline comparison does not survive a post hoc correction across the eight KITTI contrasts (Supplementary Section S7.1). The separate eight-seed study resolves the KITTI comparison with a random transformer that matches DINOv2’s architecture, feature grid, and layer readout. After matching their initial weighted feature losses, DINOv2 lowers mean AbsRel from 0.138168 to 0.124382 against base-line, a 9.98% reduction, and from 0.135695 against the random ViT, an 8.34% reduction (table 7). Both differences favor DINOv2 in all eight seeds (fig. 4). The paired differences are −0.013787 (95% CI [ −0.015849 , −0.011725]) against baseline and 
+
+−0.011314 ([ −0.013095 , −0.009532]) against ran-dom ViT. Both have Holm-adjusted p = 1 .96 ×
+
+10 −6; exact sign-flip tests give p = .0078125. The predefined five-seed subset retains both KITTI improvements (Supplementary Section S18). Transfer to Make3D is smaller: DINOv2 reduces mean error by 1.51% against baseline and 1.67% against random ViT. These secondary paired tests pass their two-contrast Holm correction ( p = .0379 and .0282), with improvement in six and seven of eight seeds, respectively. The baseline comparison is less stable under the exact sign-flip test ( p =
+
+.0547), and neither contrast passes Holm in the five-seed subset. The transfer evidence is therefore weaker than on KITTI. Clean training gives a different answer. DINOv2 and baseline have almost identical KITTI means, 0.114280 and 0.114310, respectively. Their paired difference is −0.000030 with inter-val [ −0.003053 , 0.002994]. Calibrated DINOv2 also does not improve on the mean of the control with endpoint-aligned FM coordinates, 0.113875; that paired difference is +0 .000405 with interval [−0.002497 , 0.003307]. The coordinate correction has little effect on clean KITTI error in this comparison. In the three-seed study, local distinctiveness does not improve the fixed feature loss. The selec-tive arm reaches 0.131494 KITTI AbsRel, 6.82% above fixed DINOv2, and is worse in all three seeds. Its mean is also above the same-mass con-trol, 0.131271, and the permuted control, 0.130470. These two controls remove the proposed spa-tial assignment while preserving the total weight at each arm’s own prediction. The absence of an advantage over them gives no evidence that the local-ambiguity weights identify more useful training correspondences. The paired selective-minus-fixed difference is +0 .008400 with interval [−0.000066 , +0 .016866]; the same-mass and per-muted contrasts also include zero. All 16 planned contrasts are reported in table A1. In that same three-seed study, fixed DINOv2 lowers the Make3D baseline mean by about 1.40% under both clean and medium-exposure training, but both paired intervals include zero. Under medium exposure, the selective arm 12 Table 6 Three-seed calibrated Monodepth2 study: mean ± sample standard deviation of AbsRel across seeds 46–48. Lower is better. All 30 models use aligned RGB reconstruction; only the endpoint-aligned FM control uses that alternative feature-coordinate convention. Exposure changes the photometric training objective; both test datasets remain clean. 
+
+Training Arm KITTI AbsRel Make3D AbsRel Clean Baseline 0.114310 ± 0.000911 0.329847 ± 0.002879 Clean Fixed DINOv2 0.114280 ± 0.001793 0.325228 ± 0.009352 Clean Fixed random CNN 0.113900 ± 0.000887 0.330472 ± 0.003418 Clean DINOv2, endpoint-aligned FM 0.113875 ± 0.000759 0.331182 ± 0.006628 0.75 EV Baseline 0.136274 ± 0.001988 0.328766 ± 0.007844 0.75 EV Fixed DINOv2 0.123095 ± 0.002609 0.324156 ± 0.005524 0.75 EV Fixed random CNN 0.128175 ± 0.003944 0.330683 ± 0.007720 0.75 EV Selective DINOv2 0.131494 ± 0.000800 0.334775 ± 0.003669 0.75 EV DINOv2, same mass 0.131271 ± 0.004286 0.328747 ± 0.013260 0.75 EV DINOv2, permuted 0.130470 ± 0.003277 0.326747 ± 0.004204 
+
+Table 7 Depth confirmation at 0.75 EV: mean ± sample standard deviation of AbsRel across eight paired seeds (24 models). The random ViT matches DINOv2’s architecture, preprocessing, grid, and selected blocks; its weight matches the initial scalar feature-loss contribution. Lower is better. 
+
+Arm KITTI AbsRel Make3D AbsRel Baseline 0.138168 ± 0.002490 0.333497 ± 0.005527 Fixed DINOv2 0.124382 ± 0.001212 0.328471 ± 0.006713 Fixed random ViT 0.135695 ± 0.001980 0.334063 ± 0.006910 Baseline DINOv2 Random ViT 0.120 0.125 0.130 0.135 0.140 
+
+> AbsRel
+
+(a) KITTI   
+
+> Baseline DINOv2 Random ViT 0.320 0.330 0.340 0.350
+> AbsRel
+
+(b) Make3D 
+
+Fig. 4 Depth confirmation under the 0.75-EV photometric intervention. Each thin line connects the three models trained with the same student seed; thick black lines connect arm means. Lower AbsRel is better. KITTI shows a consistent advantage for DINOv2 across all eight seeds, while the smaller Make3D changes vary more across seeds. The panels use different vertical scales 
+
+reaches 0.334775 compared with 0.324156 for fixed DINOv2, a 3.28% increase. It therefore also exceeds the planned 2% transfer-degradation limit. The selective variant meets none of the three prespecified criteria. The additional multi-architecture ablation, 27-run exposure matrix, regional analysis, and constant-map trajectories are reported in Sup-plementary Sections S8 and S10. The 1.50-EV 13 collapse was observed with endpoint-aligned fea-ture sampling; the calibrated study does not test that exposure. 
+
+# 4.4 Additional controls with strong training signals 
+
+The supporting saturation controls examine set-tings with another strong source of correspon-dence information: adjacent-frame photometrics in ARFlow, synthetic pretraining in SEA-RAFT, foundation features inside FlowSeek, and 200 ground-truth disparity maps in supervised stereo. None shows a statistically clear additional bene-fit from FM-Corr (Supplementary Section S12). These controls extend the range of tested settings; their differing architectures and objectives leave the cause of each null effect open. 
+
+# 5 Discussion 
+
+# 5.1 Representation transfer through the loss 
+
+FM-Corr transfers information through the com-parison used to train geometry. The external model supplies a feature field, and the geometric network learns to align that field across views. This sepa-rates the capacity of the training representation from the cost of the deployed estimator. A large extractor can guide a smaller network without becoming one of its layers or inputs. The usefulness of that comparison depends on the training signal around it. The stereo experi-ments show substantial variation with the target, adaptation corpus, and repeat exposure. The all-raw reductions become smaller and less certain under the clean protocols. Flow provides a different setting: its DINOv2 gain occurs beside super-vised motion labels. Depth makes the role of the existing signal easier to inspect by changing the photometric objective while preserving the network inputs. A suitable task teacher supplies more direct information. Cached source disparities reduce clean-protocol stereo error by 51.19%, compared with 0.20% for DINOv2 at the same 5,000-update endpoint. They specify the geometry to pre-serve, while FM-Corr supplies a comparison from which geometry must be learned. This distinction explains the two forms of supervision and provides a practical reason to test source outputs when a strong task checkpoint is available. 
+
+# 5.2 Photometric supervision and local weighting 
+
+With clean adjacent frames, the photometric objec-tive already provides an effective depth-training signal: fixed DINOv2 changes KITTI error by only 
+
+−0.03%. At 0.75 EV, the eight-seed confirmation reduces error by 9.98%. Since exposure changes the source copies used by the photometric loss and its identity mask, the additional cue helps compen-sate for an unreliable RGB comparison while both networks and cached features receive clean images. Local distinctiveness alone is less useful for deciding where to apply that cue. A wrong location can have a distinctive neighbor, so low local entropy need not indicate a correct correspondence. Reduc-ing a sample’s weight also reduces the auxiliary’s total contribution. The same-mass and permuted controls test spatial assignment at this reduced total weight. Across training, the selective rule retains a mean weight of 0.46, with similar valid-feature coverage to the fixed arm (0.64 versus 0.65). The selective variant improves on neither control and has higher KITTI error than fixed DINOv2 in every seed. The fixed comparison is therefore the simpler and better-performing choice in this experiment. The 1.50-EV runs with endpoint-aligned sam-pling show a more severe failure: at λ = .005, predictions converge to constant maps at disparity bounds. The tested feature losses preserve neither spatial structure nor a recovery advantage in that condition. Repeating this strong-exposure compari-son with calibrated sampling would help determine how much of the failure depends on the earlier coordinate convention. 
+
+# 5.3 Assessing a feature target before training 
+
+The variation among feature targets raises a prac-tical question: can a measurement made before training indicate which field will help? We examine initial feature agreement, offline matching quality, and gradient magnitude in the six-target all-raw stereo panel. EVA-02 and SigLIP have the largest initial fea-ture loss, L(0) FM , and neither produces a statistically 14 clear gain. Across the six targets, L(0) FM has Pearson correlation r = .38 ( p = .45) with the signed rela-tive stereo effect (fig. 5). MAE gives the clearest counterexample: it has low initial mismatch but no statistically clear improvement. A possible expla-nation is that a feature field agrees at both correct and nearby incorrect warps. Distinguishing these cases requires measuring how agreement changes around the predicted location; a single loss value summarizes only its current match. The offline probes measure epipolar similarity peakedness and coarse feature matching across the five transformer targets. Both correlate with L(0) FM 
+
+(|r| = .87 and .98). However, matching accuracy allows a one-cell error, approximately 14–16 input pixels. At MAE’s resolution, its 96.7% accuracy compares with 94.0% for a fixed one-cell disparity on the same sampled points. This post-hoc check shows that high accuracy under this tolerance does not establish fine correspondence precision (Supplementary Section S14). Gradient magnitude provides another possi-ble explanation for differences among targets. Matching scalar loss contributions does not match gradients with respect to predicted geometry. At the frozen SceneFlow checkpoint, over all 200 KITTI 2015 pairs, the six weighted loss values span only 1 .23 ×, whereas the RMS gradient with respect to disparity spans 2 .39 × and the gradi-ent over the 5.5M trained parameters spans 3 .02 ×
+
+(Supplementary Table S3). Resampling shows that spatial resolution changes gradient magnitude: resampling the two 14 × 46 targets to 12 × 40 reduces their disparity-gradient RMS by 53–56%. In the all-raw regime, training DINOv2 on that common grid nevertheless preserves 81.35% of its native-grid absolute reduc-tion and improves all five baselines. The retained reduction shows that the feature field remains use-ful after its resolution and gradient magnitude decrease. VGG has the smallest disparity gradient and an intermediate parameter gradient, yet has the largest observed mean ETH3D reduction. Across the six targets, correlations with that gain are 
+
+r = −.23 ( p = .66) for the disparity gradient and 
+
+r = −.60 ( p = .21) for the parameter gradient. These correlations describe the small panel. At one-third of DINOv2’s reference weight, the supporting comparison still improves all five seeds by 8.35%. At this weight, DINOv2’s linearly scaled gradient remains below every target at its reference dose. Resolution and gradient scale change how strongly a target acts during optimization; they are not enough to tell us which target will help. 
+
+# 5.4 What the random-feature controls show 
+
+The functional controls test simpler sources of correspondence supervision (Supplementary Table S22). Under all-raw stereo adaptation, a frozen random CNN and a jointly trained Fea-tureNet produce equal or larger mean reductions than DINOv2 in the three-seed subset. The ran-dom CNN supplies a spatially structured local field without pretrained visual content. Such a field can therefore provide useful correspondence supervision in this regime. The random-CNN comparison in flow remains inconclusive and mixes architecture, sampling, and loss-scale differences. The depth confirma-tion removes these differences by comparing the same ViT-L/14 architecture, grid, and three block outputs after calibrating the initial scalar feature-loss contribution. DINOv2 then improves KITTI error over the random ViT in every student seed. Pretrained weights therefore contribute useful infor-mation beyond this matched random field under the weakened photometric objective. The compari-son holds one random extractor initialization fixed and does not equalize feature-loss gradients. 
+
+# 5.5 Training and deployment of external representations 
+
+Keeping foundation features inside the predictor and using them only in the loss serve different deployment needs. FlowSeek retains the features for each new image; the RAFT experiment uses DINOv2 during training and then runs RAFT alone. The small RAFT gain and the absence of a clear added benefit in the FlowSeek saturation control are compatible with a second cue becom-ing redundant when similar information is already available inside the model. Because the architec-tures and training protocols differ, this remains an interpretation to test in a controlled comparison. The training-only arrangement gives the exter-nal representation a flexible role. Its size can exceed 15 0.05 0.1 0.15 0.2 0.25 0.3 0.35 
+
+−20 
+
+−10 0VGG-16 DINOv2 DINOv3 EVA-02 MAE SigLIP MAE: low initial mismatch, yet no reliable training gain Pearson r = 0 .38, p = 0 .45, n = 6 
+
+L(0) FM (mean over three probe seeds) ∆ ETH3D EPE (%; negative is better) Fig. 5 All-raw analysis of initial cross-view feature agreement and the ETH3D change. The horizontal axis averages the step-0 loss over probe seeds {41 , 42 , 44 }; the vertical axis is the relative change between five-seed EPE means. Each point represents one tested target ( n = 6). VGG-16, DINOv2, and DINOv3 pass the Holm-adjusted paired-t criterion; the remaining targets are inconclusive. MAE has low initial mismatch but no reliable training gain 
+
+the deployment budget, and it can be replaced with-out redesigning the geometric estimator. This is useful when an external model offers a suitable fea-ture comparison but lacks the task outputs needed for direct distillation. 
+
+# 6 Guidance and limitations 
+
+Teacher choice should start from the information available for the intended task. When a strong source model predicts the required geometry, test its cached outputs: source-output distillation was markedly stronger in the stereo comparisons. When the external model supplies features, a small paired pilot can compare plausible fields under the intended warp and training objective. DINOv2 provides a useful candidate across tasks, VGG-16 gives the more consistent clean stereo pattern, and the random-CNN control tests how much a simpler structured field contributes. For calibrated depth at medium exposure, fixed DINOv2 is preferable to the tested local-weighting variant. The main limits concern statistical precision and experimental scope. The clean matched-exposure stereo contrasts use five paired seeds and remain inconclusive. The depth confirmation uses eight seeds, while the clean and local-weighting comparisons retain three. The exposure interven-tion alters both the photometric objective and its identity mask while inputs and evaluation images remain clean; it does not model corruption through-out a camera pipeline. Coordinate calibration is evaluated in depth, while the other experiments retain their reported sampling conventions. Several comparisons would extend these find-ings. The strong-exposure collapse needs acalibrated-sampling replication. The common-grid stereo intervention retains differences in channel dimension and feature content; higher-resolution learned fields may offer another useful com-parison (Huang et al. 2025). The target panel covers single-view pretraining; frozen cross-view-pretrained fields remain untested. Our output teacher preserves predictions from the student’s ini-tial checkpoint. Output distillation remains open in matched-exposure stereo, flow, and calibrated depth, as does comparison with independently pretrained task teachers. 
+
+# 7 Conclusion 
+
+Training signals offer a way to improve geometry while preserving the estimator’s inference budget. 16 FM-Corr compares frozen features through dis-parity, optical flow, and depth-and-pose warps, while preserving the estimator’s original inputs, architecture, and inference cost. The value of this comparison depends on the existing training signal. DINOv2 improves flow transfer beside supervised motion labels and reduces the effect of a controlled photometric deficit in depth. In the eight-seed depth compari-son, it also improves on a random transformer with matched architecture, sampling, and initial loss contribution. Clean KITTI depth error remains essentially unchanged, and local weighting does not improve the fixed target. Clean stereo effects remain inconclusive, and Make3D transfer gains are smaller. The broader stereo study shows sensitivity to the feature target and adaptation setting. Cached source disparities are the stronger teacher in the tested stereo adaptation. The practi-cal choice therefore depends on both the learner’s objective and what the teacher can provide. FM-Corr offers a training-only option when an external model supplies useful features but no suitable task predictions, allowing the geometric estimator to operate within its existing inference budget. 
+
+# Statements and Declarations 
+
+Acknowledgements. 
+
+The authors thank the Government of Jalisco for providing access to its NVIDIA DGX A100 computing infrastructure. 
+
+Funding. 
+
+This research received no specific financial support from public, commercial, or not-for-profit funding agencies. 
+
+Competing interests. 
+
+The authors declare no financial or non-financial competing interests relevant to this work. 
+
+Author contributions. 
+
+Sebasti´ an Salazar-Colores led the conceptualiza-tion and methodology, developed the software, conducted the experiments, curated and analyzed the results, performed validation and visualization, coordinated the project, and wrote the original manuscript. Pedro Alfonso Ram´ ırez-Pedraza, E. Ulises Moya-S´ anchez, Juan Terven, and Thomas Batard contributed to critical review. Additional coauthor contributions included discussion of the conceptual framing and manuscript writing and revision. 
+
+Ethics approval and consent to participate. 
+
+This study used existing computer-vision bench-mark datasets, with no new participant recruit-ment, collection of human-subject data, or animal experiments. 
+
+Consent for publication. 
+
+Not applicable. This manuscript does not report individual participant records or identifiable par-ticipant portraits. 
+
+Data availability. 
+
+The benchmark datasets described in section 3.4, including KITTI, ETH3D, DrivingStereo, Sintel, and Make3D, are available from their original providers under their respective access and reuse conditions. Derived per-image and per-scene evalu-ation arrays, trained-seed summaries, and the anal-yses supporting the reported results are retained with the reproducibility materials described below. The repository does not redistribute the original datasets. 
+
+Code and materials availability. 
+
+The implementation, experimental protocols, run configurations, analysis scripts, figure sources, and derived evaluation records are included in the reproducibility materials. The repository is at https://github.com/ssalazarcolores/fm-corr. The repository is currently private; access to the code and reproducibility materials can be requested from the corresponding author. Feature caches and pretrained model weights are excluded; the scripts and manifests document their sources and reconstruction. 
+
+# Appendix A Controls and paired depth contrasts 
+
+# A.1 Functional feature controls 
+
+The random control is a four-block convolutional encoder with 3 × 3, stride-2 convolutions, Group-Norm, GELU activations, and 64 output channels 17 Table A1 All fixed depth contrasts. Differences are candidate minus control in AbsRel; negative values favor the candidate. Intervals are paired 95% t intervals with n = 3 training seeds, unadjusted for multiplicity. Each dataset contributes eight contrasts; arm abbreviations are defined in the text. 
+
+Dataset Training Contrast ∆ AbsRel 95% interval KITTI Clean D−L +0 .000405 [−0.002497 , +0 .003307] KITTI Clean D−B −0.000030 [−0.003053 , +0 .002994] KITTI Clean D−R +0 .000380 [−0.001916 , +0 .002675] KITTI 0.75 EV D−B −0.013180 [−0.023310 , −0.003049] KITTI 0.75 EV D−R −0.005081 [−0.014251 , +0 .004089] KITTI 0.75 EV S−D +0 .008400 [−0.000066 , +0 .016866] KITTI 0.75 EV S−M +0 .000223 [−0.011823 , +0 .012269] KITTI 0.75 EV S−P +0 .001025 [−0.009001 , +0 .011050] Make3D Clean D−L −0.005955 [−0.016278 , +0 .004369] Make3D Clean D−B −0.004620 [−0.025023 , +0 .015784] Make3D Clean D−R −0.005244 [−0.023485 , +0 .012997] Make3D 0.75 EV D−B −0.004610 [−0.014901 , +0 .005682] Make3D 0.75 EV D−R −0.006527 [−0.013927 , +0 .000873] Make3D 0.75 EV S−D +0 .010619 [−0.001602 , +0 .022839] Make3D 0.75 EV S−M +0 .006027 [−0.018238 , +0 .030292] Make3D 0.75 EV S−P +0 .008027 [+0 .006521 , +0 .009533] 
+
+at 1 /16 resolution. It is initialized once with seed 1234, frozen, and ℓ2-normalized. Stereo and depth use this same fixed random-CNN encoder; flow uses its equivalent cached single-map output. Repeating one random map through the three-layer interface in depth does not create independent targets. The learned stereo FeatureNet control uses the same four-block backbone and adds a decoder trained with an L1 reconstruction term to prevent a constant representation. Its correspondence term is evaluated on the same 12 × 40 grid and receives the same reference weight as the fixed random-CNN control. This is a functional stereo control, not a complete reimplementation or benchmark of every jointly learned feature-metric method. 
+
+# A.2 Calibrated depth: local weighting and matched controls 
+
+The selective rule asks whether the projected loca-tion has a distinctive local feature description. For a valid reference descriptor, let ck be its cosine sim-ilarity to candidate k in the 3 × 3 source-feature neighborhood at offsets {− 1, 0, 1}2 in feature-cell units around the continuous predicted coordi-nate. Candidates are sampled bilinearly without rounding. Only candidates with feature support inside the source map are included. With m valid candidates, we define 
+
+pk = exp( ck/. 1) ∑︁  
+
+> mj=1
+
+exp( cj /. 1) , H = −
+
+> m
+
+∑︂ 
+
+> k=1
+
+pk log pk,a = .25 + .75 (︃ 1 − H
+
+log m)︃ , m ≥ 2.
+
+(A1) With fewer than two candidates, a = .25. Equal similarities produce maximal entropy and the floor weight; a concentrated distribution gives a larger weight. The weight is detached from both the fea-tures and predicted geometry. The original cosine residual still propagates gradients through the warp. The weighted residual sum is divided by the number of valid reference locations, not by the sum of weights. The temperature .1, floor .25, radius one, layer selection, and λ = .005 were fixed before training and were not changed after evaluation. Fixed DINOv2 uses a = 1. The same-mass con-trol substitutes the mean valid weight in each image and layer. The permuted control rearranges the weights among that image’s valid locations using an independent random stream. Both controls pre-serve the sum of weights computed from their own current prediction. After optimization their pre-dictions can differ, so the controls do not enforce identical weight trajectories across independently 18 trained arms. Low entropy measures local distinc-tiveness, not the probability that the projected point is geometrically correct. 
+
+# A.3 Calibrated depth contrasts 
+
+Table A1 reports all 16 fixed contrasts across seeds 46–48. B, D, R, and L denote baseline, fixed DINOv2, fixed random CNN, and DINOv2 with endpoint-aligned FM coordinates; S, M, and P denote selective, same-mass, and permuted DINOv2. Each dataset endpoint is the per-image mean AbsRel. Intervals use the paired differences across training seeds. The individual-seed values are provided in Supplementary Table S8. 
+
+# References 
+
+An, H., Kim, J.H., Park, S., Jung, J., Han, J., Hong, S., Kim, S.: Cross-view completion mod-els are zero-shot correspondence estimators. In: 
+
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 1103–1115 (2025). https://doi.org/10.1109/cvpr52734.2025. 00111 Butler, D.J., Wulff, J., Stanley, G.B., Black, M.J.: A naturalistic open source movie for optical flow evaluation. In: European Conference on Com-puter Vision (ECCV) (2012). https://doi.org/ 10.1007/978-3-642-33783-3 44 Chen, X., Xiong, Z., Cheng, Z., Peng, J., Zhang, Y., Zha, Z.-J.: Degradation-agnostic correspon-dence from resolution-asymmetric stereo. In: 
+
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (2022). https: //doi.org/10.1109/cvpr52688.2022.01262 Dosovitskiy, A., Fischer, P., Ilg, E., H¨ ausser, P., Hazırbas, C., Golkov, V., Smagt, P., Cremers, D., Brox, T.: FlowNet: Learning optical flow with convolutional networks. In: IEEE International Conference on Computer Vision (ICCV) , pp. 2758–2766 (2015). https://doi.org/10.1109/iccv. 2015.316 Edstedt, J., Sun, Q., B¨ okman, G., Wadenb¨ ack, M., Felsberg, M.: RoMa: Robust dense feature matching. In: IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) ,pp. 19790–19800 (2024). https://doi.org/10. 1109/CVPR52733.2024.01871 Eigen, D., Puhrsch, C., Fergus, R.: Depth map pre-diction from a single image using a multi-scale deep network. In: Advances in Neural Infor-mation Processing Systems (NeurIPS) , vol. 27 (2014) El Banani, M., Raj, A., Maninis, K.-K., Kar, A., Li, Y., Rubinstein, M., Sun, D., Guibas, L., Johnson, J., Jampani, V.: Probing the 3D aware-ness of visual foundation models. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 21795–21806 (2024). https://doi.org/10.1109/cvpr52733.2024.02059 Fang, Y., Sun, Q., Wang, X., Huang, T., Wang, X., Cao, Y.: EVA-02: A visual representation for neon genesis. Image and Vision Computing 149 ,105171 (2024) https://doi.org/10.1016/j.imavis. 2024.105171 Garg, R., Kumar, B.G.V., Carneiro, G., Reid, I.: Unsupervised CNN for single view depth estimation: Geometry to the rescue. In: Euro-pean Conference on Computer Vision (ECCV) ,pp. 740–756 (2016). https://doi.org/10.1007/ 978-3-319-46484-8 45 Geiger, A., Lenz, P., Urtasun, R.: Are we ready for autonomous driving? The KITTI vision bench-mark suite. In: IEEE Conference on Computer Vision and Pattern Recognition (CVPR) (2012). https://doi.org/10.1109/cvpr.2012.6248074 Godard, C., Mac Aodha, O., Brostow, G.J.: Unsu-pervised monocular depth estimation with left-right consistency. In: IEEE Conference on Com-puter Vision and Pattern Recognition (CVPR) 
+
+(2017). https://doi.org/10.1109/cvpr.2017.699 Godard, C., Mac Aodha, O., Firman, M., Brostow, G.J.: Digging into self-supervised monocular depth estimation. In: IEEE/CVF International Conference on Computer Vision (ICCV) (2019). https://doi.org/10.1109/iccv.2019.00393 He, K., Chen, X., Xie, S., Li, Y., Doll´ ar, P., 19 Girshick, R.: Masked autoencoders are scal-able vision learners. In: IEEE/CVF Confer-ence on Computer Vision and Pattern Recogni-tion (CVPR) (2022). https://doi.org/10.1109/ cvpr52688.2022.01553 Hinton, G., Vinyals, O., Dean, J.: Distilling the knowledge in a neural network. arXiv preprint arXiv:1503.02531 (2015) https://doi. org/10.48550/arXiv.1503.02531 Holm, S.: A simple sequentially rejective multi-ple test procedure. Scandinavian Journal of Statistics 6(2), 65–70 (1979) Huang, H., Chen, A., Havrylov, V., Geiger, A., Zhang, D.: LoftUp: Learning a coordinate-based feature upsampler for vision foundation mod-els. In: IEEE/CVF International Conference on Computer Vision (ICCV) , pp. 9913–9923 (2025). https://doi.org/10.1109/iccv51701.2025.00924 Im, W., Kim, T.-K., Yoon, S.-E.: Unsupervised learning of optical flow with deep feature sim-ilarity. In: European Conference on Computer Vision (ECCV) , pp. 172–188 (2020). https://doi. org/10.1007/978-3-030-58586-0 11 Johnson, J., Alahi, A., Fei-Fei, L.: Perceptual losses for real-time style transfer and super-resolution. In: European Conference on Com-puter Vision (ECCV) (2016). https://doi.org/ 10.1007/978-3-319-46475-6 43 Li, Z., Hoiem, D.: Learning without forgetting. In: European Conference on Computer Vision (ECCV) , pp. 614–629 (2016). https://doi.org/ 10.1007/978-3-319-46493-0 37 Lindenberger, P., Sarlin, P.-E., Larsson, V., Polle-feys, M.: Pixel-perfect structure-from-motion with featuremetric refinement. In: IEEE/CVF International Conference on Computer Vision (ICCV) , pp. 5987–5997 (2021). https://doi.org/ 10.1109/ICCV48922.2021.00593 Liu, J., Kong, L., Li, B., Wang, Z., Gu, H., Chen, J.: Mono-ViFI: A unified learning frame-work for self-supervised single- and multi-frame monocular depth estimation. In: European Con-ference on Computer Vision (ECCV) (2024). https://doi.org/10.1007/978-3-031-72995-9 6 Liu, Y., Fu, J., Wu, Y., Wu, K., Li, P., Wu, J., Zhou, S., Xin, J.: Mind the gap: Aligning vision foundation models to image feature matching. In: 
+
+IEEE/CVF International Conference on Com-puter Vision (ICCV) , pp. 20313–20323 (2025). https://doi.org/10.1109/iccv51701.2025.01889 Lopez-Paz, D., Bottou, L., Sch¨ olkopf, B., Vapnik, V.: Unifying distillation and privi-leged information. In: International Conference on Learning Representations (ICLR) (2016). 
+
+https://arxiv.org/abs/1511.03643 
+
+Mayer, N., Ilg, E., H¨ ausser, P., Fischer, P., Cremers, D., Dosovitskiy, A., Brox, T.: A large dataset to train convolutional networks for disparity, optical flow, and scene flow estimation. In: IEEE Conference on Computer Vision and Pattern Recognition (CVPR) (2016). https://doi.org/10. 1109/cvpr.2016.438 Meister, S., Hur, J., Roth, S.: UnFlow: Unsuper-vised learning of optical flow with a bidirectional census loss. In: AAAI Conference on Artifi-cial Intelligence (2018). https://doi.org/10.1609/ aaai.v32i1.12276 Menze, M., Geiger, A.: Object scene flow for autonomous vehicles. In: Proceedings of the IEEE Conference on Computer Vision and Pat-tern Recognition (CVPR) , pp. 3061–3070 (2015). https://doi.org/10.1109/cvpr.2015.7298925 Oquab, M., Darcet, T., Moutakanni, T., Vo, H.V., Szafraniec, M., Khalidov, V., Fernandez, P., Haziza, D., Massa, F., El-Nouby, A., Ass-ran, M., Ballas, N., Galuba, W., Howes, R., Huang, P.-Y., Li, S.-W., Misra, I., Rabbat, M., Sharma, V., Synnaeve, G., Xu, H., J´ egou, H., Mairal, J., Labatut, P., Joulin, A., Bojanowski, P.: DINOv2: Learning robust visual features without supervision. Transactions on Machine Learning Research (TMLR) (2024) Poggi, M., Tosi, F.: Federated online adapta-tion for deep stereo. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 20165–20175 (2024). https://doi. org/10.1109/cvpr52733.2024.01906 Poggi, M., Tosi, F.: FlowSeek: Optical flow made easier with depth foundation models 20 and motion bases. In: IEEE/CVF Interna-tional Conference on Computer Vision (ICCV) ,pp. 5667–5679 (2025). https://doi.org/10.1109/ ICCV51701.2025.00537 Saxena, A., Sun, M., Ng, A.Y.: Make3D: Learn-ing 3D scene structure from a single still image. 
+
+IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI) 31 (5), 824–840 (2009) https://doi.org/10.1109/tpami.2008.132 Sch¨ ops, T., Sch¨ onberger, J.L., Galliani, S., Sat-tler, T., Schindler, K., Pollefeys, M., Geiger, A.: A multi-view stereo benchmark with high-resolution images and multi-camera videos. In: 
+
+IEEE Conference on Computer Vision and Pat-tern Recognition (CVPR) (2017). https://doi. org/10.1109/cvpr.2017.272 Shu, C., Yu, K., Duan, Z., Yang, K.: Feature-metric loss for self-supervised learning of depth and egomotion. In: European Conference on Computer Vision (ECCV) , pp. 572–588 (2020). https://doi.org/10.1007/978-3-030-58529-7 34 Sim´ eoni, O., Vo, H.V., Seitzer, M., Baldas-sarre, F., Oquab, M., Jose, C., Khalidov, V., Szafraniec, M., Yi, S., Ramamonjisoa, M., Massa, F., Haziza, D., Wehrstedt, L., Wang, J., Darcet, T., Moutakanni, T., Sentana, L., Roberts, C., Vedaldi, A., Tolan, J., Brandt, J., Couprie, C., Mairal, J., J´ egou, H., Labatut, P., Bojanowski, P.: DINOv3. arXiv preprint arXiv:2508.10104 (2025) https://doi.org/10. 48550/arXiv.2508.10104 Simonyan, K., Zisserman, A.: Very deep convolu-tional networks for large-scale image recognition. In: International Conference on Learning Rep-resentations (ICLR) (2015) Song, T., Kim, S., Sohn, K.: Unsupervised deep asymmetric stereo matching with spatially-adaptive self-similarity. In: IEEE/CVF Confer-ence on Computer Vision and Pattern Recogni-tion (CVPR) (2023). https://doi.org/10.1109/ CVPR52729.2023.01314 Spencer, J., Bowden, R., Hadfield, S.: DeFeat-Net: General monocular depth via simultaneous unsu-pervised representation learning. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (2020). https://doi.org/10. 1109/cvpr42600.2020.01441 Stone, A., Maurer, D., Ayvaci, A., Angelova, A., Jonschkowski, R.: SMURF: Self-teaching multi-frame unsupervised RAFT with full-image warping. In: IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) 
+
+(2021). https://doi.org/10.1109/cvpr46437.2021. 00388 Tang, L., Jia, M., Wang, Q., Phoo, C.P., Hariha-ran, B.: Emergent correspondence from image diffusion. In: Advances in Neural Information Processing Systems (NeurIPS) (2023). https: //doi.org/10.52202/075280-0068 Teed, Z., Deng, J.: RAFT: Recurrent all-pairs field transforms for optical flow. In: European Con-ference on Computer Vision (ECCV) (2020). https://doi.org/10.1007/978-3-030-58536-5 24 Tonioni, A., Tosi, F., Poggi, M., Mattoccia, S., Di Stefano, L.: Real-time self-adaptive deep stereo. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 195–204 (2019a). https://doi.org/10.1109/cvpr. 2019.00028 Tonioni, A., Rahnama, O., Joy, T., Di Stefano, L., Ajanthan, T., Torr, P.H.S.: Learning to adapt for stereo. In: IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) ,pp. 9661–9670 (2019b). https://doi.org/10.1109/ cvpr.2019.00989 Tumanyan, N., Singer, A., Bagon, S., Dekel, T.: DINO-Tracker: Taming DINO for self-supervised point tracking in a single video. In: European Conference on Computer Vision (ECCV) (2024). https://doi.org/10.1007/978-3-031-73347-5 21 Vankadari, M., Hodgson, S., Shin, S., Zhou, K., Markham, A., Trigoni, N.: Dusk till dawn: Self-supervised nighttime stereo depth estimation using visual foundation models. In: IEEE Inter-national Conference on Robotics and Automa-tion (ICRA) (2024). https://doi.org/10.1109/ icra57147.2024.10610318 Wang, H., Wang, X., Song, J., Lei, J., Song, M.: 21 Faster self-adaptive deep stereo. In: Asian Con-ference on Computer Vision (ACCV) (2020). https://doi.org/10.1007/978-3-030-69525-5 11 Wang, S., Leroy, V., Cabon, Y., Chidlovskii, B., Revaud, J.: DUSt3R: Geometric 3D vision made easy. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 20697–20709 (2024a). https://doi.org/10.1109/ CVPR52733.2024.01956 Wang, Y., Hu, J., Hou, J., Zhang, C., Yang, R., Wu, D.O.: RoSe: Robust self-supervised stereo matching under adverse weather conditions. 
+
+IEEE Transactions on Circuits and Systems for Video Technology 36 (4), 4123–4137 (2026a) https://doi.org/10.1109/TCSVT.2025.3622186 Wang, Y., Yang, Z., Zheng, J., Zhang, Z., Wu, D.O., Guo, Y.: SMFormer: Empowering self-supervised stereo matching via foundation models and data augmentation. IEEE Transactions on Image Processing 35 , 4494–4508 (2026b) https://doi. org/10.1109/TIP.2026.3684415 Weinzaepfel, P., Lucas, T., Leroy, V., Cabon, Y., Arora, V., Br´ egier, R., Csurka, G., Ants-feld, L., Chidlovskii, B., Revaud, J.: CroCo v2: Improved cross-view completion pre-training for stereo matching and optical flow. In: IEEE/CVF International Conference on Computer Vision (ICCV) , pp. 17969–17980 (2023). https://doi. org/10.1109/ICCV51070.2023.01647 Wen, B., Dewan, S., Birchfield, S.: Fast-FoundationStereo: Real-time zero-shot stereo matching. In: IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) ,pp. 7513–7524 (2026) Wen, B., Trepte, M., Aribido, J., Kautz, J., Gallo, O., Birchfield, S.: FoundationStereo: Zero-shot stereo matching. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 5249–5260 (2025). https://doi.org/ 10.1109/CVPR52734.2025.00495 Xie, J., Dhaouadi, O., Chen, W., Meier, J., Bauer, Z., Pollefeys, M., Cremers, D.: Com-bining projected uncertainty for self-supervised visual odometry: From two-frame to multi-frame. International Journal of Computer Vision 134 (7) (2026) https://doi.org/10.1007/ s11263-026-02915-y . Article 330 Xu, G., Wang, X., Ding, X., Yang, X.: Iterative geometry encoding volume for stereo matching. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (2023). https: //doi.org/10.1109/cvpr52729.2023.02099 Yang, G., Song, X., Huang, C., Deng, Z., Shi, J., Zhou, B.: DrivingStereo: A large-scale dataset for stereo matching in autonomous driving scenarios. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (2019). https: //doi.org/10.1109/cvpr.2019.00099 Yang, L., Kang, B., Huang, Z., Xu, X., Feng, J., Zhao, H.: Depth anything: Unleashing the power of large-scale unlabeled data. In: 
+
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 10371–10381 (2024). https://doi.org/10.1109/CVPR52733. 2024.00987 Zhai, X., Mustafa, B., Kolesnikov, A., Beyer, L.: Sigmoid loss for language image pre-training. In: IEEE/CVF International Con-ference on Computer Vision (ICCV) , pp. 11941–11952 (2023). https://doi.org/10.1109/ ICCV51070.2023.01100 Zhan, H., Garg, R., Weerasekera, C.S., Li, K., Agar-wal, H., Reid, I.: Unsupervised learning of monoc-ular depth estimation and visual odometry with deep feature reconstruction. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pp. 340–349 (2018). https: //doi.org/10.1109/CVPR.2018.00043 Zhang, J., Huang, L., Bai, X., Zheng, J., Gu, L., Hancock, E.R.: Exploring the usage of pre-trained features for stereo matching. Inter-national Journal of Computer Vision (IJCV) 
+
+132 (10), 4305–4326 (2024) https://doi.org/10. 1007/s11263-024-02090-y Zhang, J., Herrmann, C., Hur, J., Polania Cabrera, L., Jampani, V., Sun, D., Yang, M.-H.: A tale of two features: Stable diffusion complements DINO for zero-shot semantic correspondence. In: Advances in Neural Information Processing Systems (NeurIPS) (2023a). https://doi.org/10. 22 52202/075280-1973 Zhang, N., Nex, F., Vosselman, G., Kerle, N.: Lite-Mono: A lightweight CNN and trans-former architecture for self-supervised monoc-ular depth estimation. In: IEEE/CVF Confer-ence on Computer Vision and Pattern Recogni-tion (CVPR) (2023b). https://doi.org/10.1109/ cvpr52729.2023.01778 Zhang, R., Isola, P., Efros, A.A., Shechtman, E., Wang, O.: The unreasonable effectiveness of deep features as a perceptual metric. In: IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) (2018). https://doi.org/10. 1109/cvpr.2018.00068 Zhang, W., Liu, H., Li, B., He, J., Qi, Z., Wang, Y., Zhao, S., Yu, X., Zeng, W., Jin, X.: Hybrid-grained feature aggregation with coarse-to-fine language guidance for self-supervised monocu-lar depth estimation. In: IEEE/CVF Interna-tional Conference on Computer Vision (ICCV) ,pp. 6678–6692 (2025). https://doi.org/10.1109/ iccv51701.2025.00629 Zhou, T., Brown, M., Snavely, N., Lowe, D.G.: Unsupervised learning of depth and ego-motion from video. In: IEEE Conference on Computer Vision and Pattern Recognition (CVPR) (2017). https://doi.org/10.1109/cvpr.2017.700 23
