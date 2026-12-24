@@ -1,0 +1,1155 @@
+Title: Region-of-Interest Warping for Efficient Semantic Segmentation of Driving Scenes
+
+URL Source: https://arxiv.org/pdf/2612.28637v1
+
+Published Time: Sun, 20 Dec 2026 16:40:20 GMT
+
+Number of Pages: 17
+
+Markdown Content:
+# Region-of-Interest Warping for Efficient Semantic Segmentation of Driving Scenes 
+
+## Timo Bartels 1, Danish Nazir 1, Jan Piewek 2, Thorsten Bagdonat 2, Tim Fingscheidt 11Technische Universit¨ at Braunschweig, Germany 
+
+> 2
+
+## Group Innovation, Volkswagen AG, Wolfsburg, Germany 
+
+> {timo.bartels,danish.nazir,t.fingscheidt }@tu-bs.de
+> {jan.piewek,thorsten.bagdonat }@volkswagen.de
+
+Accepted at the UrbanState Workshop at WACV 2027 
+
+## Abstract 
+
+A deep neural network (DNN) for semantic segmentation classifies each pixel of an input image. Typically, this is done by convolutional neural networks or transformers, which as-sign to each pixel the same amount of computational effort regardless of its position in the image. However, the spatial distribution of errors of such networks is not uniform across the image as most segmentation errors in automotive data occur close to the horizon. This is due to smaller-sized ob-jects (relatively more object contours) and a more uniform class prior close to the horizon. We exploit this fact and propose a horizon-aligned image transformation as novel image pre-processing method for improved efficiency. We aim at significantly decreasing the computational complex-ity (FLOPs) of DNNs while roughly keeping performance (mIoU) by warping the input image so that high-error re-gions (close to the horizon) retain high resolution, while low-error regions are spatially downsampled. Our method can be applied to most semantic segmentation DNN archi-tectures, even without training or fine-tuning on the warped representations, although the latter is an option. We evalu-ate on various automotive benchmarks, such as Cityscapes, KITTI, and A2D2, and also prove applicability to tasks be-yond semantic segmentation, which are panoptic segmenta-tion and object detection. On Cityscapes, at about the same mIoU performance, we decrease the FLOPs for a variety of network topologies (CNNs, transformers) by up to 71% , and increase the frames per second (fps) on an NVIDIA A100 
+
+GPU hardware by up to 56% . Our proposed region-of-interest warping method for dense prediction tasks turns out to be more effective than current state-of-the-art pruning, while not excluding its combined usage. 
+
+## 1. Introduction 
+
+The dense prediction task of semantic segmentation assigns a class label to each pixel in an input image. Convolutional neural networks (CNNs) were the first models to achieve high accuracy on standard benchmarks such as Cityscapes [9] and ADE20K [47]. More recently, transformers have been adopted for image processing, resulting in further per-formance improvements [11, 41]. A core component of vision transformers—global self-attention—introduces significant computational overhead and scales quadratically with input image size [7, 13, 40]. As a result, especially in low-complexity settings, CNNs and hybrid models remain widely used [33, 42]. These models are particularly relevant for edge applications such as environment perception in (autonomous) vehicles, where high accuracy, low computational cost, and minimal latency are critical. Semantic segmentation performance is typ-ically evaluated using three key metrics: mean intersec-tion over union (mIoU) for quality, floating point operations (FLOPs) for computational complexity, and frames per sec-ond (fps) to reflect real-time efficiency on a given hardware platform. Accordingly, in our study, we report all three metrics, with fps measured on NVIDIA A100 and GTX 1080 TI GPUs. Additional model compression techniques can be em-ployed to further improve segmentation efficiency on edge devices, including knowledge distillation [5, 23, 25, 37], quantization [12, 32, 49], and structured pruning [10, 14, 21, 29, 38, 39]. Structured pruning, in particular, is widely adopted and focuses on removing redundant components from the network architecture while leaving the input and intermediate feature representations unchanged [29]. Fea-ture pruning has also been explored as an alternative ap-proach, e.g., Tang et al . [38] proposed pruning image to-kens that are already confidently classified by early auxiliary arXiv:2612.28637v1 [cs.CV] 17 Dec 2026 heads. Meanwhile, input-level modifications, such as spatial warping or region-of-interest selection, have been success-fully applied to object detection [17, 28], classification [44], and face parsing [27], but remain relatively underexplored for semantic segmentation. Marin et al . [31] introduced a content-adaptive downsampling technique for semantic seg-mentation, while Jin et al . [24] proposed a small auxiliary CNN to learn how to downsample the input image. However, both approaches result in notable reductions in mIoU. In this work, we make three key contributions. First, we propose a novel method for warping the input image in semantic segmentation tasks for automotive applications by leveraging their specific biases. This approach reduces image size while preserving high resolution in error-prone regions, thereby increasing fps and substantially decreasing FLOPs, while maintaining high segmentation performance (mIoU). Second, we introduce a highly efficient approach to compute the warping, keeping the computational overhead for (un-)warping minimal. Third, we propose an optional fine-tuning stage on warped images to potentially regain segmentation performance. We evaluate our method across a range of architectures, including CNNs and vision trans-formers, on multiple automotive datasets such as Cityscapes [9], A2D2 [16], and KITTI [15]. Finally, we demonstrate that our method generalizes to other tasks, including panop-tic segmentation and object detection. 
+
+## 2. Related Work 
+
+2.1. Semantic Segmentation 
+
+With the rise of CNNs [19, 30, 46, 48], the task of semantic segmentation—where each pixel is assigned a class label— has gained significant popularity. Fully convolutional net-works (FCNs) first revolutionized the field [30]. More re-cently, the adoption of transformers for vision tasks such as semantic segmentation marked the next major paradigm shift in the field [7, 13, 40]. Despite the variety of archi-tectural approaches, modern networks still assign the same amount of computation to each input pixel. This is why in this work, we propose to focus computational expense on error-prone image regions to improve network efficiency, which can be applied to both CNNs and transformers. 
+
+2.2. Efficient Semantic Segmentation 
+
+The real-world deployment of neural networks depends heavily on their efficiency, motivating the usage of model compression techniques, especially for edge deployment, e.g., in vehicles. Beyond architectural improvements, further training techniques, like knowledge distillation [5, 23, 25, 37], quantization [12, 32, 49], and structured pruning [1, 2, 10, 21, 38, 39], can be employed to improve efficiency. Jin et al . [25] proposed a new loss function for knowledge distillation consisting of an instance, a class, and a batch distillation term. Fang et al . [12] proposed piece-wise linear quantization to reduce post-training quantization error without requiring retraining. Liu et al . [29] used 𝐿 1
+
+regularization on the scaling factors of batch normalization layers to identify and remove entire irrelevant convolutional output channels. Similarly to structured pruning, network slimming techniques focus on training networks that can dynamically prune channels to adjust their width during runtime. Xue et al . [43] proposed SlimSeg , a slimmable network for semantic segmentation that enables adaptive in-ference. However, both, structured pruning and network slimming, neglect modifications on input level. We propose pruning on input level via a region-of-interest warping (RoI) technique, which can also be applied, by compressing the input to varying degrees. 
+
+2.3. Region-of-Interest Warping 
+
+RoI warping techniques aim to allocate computational re-sources more effectively by focusing processing on spatially important areas of an image. Such methods have been suc-cessfully applied in object detection and classification tasks, where the input image or features are adaptively pooled or rescaled to emphasize salient regions [17, 28, 44]. Yang et al . [44] introduced resolution-adaptive networks (RANets), which adjust input image resolution based on prediction confidence, enabling early exits for easy samples in classi-fication. Most RoI methods crop image regions in a rigid manner; Lin et al . [27] proposed RoI tanh-warping, a spa-tial transformation that non-linearly compresses peripheral regions while preserving details in central areas for face parsing. For semantic segmentation, RoI-based strategies and in-put warping have received comparatively little attention. Existing work includes content-adaptive downsampling [31] and auxiliary CNN-based downsampling [24], both of which lead to noticeable performance degradation. We propose a novel input warping approach being most advantageous for semantic segmentation in automotive scenarios, where com-putational efficiency and spatial accuracy are both critical. Our contributions are threefold: (1) Instead of tanh-based warping, we introduce a new method for spatial warping of input images exploiting typical spatial biases of automotive image data, reducing overall image size while preserving res-olution in semantically rich regions. (2) We design a highly efficient warping mechanism with negligible computational overhead, enabling real-time deployment. (3) We show how an optional fine-tuning stage can be realized on warped in-puts. Our method is model-agnostic and applicable to both CNNs and vision transformers, and we demonstrate its ef-fectiveness across multiple automotive benchmarks, as well as its generalization to other dense prediction tasks. 0 512 1,024 1 ,536 2 ,048 04812 16 
+
+image pixel column 𝑤    
+
+> error rate
+> 010 20 30 0256 512 768 1,024
+
+error rate image pixel row  ℎ  
+
+> 0512 1,024 1 ,536 2 ,048 0256 512 768 1,024
+
+image pixel column 𝑤 
+
+DCS val 
+
+> image pixel row  ℎ
+> 010 20 30 40 50
+
+error rate          
+
+> Figure 1. Spatial error distribution accumulated over all 500 im-ages of DCS val for a SegFormer MiT-B2 trained on the Cityscapes train split DCS train . The colors represent the error rate at a pixel po-sition (𝑤, ℎ ). The top and right curves show the error distribution over all rows and all columns, respectively. Error rates in (%).
+
+## 3. Method 
+
+In the following, we introduce our proposed methods, starting with the spatial error distribution analysis of the Cityscapes [9] dataset in Section 3.1. Building upon this analysis, in Section 3.2 we introduce our novel horizon warping. In Section 3.3, we present our efficient method for calculating the warping. Finally, in Section 3.4, we de-scribe the fine-tuning setup for the warped images. 
+
+3.1. Spatial Error Distribution Analysis 
+
+In Figure 1, we analyze the spatial error distribution of se-mantic segmentation on the Cityscapes validation set DCS val ,visualizing the error rate at each pixel position (bottom left), per column (top), and per row (right). The error rate serves as a measure of difficulty associated with different spatial positions in the image. Our analysis reveals that pixels close to the horizon exhibit the highest error rates and are more challenging to segment, whereas error rates are significantly lower at the top and bottom of the image. The error distri-bution along the image rows ℎ (Figure 1 (right)) underlines this observation: There is a strong peak around the horizon where the error rate is more than three times as large as at the bottom or top region. This pattern may be explained by several factors: Distant objects close to the horizon are gen-erally harder to detect as they are smaller, the class prior is more uniform close to the horizon, and high-variety classes such as pedestrians and riders are more frequent in this re-gion. Also, semantic segmentation DNNs struggle with object contours, which make up a larger proportion of an object the more distant it is from the camera. We will build upon this vertical error distribution with the design of our proposed methods. The horizontal error distribution (Figure 1 (top)) is more uniform, where pixels at the left and right image border exhibit an only slightly higher error rate compared to the center image column. Accordingly, our proposed methods will warp in horizontal direction regardless of this error distribution. 
+
+3.2. Novel Horizon Warping ( HWarp − )
+
+We utilize the vertical error distribution for the design of our proposed methods, horizon warping ( HWarp ), which consists of three variants: HWarp − , HWarp , and HWarp +.These variants build upon each other, being step-by-step more sophisticated. We begin by detailing the basic variant 
+
+HWarp − , which warps the input image x using a warping matrix G into a warped image x∗, which is smaller but still has a high resolution for the error-prone image region around the horizon. The normalized input image is defined as x = (x𝑤,ℎ ) = (𝑥 𝑐,𝑤,ℎ ) ∈ I𝐶 ×𝑊 ×𝐻 , with 𝐶 = 3 color channels, 𝑊 is the image width, 𝐻 is the image height, and 
+
+I = [0, 1]. The warped normalized image is defined as 
+
+x∗ = (𝑥 ∗ 
+
+> 𝑐,𝑤,ℎ ∗
+
+) ∈ I𝐶 ×𝑊 ×𝐻 ∗
+
+, where 𝐻 ∗ < 𝐻 is the height of the warped image x∗. Further, we define a raw warping matrix G′, which we utilize for the warping and unwarping process, as 
+
+G′ = (𝑔 ′ 
+
+> ℎ,ℎ ∗
+
+) ∈ { 0, 1}𝐻 ×𝐻 ∗
+
+, (1) with ℎ ∈ H = {1, . . . , 𝐻 } and ℎ∗ ∈ H ∗ = {1, . . . , 𝐻 ∗ }.Each matrix element is: 
+
+𝑔 ′ 
+
+> ℎ,ℎ ∗
+
+={︄ 0, if ℎ∗ ≠ 𝑀 (ℎ)
+
+1, if ℎ∗ = 𝑀 (ℎ), (2) where 𝑀 (ℎ) is a horizon-aligned mapping function. The function 𝑀 (ℎ) is derived and presented in detail in Sup-plement A, and shown in Figure 9 (a discussion w.r.t. the difference of our 𝑀 (ℎ) to tanh-warping can also be found there). It maps the height index ℎ in the input image x to a height index ℎ∗ in the warped image x∗. Further, using (2), we define the normalized warping matrix G such that all rows in a column sum up to 1, as 
+
+G = (𝑔 ℎ,ℎ ∗ ) ∈ I𝐻 ×𝐻 ∗
+
+with 𝑔 ℎ,ℎ ∗ = 𝑔 ′
+
+> ℎ,ℎ ∗
+
+∑︁  
+
+> ℎ′∈ H
+
+𝑔 ′ 
+
+> ℎ′,ℎ ∗
+
+. (3) Finally, using (3), we define the core of our proposed method, the warping function 
+
+x∗ = g(x) = x · G. (4) An example of function 𝑀 (ℎ) applied to images in the Cityscapes dataset is shown in Figure 10 in Supplement A. As shown in Figure 2 (a), we apply g(·) to each input im-age x during inference before computing the segmentation Network 
+
+> Warp  g()
+> UnWarp
+> g−1 ()
+> Encoder Decoder mIoU
+
+x my∗ yx∗
+
+(a) Inference setup for HWarp − ,
+
+HWarp , and HWarp +
+
+Network 
+
+> Warp  g()
+> Warp  g()
+> Encoder Decoder Loss
+
+x my∗ m∗
+
+x∗
+
+(b) Fine-Tuning setup for HWarp +
+
+Figure 2. (a) General inference and (b) fine-tuning setup of our proposed methods . Width resizing (𝑊 → 𝑊 ∗ < 𝑊 ) before g() and after 
+
+g−1 () is not depicted. Warping and unwarping is performed using (4) and (5) for HWarp − , respectively, and using (8) and (9), respectively, for HWarp and HWarp +. Warping ground truth mask m is performed using (28). 
+
+mask, therefore generating a prediction mask y∗ ∈ I𝑆 ×𝑊 ×𝐻 ∗
+
+in warped dimensions, where 𝑆 is the number of classes. To obtain the full-resolution prediction mask y ∈ I𝑆 ×𝑊 ×𝐻 ,which is required for calculating the mIoU metric, the mask 
+
+y∗ needs to be unwarped. To accomplish this, using (1), an unwarping function is defined as (with transpose () T)
+
+y = g−1 (y∗) = y∗ · ( G′)T ∈ I𝑆 ×𝑊 ×𝐻 . (5) Note that we use the unnormalized warping matrix (1) to unwarp, since all columns in a row have to sum up to 1, which is already satisfied using the definition of the elements 
+
+𝑔 ′ 
+
+> ℎ,ℎ ∗
+
+in (2). In addition to warping the input image during inference to reduce its height , we combine this method with resizing the image width using bilinear interpolation [34] to reduce its width 𝑊 → 𝑊 ∗ < 𝑊 . In the following, we refer to this first proposed method as HWarp − .
+
+3.3. Sliced Warping Matrix Multiplication: Novel 
+
+HWarp 
+
+Application of g() and g−1 () from (4) and (5), respectively, introduces a high computational overhead (FLOPs). In most cases, the additional cost of warping and unwarping, using 
+
+HWarp − , exceeds the FLOPs saved during the network for-ward pass. For instance, for Cityscapes ( 𝑆 = 19, 𝐶 = 3, 
+
+𝑊 = 2048, and 𝐻 = 1024) with a warped image height of 
+
+𝐻 ∗ = 512, the warping operation (4) adds 3 GFLOPs per image, while unwarping by (5) requires 20 GFLOPs. To mitigate this computational overhead, we propose two im-portant optimizations to HWarp − (Section 3.2), which then result in our proposed method HWarp .First, the unwarping step is particularly expensive be-cause it is applied independently to each of the 𝑆 = 19 chan-nels of the predicted mask. However, in semantic segmenta-tion, the predicted mask y ∈ I𝑆 ×𝑊 ×𝐻 is typically converted into an index mask m = (𝑚 𝑤,ℎ ) ∈ S 𝑊 ×𝐻 with 𝑚 𝑤,ℎ ∈ S 
+
+for evaluation, where S = {1, . . . , 𝑆 }. Performing unwarp-ing directly on m∗ ∈ S 𝑊 ×𝐻 ∗
+
+instead of on y∗ reduces the FLOPs of unwarping by a factor of 19, bringing it down from 20 GFLOPs to only 1 GFLOPs: 
+
+1 8 16 24 32 1816 
+
+𝐻 horizon 24 32 40 48 56 64 ˜G′
+
+> 1
+
+˜G′
+
+> 2
+
+˜G′
+
+> 3
+
+˜G′
+
+> 4
+
+ℎ∗
+
+> ℎ
+
+(a) Matrix slicing for warping (8) 1 8 16 24 32 1816 24 32 40 48 56 64 ˜˜G′
+
+> 1
+
+˜˜G′
+
+> 2
+
+˜˜G′
+
+> 3
+
+˜˜G′
+
+> 4
+
+ℎ∗
+
+> ℎ
+
+(b) Matrix slicing for unwarping (9) 
+
+Figure 3. Visualization of slicing the warping matrix G ′ (1) for 𝐻 = 64, 𝐻 ∗ = 32, and 𝐻 horizon = 24 (indicated by the red horizontal line). A black dot represents an entry of ”1” in G′,while the absence of a dot indicates a ”0”. (a) Matrix slicing of 
+
+G′ with 𝐾 = 4. The blue rectangles mark the matrix slices ˜ G′ 
+
+> 𝑘
+
+,
+
+𝑘 ∈ { 1, 2, 3, 4}. A specific element 𝑔 ℎ,ℎ ∗ , marked by a red circle, has a value of ”1” but is not included in any of the matrix slices ˜ G′ 
+
+> 𝑘
+
+,which highlights the approximative nature of this slicing approach. (b) Matrix slicing used for unwarping with HWarp . The blue rectangles mark the matrix slices ˜˜G′ 
+
+> 𝑘
+
+.
+
+m = m∗ (G′)T. (6) 
+
+Efficiency Considerations: Second, both matrices G′ (1) and G (3) are highly sparse, containing mostly zeros with only a few non-zero values along a pseudo-diagonal. Con-sequently, matrix multiplications in (4) and (5) can be sig-nificantly optimized, outlined in the following. 
+
+Efficient Warping: For warping (4), we propose to split the underlying warping matrix G′ ∈ { 0, 1}𝐻 ×𝐻 ∗
+
+in (1) along the first dimension (original height 𝐻 ) into 𝐾 equally high but variably wide matrices ˜G′ 
+
+> 𝑘
+
+∈ { 0, 1} 𝐻 𝐾 ×𝐻 ∗ 
+
+> 𝑘
+
+, where 𝑘 ∈K = {1, . . . , 𝐾 } is the matrix slice index. An illustration of this process is shown in Figure 3 (a). For defining the sliced warping function, each matrix slice needs to be normalized. We refer to the normalized matrix slices as: ˜G𝑘 = (𝑔 𝑘,ℎ,ℎ ∗ ) ∈ I 𝐻 𝐾 ×𝐻 ∗ 
+
+> 𝑘
+
+, (7) Instead of applying the normalized warping matrix G to the entire image according to (4), we propose splitting the input image x into 𝐾 equally high slices of height 𝐻 𝐾 , resulting in x𝑘 ∈ I𝐶 ×𝑊 × 𝐻 𝐾 . Each slice is then multiplied with only its corresponding normalized warping matrix ˜ G𝑘 (7), and the results are concatenated to reconstruct the full warped image x∗:[︁ 
+
+x1 ˜G1 x2 ˜G2 · · · x𝐾 ˜G𝐾 ]︁ ≈ x∗. (8) Note that this operation is only an approximation of the warping function (4). 
+
+Efficient Unwarping: For unwarping by efficient approx-imation of (5), we apply the same approach but split 
+
+G′ ∈ I𝐻 ×𝐻 ∗
+
+along the second dimension (warping height 
+
+𝐻 ∗) into 𝐾 equally wide but variably high matrix slices ,which we refer to as ˜˜G′ 
+
+> 𝑘
+
+∈ { 0, 1}𝐻 𝑘 × 𝐻 ∗ 
+
+> 𝐾
+
+. An illustration of this process is shown in Figure 3 (b). In HWarp for unwarp-ing, we split the warped predicted mask m∗ ∈ S 𝑊 ×𝐻 ∗
+
+into equally high slices of height 𝐻 ∗ 
+
+> 𝐾
+
+, resulting in m∗ 
+
+> 𝑘
+
+∈ S 𝑊 × 𝐻 ∗ 
+
+> 𝐾
+
+,and multiply each mask slice m∗ 
+
+> 𝑘
+
+by its corresponding trans-posed matrix slice ( ˜˜G′ 
+
+> 𝑘
+
+)T and obtain after concatenation [︂ 
+
+m∗ 
+
+> 1
+
+( ˜˜G′
+
+> 1
+
+)T m∗ 
+
+> 2
+
+( ˜˜G′
+
+> 2
+
+)T · · · m∗ 
+
+> 𝐾
+
+( ˜˜G′ 
+
+> 𝐾
+
+)T]︂ = m. (9) Since in each row of G′ (1), and consequently also in ˜˜G′ 
+
+> 𝑘
+
+,there is only one element with value ”1”, unwarping (9) is not an approximation, but identical to the unwarping function (6), while using a lot less FLOPs. Details on matrix slices for warping and unwarping are provided in Supplement B. These inference optimizations (6), (8), and (9) combined achieve a 98% reduction in computational overhead ( 𝐾 = 8).We refer to the application of HWarp − along with these opti-mizations as HWarp . In all our experiments, we use 𝐾 = 8, which reduces the FLOPs for warping and unwarping on Cityscapes ( 𝐶 = 3, 𝑆 = 19, 𝑊 = 2048, 𝐻 = 1024) with a warped image height of 𝐻 ∗ = 512 to only 0.5 GFLOPs per image, which is negligible compared to most semantic seg-mentation networks. A complexity comparison of HWarp −
+
+and HWarp for 𝐾 ∈ { 1, 4, 8, 16 , 32 } is given in Supplement C. 
+
+3.4. Fine-Tuning on Warped Images: Novel HWarp +
+
+While it is possible to apply HWarp without training or fine-tuning on the warped representation, our proposed warping increases the domain gap between the (unwarped) images used during training and the processed (warped) images en-countered during inference. This discrepancy leads to a performance drop, particularly for strongly warped images (𝐻 ∗ ≪ 𝐻 ). To mitigate this, as illustrated in Figure 2 (b), we propose fine-tuning semantic segmentation networks on warped images and masks using a fixed predefined warped height 𝐻 ∗ during fine-tuning. Directly warping the ground truth mask m to a warped ground truth mask m∗ using (8) would average class indices across some rows ℎ, so we mod-ify the warping to resemble nearest-neighbor interpolation (see Supplement D for details). We refer to this approach as 
+
+HWarp +. Warping the masks instead of unwarping the net-work’s logit predictions for loss computation (Figure 2 (b)) offers two key advantages. First, it enables seamless integra-tion into existing pre-processing pipelines that incorporate data augmentations, such as random resizing and cropping. Second, this approach inherently assigns greater weight to errors close to the horizon. Specifically, an error at the horizon, where no pixel rows are merged, retains a weight of one. In contrast, taking the example of 𝐻 = 1024 and 
+
+𝐻 ∗ = 512, up to five rows in the input image x are merged into a single row in the warped image x∗ at the bottom, ef-fectively reducing the weight of errors in these rows to only 0.2. 
+
+## 4. Evaluation Setup 
+
+4.1. Datasets 
+
+For semantic segmentation, we use the Cityscapes dataset [9] for most experiments, with the official training and validation splits denoted as DCS train and DCS val , respectively. We also use the official KITTI validation split DKITTI val [15], which follows the same 19-class label format as Cityscapes. Additionally, we utilize the A2D2 dataset [16], which lacks official splits. For validation, we use a subset of 942 samples from subfolder 0180807 145028 , denoted as DA2D2 val .Since A2D2 uses a different labeling scheme (e.g., no sepa-ration between bicycle and rider), we convert its labels to a Cityscapes-like format with 11 classes: road , sidewalk ,
+
+building +wall +fence , pole , traffic light ,
+
+traffic sign , vegetation +terrain , sky ,
+
+person , car +truck +bus +train +motorcycle ,and rider +bicycle . The class mapping is detailed in Supplement E. For object detection and panoptic seg-mentation, we use the Cityscapes validation split with the corresponding task labels, denoted as DCSDet val and DCSPan val ,respectively. 4.2. Implementation Details 
+
+For all experiments, we use the MMSegmentation tool-box [8]. Since our proposed method, HWarp , is applied solely during inference, no modifications were required to the configuration files provided by the toolbox for standard fine-tuning. For the optional second fine-tuning on warped images ( HWarp +), we use 20% of the iterations from the initial fine-tuning and set the initial learning rate to 16.7% of the original value. All fine-tunings are conducted using an NVIDIA A100 GPU. 
+
+## 5. Results and Discussion 
+
+Study on warping output aspect ratio: In Figure 4, we compare the mIoU on DCS val for our proposed HWarp method to baseline bilinear interpolation-based resizing ( Resize )[34] across various warping output aspect ratios 𝑊 ∗ 
+
+> 𝐻 ∗
+
+. The study examines five different total pixel counts 𝐻 ∗ ·𝑊 ∗ per in-put image, whereby each pixel count is represented by a dif-ferent color. ∗ Each data point represents evaluations using the same SegFormer-B0 model with identical weights. The full-resolution result is marked with a blue circle. The model was trained on DCS train and evaluated on DCS val . Without surprise, we observe that higher pixel counts (green, orange) deliver better results than lower ones (purple, yellow). De-viating from the original 𝑊 𝐻 = 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 2 (method None ), the mIoU drops severely below but only gradually above, supporting the idea that we may aim at 𝐻 ∗ < 𝐻 . We note that for each total pixel count (i.e., color), the optimal 𝑊 ∗
+
+> 𝐻 ∗
+
+of Resize (≈ 2.0) and HWarp (≈ 2.0... 2.6) may differ, with HWarp delivering slightly higher mIoU in all cases. Note that HWarp (orange) can deliver even higher mIoU than baseline None while operating only on 1.57M pixels instead of 2.1M pixels. 
+
+Study of various SegFormer sizes: In Figure 5, we compare HWarp and HWarp + to standard baseline ( None )and to the baseline resizing ( Resize ). All methods were applied to various sizes of the SegFormer MiT-Bn en-coder architecture [41], trained on DCS train and evaluated on DCS val . Baseline None sticks to the original image x
+
+resolution of 2048 × 1024 ( 𝑊 𝐻 = 2.0). For Resize ,the models were trained using the (for Cityscapes com-monly used) random resize augmentation and tested on im-ages with size 1664 × 800 ( 𝑊 𝐻 ≈ 2.0). For HWarp and 
+
+HWarp + we used 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 1696 768 ≈ 2.2. Total pixel counts of Resize (1664 × 800 = 1.33 · 10 6) and our methods (1696 × 768 = 1.30 · 10 6) match roughly. The FLOPs met-rics contains all processing steps, except resizing in Resize 
+
+is not counted.     
+
+> ∗Each utilized image height 𝐻 ∗and width 𝑊 ∗is constrained to mul-tiples of 32 to prevent artifacts from downsampling layers. Consequently, pixel counts for the same color only match up to the second decimal.
+
+1.5 2 2.5 3 3.5 4 4.5 5 5.571 72 73 74 75 76 
+
+#pixels 
+
+2.10 M (full size) 1.57 M 1.31 M 1.05 M 0.79 M 
+
+Method 
+
+Ours: HWarp Resize None 
+
+warping output aspect ratio 𝑊 ∗
+
+> 𝐻 ∗
+> mIoU on  DCS val  (%)
+
+Figure 4. Study on warping output aspect ratio 𝑊 ∗ 
+
+> 𝐻 ∗
+
+. Colors indi-cate pixel counts 𝑊 ∗ · 𝐻 ∗ per input image after reducing the image width and height using the respective method. Each data point rep-resents evaluations using the same SegFormer MiT-B0 base-line model with identical weights, whereby the full-resolution re-sult is marked with a blue circle ◦. The model was trained on 
+
+DCS train and evaluated on DCS val .
+
+0 200 400 600 800 1,000 1,200 76 78 80 82 
+
+Method 
+
+Ours: HWarp +
+
+Ours: HWarp Resize None 
+
+SegFormer Model 
+
+MiT-B5 MiT-B4 MiT-B3 MiT-B2 MiT-B1 MiT-B0 
+
+FLOPs (G) mIoU on  DCS val  (%) 
+
+Figure 5. Study on various SegFormer MiT-Bn [41] encoder sizes. We used a warped image height of 𝐻 ∗ = 768 and downscaled the width of the image to 𝑊 ∗ = 1696 with bilinear interpolation, leading to a final resolution of 1696 × 768. For Resize , the models were tested on images with shape 1664 × 800. All models were trained on DCS train , and evaluated on DCS val .
+
+In Figure 5, the six SegFormer encoders deliver the best mIoU performance without any resizing ( None , grey curve). The baseline Resize method very much decreases compu-tational complexity, however, paying a clear price in mIoU performance (light blue curve). Our proposed preprocessor 
+
+HWarp (orange curve) regains some performance without any relevant computational overhead. Compared to HWarp ,our top method HWarp + regains even more mIoU points. 
+
+Using MiT-B1 , no pruning ( None ) costs 250 GFLOPs, while our proposed HWarp + only requires 119 GFLOPs (−52% ). Note that the HWarp + MiT-B3 (341 GFLOPs) Table 1. Comparison of our proposed HWarp and HWarp +
+
+methods against state-of-the-art structured pruning methods .Values marked with a () ◦ are taken from the respective papers. When two references are given, the first corresponds to the method and the second to the source of the reported numbers. Three warping output aspect ratios are used for our methods: (S): 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 
+
+> 1504 704
+
+, (M): 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 1696 736 and (L): 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 1696 768 . Best FLOPs and fps in bold.                                                                                                                                                       
+
+> Model Method FLOPs
+> (G)
+> fps
+> A100
+> mIoU
+> DCS val (%)
+> SegFormer MiT-B0  None ◦[41] 126 -76.2 ±0.0
+> DynaSegFormer ◦[1] 47 -74.3 ±0.0
+> None [41] 126 23.6 76.4 ±0.4
+> Ours: HWarp (S) 46 35.2 75.0 ±0.0
+> Ours: HWarp +(S) 46 35.2 75.4 ±0.6
+> SegFormer MiT-B2  None ◦[41] 717 -81.0 ±0.0
+> DynaSegFormer ◦[1] 287 -80.3 ±0.0
+> None [41] 717 10.1 81.0 ±0.1
+> Ours: HWarp (M) 203 14.2 80.3 ±0.2
+> Ours: HWarp +(M) 203 14.2 80.5 ±0.1
+> PSPNet ResNet101  None ◦[21, 46] 2228 -78.4 ±0.0
+> CAP ◦[21] 1453 -78.2 ±0.0
+> None [46] 2051 12.1 78.7 ±0.4
+> Ours: HWarp (L) 1275 18.8 79.0 ±0.3
+> Ours: HWarp +(L) 1275 18.8 78.8 ±0.6
+> DeepLabV3 ResNet101  None ◦[4, 6] 202 -78.7 ±0.0
+> Slimming ◦[6, 29] 155 -78.4 ±0.0
+> MTP ◦[6] 158 -78.6 ±0.0
+> None [4] 2781 11.0 78.8 ±0.3
+> Ours: HWarp (L) 1728 17.2 78.8 ±0.3
+> Ours: HWarp +(L) 1728 17.2 78.6 ±0.1
+> BiSeNet ResNet18  None ◦[6, 45] 104 -74.8 ±0.0
+> Slimming ◦[6, 29] 86 -73.0 ±0.0
+> FPGM ◦[6, 22] 87 -73.1 ±0.0
+> MTP ◦[6] 88 -73.5 ±0.0
+> None [45] 119 93.8 74.4 ±0.1
+> Ours: HWarp (L) 74 114.3 73.6 ±0.3
+> Ours: HWarp +(L) 74 114.3 73.6 ±0.6
+
+performs better than the more complex MiT-B2 None (439 GFLOPs). In Supplement H, we document utilized compu-tational resources. 
+
+Comparison to structured pruning methods: HWarp 
+
+and HWarp + can be seen as an input pruning method, as they prune the input image in a way that preserves high prediction quality. In Table 1, we compare HWarp and 
+
+HWarp + with state-of-the-art structured pruning methods for semantic segmentation. As structured pruning methods all use different networks to report their results, we tested on a variety of networks and report FLOPs for an input res-olution of 2048 × 1024 and fps on an NVIDIA A100 GPU. Results for a GTX 1080 TI GPU are given in Supplement F. All models were trained on DCS train , while mIoU is reported as mean and 95% confidence interval over three models on 
+
+DCS val .Compared to the reported structured pruning methods, 
+
+HWarp and HWarp + show equal or better mIoU. Compared to no pruning ( None ), we perform statistically equal or slightly worse. For all five models, our approaches require (much) lower FLOPs than no pruning ( None ) (37% FLOPs reduction for CNNs and up to 71% reduction for the MiT-B2 
+
+transformer). Importantly, FLOPs can also be reduced by up to 29 % compared to any of the structured pruning baselines. 
+
+Note that we consider FLOPs in italics being questionable in absolute terms, as our None measurement totally deviates from the None ◦ value. 
+
+Different to FLOPs, HWarp and HWarp + speed-up fps throughout model types in the range +21% ... + 56% vs. no pruning. 
+
+Generalization of various SegFormer sizes to other datasets: In Figure 6, we present HWarp semantic seg-mentation results on A2D2 ( DA2D2 val ) and on KITTI ( DKITTI val )for models trained on unwarped samples from DCS train . We report FLOPs vs. mIoU for SegFormer models of various sizes, denoted by certain marker colors. Starting from the no-pruning baseline ( None , ◦ marker), reducing warped height 𝐻 ∗ according to HWarp , we observe quite constant mIoU curves for a while—particularly for the larger SegFormer models. This confirms the efficacy of our proposed HWarp even under data domain shift. 
+
+Generalization to other tasks: In Figure 7 and in Fig-ure 8, we present results for applying HWarp to two dense prediction tasks on the Cityscapes dataset: object detection and panoptic segmentation. For object detection in Figure 7, we start again with the original image size ( None , ◦ marker) and go to the left along the curves by reducing image height 𝐻 ∗. Down to 𝐻 ∗ = 640, both models are able to roughly preserve their mAP, re-sulting in GFLOPs savings of 32% or more: In absolute terms, this is 460 → 312 ( Mask-RCNN ) and 408 → 260 (Faster-RCNN ), all in GFLOPs. This confirms the appli-cability of HWarp also for the object detection task. 
+
+For panoptic segmentation in Figure 8, we start again with None and go to the left along the curves by reducing image height 𝐻 ∗. Choosing 𝐻 ∗ = 768, we roughly main-tain the no-warping baseline panoptic quality (PQ) [26], but 
+
+HWarp is able to reduce the GFLOPs by about 25% for all models. This confirms the applicability of HWarp also for the panoptic segmentation task. 0 200 400 600 800 1,000 1,200 1,400 40 50 60 70 80 
+
+Method 
+
+HWarp None 
+
+Model 
+
+SegFormer MiT-B0 SegFormer MiT-B1 SegFormer MiT-B2 SegFormer MiT-B3 SegFormer MiT-B4 SegFormer MiT-B5 
+
+GFLOPs mIoU on  DA2D2 val  (%) 0 20 40 60 80 100 120 140 10 20 30 40 50 60 
+
+Method 
+
+HWarp None 
+
+Model 
+
+SegFormer MiT-B0 SegFormer MiT-B1 SegFormer MiT-B2 SegFormer MiT-B3 SegFormer MiT-B4 SegFormer MiT-B5 
+
+GFLOPs mIoU on  DKITTI val  (%) 
+
+Figure 6. Domain generalization semantic segmentation results on A2D2 (left) and KITTI (right) for HWarp and full resolution images ( None ) showing FLOPs vs. mIoU for differently sized SegFormer models. Models were solely trained on (not warped) images from DCS train . The full resolution results ( None ) are marked by a ◦, while results for HWarp are marked by solid lines and represent different warped image heights 𝐻 ∗, starting from the full resolution. 0 100 200 300 400 26 28 30 32 34 36 38 40 42 44 
+
+Model 
+
+Mask-RCNN Faster-RCNN 
+
+Image height 
+
+1024 ( None )896 ( HWarp )768 ( HWarp )640 ( HWarp )512 ( HWarp )384 ( HWarp )256 ( HWarp )GFLOPs mAP on  DCSDet val  (%) Figure 7. Object detection results showing mAP vs. FLOPs on DCSDet val for HWarp applied to two image detection networks [20, 35]. HWarp marker colors show different image heights 𝐻 ∗.Models were trained on (not warped) samples from DCSDet train . Black 
+
+# ◦ markers indicate the full-resolution ( 𝐻 = 1024) baseline. 
+
+## 6. Limitations and Future Work 
+
+While HWarp and HWarp + improve efficiency in automo-tive semantic segmentation, they have limitations. They are designed for outdoor scenes, assume a fixed forward-facing camera, and rely on a flat-ground assumption, which can de-grade performance on sloped roads. Future work could miti-gate these limitations by dynamically estimating the horizon line or adapting input compression based on scene complex-ity, e.g., by using prior-frame masks or uncertainty estimates in video segmentation.     
+
+> 0500 1,000 1,500 2,000 45 50 55 60 65
+> Model
+> M2F-Swin-L M2F-Swin-S M2F-R50
+> Image height
+> 1024 ( None )896 ( HWarp )768 ( HWarp )640 ( HWarp )512 ( HWarp )384 ( HWarp )256 ( HWarp )GFLOPs PQ on  DCSPan val  (%)
+
+Figure 8. Panoptic segmentation results showing panoptic qual-ity (PQ) vs. FLOPs on DCSPan val for HWarp applied to different 
+
+Mask2Former [7] networks. HWarp marker colors show differ-ent image heights 𝐻 ∗. Models were trained on (not warped) sam-ples from DCSPan train . Black ◦ markers indicate the full-resolution (𝐻 = 1024) baseline. 
+
+## 7. Conclusions 
+
+We proposed HWarp , which improves semantic segmen-tation efficiency by reducing input resolution in low-error regions while preserving detail near the horizon. Optional fine-tuning ( HWarp +) brings a small further improvement. Across network sizes and architectures, the two variants re-duce FLOPs by up to 71% and increase fps by up to 56% at similar mIoU. They generalize across CNNs, transform-ers, and automotive datasets and also speed up panoptic segmentation and object detection. References 
+
+[1] Haoli Bai, Hongda Mao, and Dinesh Nair. Dynamically Pruning SegFormer for Efficient Semantic Segmentation. In 
+
+Proc. of ICASSP , pages 3298–3302, Singapore, Singapore, May 2022. 2, 7, 16 [2] Babak Ehteshami Bejnordi, Tijmen Blankevoort, and Max Welling. Batch-Shaping for Learning Conditional Channel Gated Networks. In Proc. of ICLR , pages 1–14, virtual, Apr. 2020. 2 [3] G. Bradski. The OpenCV Library. Dr. Dobb’s Journal of Software Tools , 2000. 13, 14 [4] Liang-Chieh Chen, George Papandreou, Florian Schroff, and Hartwig Adam. Rethinking Atrous Convolution for Semantic Image Segmentation. arXiv , June 2017. (arXiv:1706.05587). 7, 16 [5] Pengguang Chen, Shu Liu, Hengshuang Zhao, and Jiaya Jia. Distilling Knowledge via Knowledge Review. In Proc. of CVPR , pages 5006–5015, Los Alamitos, CA, USA, June 2021. 1, 2 [6] Xinghao Chen, Yiman Zhang, and Yunhe Wang. MTP: Multi-Task Pruning for Efficient Semantic Segmentation Networks. In Proc. of ICME , pages 1–6, Taipei, Taiwan, July 2022. 7, 16 [7] Bowen Cheng, Ishan Misra, Alexander G. Schwing, Alexan-der Kirillov, and Rohit Girdhar. Masked-Attention Mask Transformer for Universal Image Segmentation. In Proc. of CVPR , pages 1290–1299, New Orleans, LA, USA, June 2022. 1, 2, 8 [8] MMSegmentation Contributors. MMSegmentation: Open-mmlab semantic segmentation toolbox and bench-mark. https : / / github . com / open - mmlab / mmsegmentation , 2020. 6, 15 [9] Marius Cordts, Mohamed Omran, Sebastian Ramos, Timo Rehfeld, Markus Enzweiler, Rodrigo Benenson, Uwe Franke, Stefan Roth, and Bernt Schiele. The Cityscapes Dataset for Semantic Urban Scene Understanding. In Proc. of CVPR ,pages 3213–3223, Las Vegas, NV, USA, June 2016. 1, 2, 3, 5, 15 [10] Konstantin Ditschuneit and Johannes S. Otterbach. Auto-Compressing Subset Pruning for Semantic Image Segmenta-tion. In Proc. of GCPR , pages 20–35, Konstanz, Germany, Sept. 2022. 1, 2 [11] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. In Proc. of ICLR , pages 1–21, virtual, May 2021. 1 [12] Jun Fang, Ali Shafiee, Hamzah Abdel-Aziz, David Thorsley, Georgios Georgiadis, and Joseph H. Hassoun. Post-Training Piecewise Linear Quantization for Deep Neural Networks. In 
+
+Proc. of ECCV , pages 69–86, Glasgow, UK, Aug. 2020. 1, 2 [13] Yuxin Fang, Wen Wang, Binhui Xie, Quan Sun, Ledell Wu, Xinggang Wang, Tiejun Huang, Xinlong Wang, and Yue Cao. EVA: Exploring the Limits of Masked Visual Representation Learning at Scale. In Proc. of CVPR , pages 19358–19369, Los Alamitos, CA, USA, June 2023. 1, 2 [14] Tim Fingscheidt, Hanno Gottschalk, and Sebastian Houben, editors. Deep Neural Networks and Data for Automated Driv-ing: Robustness, Uncertainty Quantification, and Insights Towards Safety . Springer Nature, Cham, 2022. 1 [15] Andreas Geiger, Philip Lenz, Christoph Stiller, and Raquel Urtasun. Vision Meets Robotics: The KITTI Dataset. Inter-national Journal of Robotics Research (IJRR) , 32(11):1231– 1237, Aug. 2013. 2, 5, 15 [16] Jakob Geyer, Yohannes Kassahun, Mentar Mahmudi, Xavier Ricou, Rupesh Durgesh, Andrew S. Chung, Lorenz Hauswald, Viet Hoang Pham, Maximilian M¨ uhlegg, Sebas-tian Dorn, Tiffany Fernandez, Martin J¨ anicke, Sudesh Mi-rashi, Chiragkumar Savani, Martin Sturm, Oleksandr Voro-biov, Martin Oelker, Sebastian Garreis, and Peter Schuberth. A2D2: Audi Autonomous Driving Dataset. arXiv preprint arXiv:2004.06320 , Apr. 2020. 2, 5, 14, 15 [17] Ross Girshick. Fast R-CNN. In Proc. of ICCV , pages 1440– 1448, Las Condes, Chile, Dec. 2015. 2 [18] Richard Hartley and Andrew Zisserman. Multiple View Ge-ometry in Computer Vision . Cambridge University Press, 2 edition, 2004. 12 [19] Junjun He, Zhongying Deng, Lei Zhou, Yali Wang, and Yu Qiao. Adaptive Pyramid Context Network for Semantic Seg-mentation. In Proc. of CVPR , pages 7519–7528, Long Beach, CA, USA, June 2019. 2 [20] Kaiming He, Georgia Gkioxari, Piotr Doll´ ar, and Ross Gir-shick. Mask R-CNN. In Proc. of ICCV , pages 2980–2988, Venice, Italy, Oct. 2017. 8 [21] Wei He, Meiqing Wu, Mingfu Liang, and Siew-Kei Lam. CAP: Context-Aware Pruning for Semantic Segmentation. In 
+
+Proc. of WACV , pages 959–968, virtual, Jan. 2021. 1, 2, 7, 16 [22] Yang He, Ping Liu, Ziwei Wang, Zhilan Hu, and Yi Yang. Filter Pruning via Geometric Median for Deep Convolutional Neural Networks Acceleration. In Proc. of CVPR , pages 4340–4349, Long Beach, CA, USA, June 2019. 7, 16 [23] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling Knowledge in a Neural Network. In Proc. of NIPS - Work-shops , pages 1–9, Montr´ eal, QC, Canada, Dec. 2014. 1, 2 [24] Chen Jin, Ryutaro Tanno, Thomy Mertzanidou, Eleftheria Panagiotaki, and Daniel C Alexander. Learning to Down-sample for Segmentation of Ultra-High Resolution Images. In Proc. of ICLR , pages 1–17, virtual, Feb. 2022. 2 [25] Ying Jin, Jiaqi Wang, and Dahua Lin. Multi-Level Logit Distillation. In Proc. of CVPR , pages 24276–24285, Los Alamitos, CA, USA, June 2023. 1, 2 [26] Alexander Kirillov, Ross Girshick, Kaiming He, Carsten Rother, and P. Doll´ ar. Panoptic Segmentation. In Proc. of CVPR , pages 9404–9413, Long Beach, CA, USA, June 2019. 7[27] Jinpeng Lin, Hao Yang, Dong Chen, Ming Zeng, Fang Wen, and Lu Yuan. Face Parsing With RoI Tanh-Warping. In Proc. of CVPR , pages 5654–5663, Los Alamitos, CA, USA, June 2019. 2, 11, 12, 15, 16, 17 [28] Tsung-Yi Lin, Piotr Doll´ ar, Ross Girshick, Kaiming He, Bharath Hariharan, and Serge Belongie. Feature Pyramid Networks for Object Detection. In Proc. of CVPR , pages 2117–2125, Honolulu, HI, USA, July 2017. 2 [29] Zhuang Liu, Jianguo Li, Zhiqiang Shen, Gao Huang, Shoumeng Yan, and Changshui Zhang. Learning Efficient Convolutional Networks through Network Slimming. In 
+
+Proc. of ICCV , pages 2755–2763, Los Alamitos, CA, USA, Oct. 2017. 1, 2, 7, 16 [30] Jonathan Long, Evan Shelhamer, and Trevor Darrell. Fully Convolutional Networks for Semantic Segmentation. In Proc. of CVPR , pages 3431–3440, Boston, MA, USA, June 2015. 2[31] Dmitrii Marin, Zijian He, Peter Vajda, Priyam Chatterjee, Sam Tsai, Fei Yang, and Yuri Boykov. Efficient Segmenta-tion: Learning Downsampling Near Semantic Boundaries. In 
+
+Proc. of ICCV , pages 2131–2141, Seoul, Korea, Oct. 2019. 2 [32] Markus Nagel, Mart van Baalen, Tijmen Blankevoort, and Max Welling. Data-Free Quantization Through Weight Equalization and Bias Correction. In Proc. of ICCV , pages 1325–1334, Seoul, Korea, Oct. 2019. 1, 2 [33] Huihui Pan, Yuanduo Hong, Weichao Sun, and Yisong Jia. Deep Dual-Resolution Networks for Real-Time and Accu-rate Semantic Segmentation of Traffic Scenes. IEEE Trans-actions on Intelligent Transportation Systems , 24(3):3448– 3460, 2023. 1 [34] W.H. Press, S.A. Teukolsky, W.T. Vetterling, and B.P. Flan-nery. Numerical Recipes in C: The Art of Scientific Comput-ing . Cambridge University Press, 3 edition, 2007. 4, 6 [35] S. Ren, K. He, R. Girshick, and J. Sun. Faster R-CNN: Towards Real-Time Object Detection With Region Proposal Networks. In Proc. of NIPS , pages 91–99, Montr´ eal, QC, Canada, Dec. 2015. 8 [36] Edgar Riba, Dmytro Mishkin, Daniel Ponsa, Ethan Rublee, and Gary Bradski. Kornia: an Open Source Differentiable Computer Vision Library for PyTorch. In Proc. of WACP ,pages 3674–3683, Aspen, CO, USA, Mar. 2020. 13, 14 [37] Adriana Romero, Nicolas Ballas, Samira E. Kahou, Antoine Chassang, Carlo Gatta, and Yoshua Bengio. FitNets: Hints for Thin Deep Nets. In Proc. of ICLR , pages 1–13, San Diego, CA, USA, May 2015. 1, 2 [38] Quan Tang, Bowen Zhang, Jiajun Liu, Fagui Liu, and Yifan Liu. Dynamic Token Pruning in Plain Vision Transformers for Semantic Segmentation. In Proc. of ICCV , pages 777– 786, Los Alamitos, CA, USA, Oct. 2023. 1, 2 [39] Serin Varghese, Christoph H¨ ummer, Andreas B¨ ar, Fabian H¨ uger, and Tim Fingscheidt. Joint Optimization for DNN Model Compression and Corruption Robustness. In Tim Fingscheidt, Hanno Gottschalk, and Sebastian Houben, edi-tors, Deep Neural Networks and Data for Automated Driving ,pages 405–427. Springer Nature, Cham, 2022. 1, 2 [40] Wenhui Wang, Hangbo Bao, Li Dong, Johan Bjorck, Zhil-iang Peng, Qiang Liu, Kriti Aggarwal, Owais Mohammed, Saksham Singhal, Subhojit Som, and Furu Wei. Image as a Foreign Language: BEIT Pretraining for Vision and Vision-Language Tasks. In Proc. of CVPR , pages 19175–19186, Los Alamitos, CA, USA, June 2023. 1, 2 [41] Enze Xie, Wenhai Wang, Zhiding Yu, Anima Anandkumar, Jose M. Alvarez, and Ping Luo. SegFormer: Simple and Effi-cient Design for Semantic Segmentation with Transformers. In Proc. of NeurIPS , pages 12077–12090, virtual, Dec. 2021. 1, 6, 7, 16 [42] Jiacong Xu, Zixiang Xiong, and Shankar P. Bhattacharyya. PIDNet: A Real-Time Semantic Segmentation Network In-spired by PID Controllers. In Proc. CVPR , pages 19529– 19539, Vancouver, Canada, June 2023. 1 [43] Danna Xue, Fei Yang, Pei Wang, Luis Herranz, Jinqiu Sun, Yu Zhu, and Yanning Zhang. SlimSeg: Slimmable Semantic Segmentation with Boundary Supervision. In Proc. of ACM MM , pages 6539–6548, Lisbon, Portugal, Oct. 2022. 2 [44] Le Yang, Yizeng Han, Xi Chen, Shiji Song, Jifeng Dai, and Gao Huang. Resolution Adaptive Networks for Efficient In-ference. In Proc. of CVPR , pages 2369–2378, virtual, June 2020. 2 [45] Changqian Yu, Jingbo Wang, Chao Peng, Changxin Gao, Gang Yu, and Nong Sang. BiSeNet: Bilateral Segmentation Network for Real-Time Semantic Segmentation. In Proc. of ECCV , pages 325–341, Munich, Germany, Sept. 2018. 7, 16 [46] Hengshuang Zhao, Jianping Shi, Xiaojuan Qi, Xiaogang Wang, and Jiaya Jia. Pyramid Scene Parsing Network. In 
+
+Proc. of CVPR , pages 2881–2890, Honolulu, HI, USA, July 2017. 2, 7, 16 [47] Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela Bar-riuso, and Antonio Torralba. Scene Parsing through ADE20K Dataset. In Proc. of CVPR , pages 633–641, Honolulu, HI, USA, July 2017. 1 [48] Zhen Zhu, Mengde Xu, Song Bai, Tengteng Huang, and Xiang Bai. Asymmetric Non-Local Neural Networks for Semantic Segmentation. In Proc. ICCV , pages 593–601, Seoul, Korea, Oct. 2019. 2 [49] Bohan Zhuang, Chunhua Shen, Mingkui Tan, Lingqiao Liu, and Ian Reid. Structured Binary Neural Networks for Ac-curate Image Classification and Semantic Segmentation. In 
+
+Proc. of CVPR , pages 413–422, Los Alamitos, CA, USA, June 2019. 1, 2 Supplementary Material: Region-of-Interest Warping for Efficient Semantic Segmentation of Driving Scenes 
+
+## A. Details on the Horizon-Aligned Mapping Function 𝑀 (ℎ)−409 0 615 00.20.40.60.81∆hs(|∆h|)(a) 1 512 1024 
+
+−200 
+
+−100 0100 200 
+
+h
+
+> ∆h · s(|∆h|)
+
+(b) 1 512 1024 1112 224 336 448 
+
+hM (h)(c) 
+
+Figure 9. Illustration of horizon-aligned mapping for 𝐻 = 1024, 
+
+𝐻 ∗ = 448, and 𝐻 horizon = 409 ( 𝐻 horizon indicated by the vertical red dotted line). (a) Scaling function 𝑠 (| Δℎ|) as function of the signed height difference Δℎ = ℎ − 𝐻 horizon . (b) Product of this difference and its corresponding scale, Δℎ · 𝑠 (| Δℎ|) . (c) Final mapping function 𝑀 (ℎ) in green, which is equivalent to (b) but shifted by a constant offset of −⌊( 1− 𝐻 horizon ) · 𝑠 (| 1− 𝐻 horizon |)⌋ + 1to ensure that at Δℎ = 1 − 𝐻 horizon we obtain 𝑀 (1) = 1. The black dotted line refers to tanh-warping [27] and Supplement I, (29). 
+
+In the following, we will provide further details about the horizon-aligned mapping function 𝑀 (ℎ) employed in (2) in Section 3.2 for the definition of our proposed methods 
+
+HWarp − , HWarp , and HWarp +.
+
+Horizon-Aligned Mapping Function 𝑀 (ℎ): The map-ping function is defined as (illustrated in Figure 9 (c)) 
+
+𝑀 (ℎ) = ⌊Δℎ · 𝑠 (| Δℎ|)⌋ − ⌊( 1 − 𝐻 horizon ) · 𝑠 (| 1 − 𝐻 horizon |)⌋ + 1
+
+∈ { 1, . . . , 𝐻 ∗ }
+
+(10) where ⌊·⌋ denotes the floor operation and Δℎ = ℎ − 𝐻 horizon 
+
+is the (signed) difference of a pixel’s height ℎ to the horizon, where 𝐻 horizon ∈ H is the estimated height of the horizon in the image, dataset, or application in general. Function 𝑀 (ℎ)
+
+adjusts the signed difference Δℎ using a scaling function 
+
+𝑠 (| Δℎ|) (Figure 9 (a)), defined as 
+
+𝑠 (| Δℎ|) = 11 + 𝛾 · | Δℎ| (11) with 𝛾 > 0 representing a compression factor, which is chosen depending on the warped image’s height 𝐻 ∗. Ac-cordingly, our proposed method HWarp − has only one in-dependent hyperparameter 𝐻 ∗. In (13), we will show how to obtain 𝛾 from a given 𝐻 ∗, 𝐻 , and 𝐻 horizon , the latter two being predefined. Each term in the mapping function 
+
+𝑀 (ℎ) is visualized in Figure 9. In Figure 9 (b), the signed difference Δℎ is multiplied by its corresponding scale fac-tor 𝑠 (| Δℎ|) to compute the warped height. To ensure that the mapping satisfies 𝑀 (ℎ = 1) = 1, we apply a verti-cal shift to the function by subtracting the constant term 
+
+⌊( 1 − 𝐻 horizon ) · 𝑠 (| 1 − 𝐻 horizon |)⌋ − 1 in (10). This yields the final definition of 𝑀 (ℎ), shown in Figure 9 (c). At the end of this section we provide further details about the concept of the chosen scaling function. A visualization of the warping matrix G′ (1) obtained by using the mapping function 𝑀 (ℎ) (10) is shown in Figure 3 as black dotted line. An example of the mapping function 𝑀 (ℎ) applied to three images is shown in Figure 10. In the (a) upper im-ages are the original input images x ∈ I3×2048 ×1024 , while the (b) lower images show the vertically warped images 
+
+x∗ ∈ I3×2048 ×384 . Despite the strong reduction in vertical resolution, most details, especially around the horizon, are preserved. Note that during inference with HWarp − , we additionally resize the width of x∗ before calculating the segmentation mask. Width resizing is not shown in Fig-ure 10. 
+
+Calculating the Scaling Factor: Our proposed method 
+
+HWarp − has only one independent hyperparameter 𝐻 ∗. The scaling factor 𝛾 used in (11) can be obtained from a given 
+
+𝐻 ∗, 𝐻 , and 𝐻 horizon by solving (10) for input ℎ = 𝐻 , which by definition results in 
+
+𝐻 ∗ = 𝑀 (𝐻 ) (12) for 𝛾 , which yields: 
+
+𝛾 = −2(𝐻 horizon )2 𝐻 + 𝐻𝑧 + 2𝐻 horizon 𝐻𝑢 − 𝐻𝑢𝑣 
+
+2(𝐻 horizon 𝑢𝑣 − ( 𝐻 horizon )2𝑣 ) (13) with 
+
+𝑧 =(︂ 4(𝐻 horizon )4 − 8(𝐻 horizon )3𝑢 + 4(𝐻 horizon )2𝑢 2
+
++ 4(𝐻 horizon )2𝑣 2 − 4𝐻 horizon 𝑢𝑣 2 + 𝑢 2𝑣 2)︂ 1/2 (14) and parameters 
+
+𝑢 = 𝐻 − 1, 𝑣 = 𝐻 ∗ − 1. (15) 
+
+Geometric Derivation of the Scaling Function: In the following, we will give further insights into and the actual idea behind the chosen scaling function 𝑠 (| Δℎ|) (11). The selection for the chosen scaling function is based on the relation between the distance of a pixel at height ℎ to the horizon, |𝐻 horizon − ℎ|, and the distance 𝑑 ground from the camera to the associated point on the ground. Consider the pinhole camera model shown in Figure 11. Using trigono-metric functions, we can calculate the distance 𝑑 ground of a point on the ground to the camera using the vertical pixel position in the image ℎ, assuming that the camera’s view axis is parallel to the ground. The triangle that is spanned between the image plane and the camera fulfills tan ( 𝜋 
+
+2 − 𝛼 ) = 1tan 𝛼 = |𝐻 horizon − ℎ|
+
+𝑑 focal , (16) while the second triangle spanned between the ground and the camera holds tan (𝛼 ) = 𝑑 ground 
+
+𝑑 cam , (17) where 𝑑 focal is the focal length [18] of the camera, 𝑑 cam is the fixed height the camera is mounted at, and 𝑑 ground is the distance on the ground from the camera to some arbitrary point on the ground that appears in image row ℎ, we want to obtain the distance for. Using (16) and (17), we obtain the relation 
+
+|𝐻 horizon − ℎ| = 𝑑 focal · 𝑑 cam · 1
+
+𝑑 ground , (18) which shows an inverse proportionality between the distance of a pixel to the horizon |𝐻 horizon − ℎ| and the distance of the associated point on the ground 𝑑 ground for this pixel. Simplifying, we apply this model also to pixels not showing objects on the ground and assume: The further below a pixel is from the horizon, the closer its associated object is in the real world. 
+
+Therefore, we chose for the design of our scaling func-tion 𝑠 (| Δℎ|) (11) also an inverse proportionality and apply additionally the compression factor 𝛾 to control the warped image height. To avoid division by zero and a denominator 
+
+< 1 in (11), leading to an enlargement instead of the desired shrinking effect, we added 1 to the denominator. In Figure 9 (c), we also visualize an alternative tanh-based warping function, inspired by Lin et al . [27], shown as a black dotted line. This function is formally defined in Supplement I, (29). We prefer our proposed mapping function 𝑀 (ℎ) over tanh-warping for two crucial reasons: (a) tanh-warping maintains a nearly constant slope of 1 over a broad region centered around the image center ℎ = 𝐻  
+
+> 2
+
+=
+
+512, resulting in significantly flatter mappings at both the top and bottom image rows when compared to 𝑀 (ℎ). This behavior does not align with the shape of the vertical error distribution observed in Figure 1, right side. (b) Secondly, also inspired by the spatial error distribution Figure 1, right, 
+
+𝑀 (ℎ) is centered at the horizon ℎ = 𝐻 horizon = 409, while tanh according to [27] is centered simply at ℎ = 𝐻  
+
+> 2
+
+= 512. A detailed comparison between the tanh-warp function and our proposed 𝑀 (ℎ), along with supporting empirical results, is provided in Supplement I, showing that 𝑀 (ℎ) is superior to tanh for semantic segmentation in automotive applications. 
+
+## B. Details on Sliced Warping Matrix Multipli-cation 
+
+In Section 3.3, we presented the computational optimiza-tions for efficient warping employed in our proposed method 
+
+HWarp . In the following, we provide details on how to obtain the matrix slices for warping used in (8) and for un-warping used in (9). 
+
+Warping: For warping (4), we propose to split the un-derlying warping matrix G′ ∈ {0, 1}𝐻 ×𝐻 ∗
+
+in (1) along the first dimension into 𝐾 equally high but variably wide matrices ˜G′ 
+
+> 𝑘
+
+∈ {0, 1} 𝐻 𝐾 ×𝐻 ∗ 
+
+> 𝑘
+
+. Each matrix slice ˜G′ 
+
+> 𝑘
+
+(7), 
+
+𝑘 ∈ K = {1, 2, . . . , 𝐾 }, is defined as ˜G′ 
+
+> 𝑘
+
+= ( ˜𝑔 ′ 
+
+> 𝑘,ℎ,ℎ ∗
+
+) with ℎ ∈ H 𝐾 , ℎ∗ ∈ H ∗ 
+
+> 𝑘
+
+, (19) where H𝐾 = {1, . . . , 𝐻 𝐾 } and H ∗ 
+
+> 𝑘
+
+= {1, . . . , (𝜙 (𝑘 ) − 𝜙 (𝑘 −
+
+1))} . The function 𝜙 (𝑘 ) determines where to cut the warping matrix G′ along the second dimension for slice index 𝑘 . This is where the first element ”1” appears in row ℎ = 𝐻 𝐾 𝑘 of the full warping matrix G′:
+
+𝜙 (𝑘 ) ={︄ 0, 𝑘 = 0,
+
+min {ℎ∗ | 𝑔 ′𝐻 𝐾 𝑘,ℎ ∗ = 1 ∨ ℎ∗ = 𝐻 ∗ }, 𝑘 > 0. (20) The elements in ˜ G′ 
+
+> 𝑘
+
+are derived from the full matrix G′ as ˜𝑔 ′ 
+
+> 𝑘,ℎ,ℎ ∗
+
+= 𝑔 ′    
+
+> ℎ+𝐻 𝐾 (𝑘 −1),ℎ ∗+𝜙 (𝑘 −1)
+
+. (21) Using these matrix slices ˜ G′ 
+
+> 𝑘
+
+(19), we then normalize each slice element-wise by 
+
+𝑔 𝑘,ℎ,ℎ ∗ = ˜𝑔 ′
+
+> 𝑘,ℎ,ℎ ∗
+
+∑︁   
+
+> 𝑗 ∈ H 𝐾
+
+˜𝑔 ′
+
+> 𝑘, 𝑗,ℎ ∗
+
+(22) and obtain ˜G𝑘 = (𝑔 𝑘,ℎ,ℎ ∗ ) ∈ I 𝐻 𝐾 ×𝐻 ∗ 
+
+> 𝑘
+
+. (23) These normalized matrix slices are then employed for the sliced warping (8) in Section 3.3. 
+
+Unwarping: For unwarping, we apply the same approach but split G′ ∈ I𝐻 ×𝐻 ∗
+
+along the second dimension into 𝐾 
+
+equally wide but variably high matrix slices of shape 𝐻 𝑘 × 
+
+> 𝐻 ∗
+> 𝐾
+
+.Each matrix slice for unwarping ˜˜G′ 
+
+> 𝑘
+
+(9) is defined as ˜˜G′ 
+
+> 𝑘
+
+= ( ˜˜𝑔 ′ 
+
+> 𝑘,ℎ,ℎ ∗
+
+) with ℎ ∈ H 𝑘 , ℎ∗ ∈ H ∗ 
+
+> 𝐾
+
+, (24) (a) Original-sized image x     
+
+> (b) Warped image x∗
+> (a) Original-sized image x
+> (b) Warped image x∗
+> (a) Original-sized image x
+> (b) Warped image x∗
+
+Figure 10. Examples from the Cityscapes training split ( DCS train ) warped with HWarp − . (a) Original image x and (b) corresponding warped image x∗ compressed to a height 𝐻 ∗ = 384 pixels. 
+
+𝑑 focal 
+
+image plane 
+
+|𝐻 horizon − ℎ|
+
+line of sight 
+
+𝐻 horizon 
+
+ℎ𝑑 ground 
+
+𝑑 cam 
+
+𝛼 𝜋 /2−𝛼 
+
+Figure 11. Pinhole camera model showing (a) the distance be-tween the horizon to pixel indices below the horizon |𝐻 horizon − ℎ|,and (b) the distance 𝑑 ground on the ground associated with that pixel at height ℎ.
+
+where H𝑘 = {1, . . . , (𝜙 ∗ (𝑘 ) − 𝜙 ∗ (𝑘 − 1))} and H ∗ 
+
+> 𝐾
+
+=
+
+{1, . . . , 𝐻 ∗ 
+
+> 𝐾
+
+}. The function 𝜙 ∗ (𝑘 ) determines where to cut the warping matrix G′ along the first dimension for slice in-dex 𝑘 . This is where the first element ”1” appears in column 
+
+ℎ∗ = 𝐻 ∗ 
+
+> 𝐾
+
+𝑘 of the full warping matrix G′:
+
+𝜙 ∗ (𝑘 ) ={︄ 0, 𝑘 = 0,
+
+min {ℎ | 𝑔 ′   
+
+> ℎ, 𝐻 ∗
+> 𝐾 𝑘
+
+= 1 ∨ ℎ = 𝐻 }, 𝑘 > 0. (25) The elements in ˜˜G′ 
+
+> 𝑘
+
+used for unwarping in (9) are derived from the full matrix G′ as ˜˜𝑔 ′ 
+
+> 𝑘,ℎ,ℎ ∗
+
+= 𝑔 ′    
+
+> ℎ+𝜙 ∗(𝑘 −1),ℎ ∗+𝐻 ∗
+> 𝐾 (𝑘 −1)
+
+. (26) 
+
+## C. Comparison of HWarp − and HWarp 
+
+In this section, we provide further experimental results on the efficiency improvements explained in Section 3 for 
+
+HWarp . In Table 2, we compare HWarp − and HWarp 
+
+with 𝐾 ∈ { 1, 4, 8, 16 , 32 } and provide FLOPs and fps on an NVIDIA A100 GPU and on a GTX 1080 TI for two warped image heights 𝐻 ∗ = 992 and 𝐻 ∗ = 512. We also pro-vide results using two existing image-warping frameworks, namely OpenCV [3] and Kornia [36]. We observe that HWarp − incurs by far the highest num-ber of FLOPs across both warping heights. For HWarp ,the FLOPs decrease as the number of slices 𝐾 increases, showing the effectiveness of HWarp with its sliced warping strategy (see Section 3.3). Interestingly, the frames per sec-ond (fps) on an NVIDIA A100 GPU peak at 𝐾 = 4 and 
+
+𝐾 = 8 for both resolutions. A similar trend is observed on a GTX 1080 TI GPU, where fps peak at 𝐾 = 8. This behavior can be attributed to the fact that, although slicing significantly reduces the number of FLOPs required for (un-)warping, the slicing operation itself introduces additional memory-related operations such as data moves, which are generally known to be 10 to 100 times slower than arith-metic FLOPs. Once the FLOPs are reduced to below a certain threshold, where the GPU can fully parallelize the (un-)warping process, increasing the number of slices no longer increases fps. Instead, it adds further memory-related overhead without any fps benefit. Compared to the existing frameworks OpenCV [3] and Kornia [36], our proposed 
+
+HWarp achieves higher fps on both the GTX 1080 TI 
+
+and the NVIDIA A100 GPU, while also yielding slightly higher mIoU and only marginally higher FLOPs. 
+
+Importantly, the mIoU performance remains unchanged across all settings, indicating that the approximations em-ployed in the proposed slicing operation has no impact on segmentation accuracy. 
+
+## D. Details on Warping of Ground Truth Mask m
+
+To warp the ground-truth mask m for fine-tuning in HWarp +
+
+(cf. Section 3.4), a modification to (8) is required. The Table 2. Comparison of our proposed HWarp − method against our proposed HWarp method and the two baselines, OpenCV [3] and Kornia [36] . FLOPs are measured with an input resolution of 2048 × 1024 and a warped image resolution of 2032 × 992 ( 𝐻 ∗ = 992) and 1168 × 512 ( 𝐻 ∗ = 512). mIoU is measured with a SegFormer MiT-B0 trained on DCS train and evaluated on DCS val . Fps and FLOPs measures refer to frames per second and computational complexity of warping (8) and un-warping (9), (28) only, network runtime and FLOPs are not considered. Fps were averaged over 1000 runs after 1000 warm-up runs. Best values in bold, second best underlined.                                                                                                       
+
+> Method 𝐻 ∗KFLOPs
+> (G)
+> fps
+> A100
+> fps
+> 1080
+> mIoU
+> DCS val (%)
+> OpenCV [3] 992 -0.0 40 18 76.30
+> Kornia (Pytorch grid sample) [36] 992 -0.0 2222 772 76.25
+> HWarp −992 -45.8 192 188 76.69
+> HWarp 992 18.3 1020 1030 76.69
+> HWarp 992 42.1 2174 1680 76.69
+> HWarp 992 81.0 2326 1863 76.69
+> HWarp 992 16 0.5 1282 1082 76.69
+> HWarp 992 32 0.3 676 601 76.69
+> OpenCV [3] 512 -0.0 45 18 70.01
+> Kornia (Pytorch grid sample) [36] 512 -0.0 2174 770 69.94
+> HWarp −512 -23.6 357 195 70.34
+> HWarp 512 14.3 1818 1062 70.34
+> HWarp 512 41.1 3333 1717 70.35
+> HWarp 512 80.5 2283 1887 70.34
+> HWarp 512 16 0.3 1220 1159 70.33
+> HWarp 512 32 0.1 667 624 70.32
+
+normalization in (7) and warping in (8) implicitly average pixel values, which is unsuitable for class indices in m.Instead, we apply a nearest-neighbor-like scheme. Specifi-cally, for each set of rows H mask  
+
+> 𝑘,ℎ ∗
+
+= {ℎ ∈ H 𝐾 | 𝑔 ′ 
+
+> 𝑘,ℎ,ℎ ∗
+
+= 1}
+
+that would be averaged, we select only the center row 
+
+ℎmask  
+
+> 𝑘,ℎ ∗
+
+= ⌊ 1 
+
+> | H mask
+> 𝑘,ℎ ∗|
+
+∑︁ ℎ∈ H mask 
+
+> 𝑘,ℎ ∗
+
+ℎ⌋. This yields the sliced warp-ing matrices for masks ˜Gmask  
+
+> 𝑘
+
+= ( ˜𝑔 mask  
+
+> 𝑘,ℎ,ℎ ∗
+
+) ∈ { 0, 1} 𝐻 𝐾 ×𝐻 ∗ 
+
+> 𝑘
+
+where ˜𝑔 mask  
+
+> 𝑘,ℎ,ℎ ∗
+
+={︄ 0, if ℎ ≠ ℎmask 
+
+> 𝑘,ℎ ∗
+
+1, if ℎ = ℎmask  
+
+> 𝑘,ℎ ∗
+
+, 𝑘 ∈ K .
+
+(27) We split m into 𝐾 equally high slices m𝑘 ∈ S 𝑊 × 𝐻 𝐾 , and define the final warped ground-truth mask m∗ ∈ S 𝑊 ×𝐻 ∗
+
+as the following concatenation: [︁ 
+
+m1 ˜Gmask 1 m2 ˜Gmask 2 · · · m𝐾 ˜Gmask 
+
+> 𝐾
+
+]︁ = m∗. (28) This operation is depicted on the very right in Figure 2 (b). 
+
+## E. Details on Class Mapping for A2D2 
+
+In this section, we provide additional details on the class mapping used in Section 5, Figure 6 (left). The A2D2 dataset [16] is used exclusively in a domain generalization setting, where networks are trained on DCS train and evaluated on DA2D2 val . Since the A2D2 dataset employs a different la-beling scheme, we convert its labels to a Cityscapes-like for-mat comprising only 11 classes. Despite this, the networks are trained to predict the full 19-class Cityscapes label set. To reconcile this mismatch, we apply a class-merging post-processing step before computing the mIoU metric. The detailed class mapping used for this conversion is provided in Table 3. 
+
+## F. Inference Speed on GTX 1080 TI GPU 
+
+In this section we provide further results on our comparison to structured pruning methods in Section 5, Table 1. In Ta-ble 4, we compare HWarp and HWarp + with state-of-the-art structured pruning methods for semantic segmentation. Ta-ble 4 is an extension of Table 1 showing additional results on a GTX 1080 TI GPU. As the structured pruning methods all use different networks to report their results, we tested our proposed methods on a variety of networks and report FLOPs for an input resolution of 2048 × 1024, fps on an 
+
+NVIDIA A100 GPU and on a GTX 1080 TI GPU, and report mIoU on DCS val . All models were trained on DCS train .In Table 4, we observe that the fps on a GTX 1080 TI 
+
+GPU exhibit even higher fps speed-ups compared to those on an NVIDIA A100 GPU. Both of our proposed methods, 
+
+HWarp and HWarp +, consistently improve fps on the GTX 1080 TI across all model types, achieving speed-ups in the range of ×1.40 ... × 2.38 vs. no pruning ( None ). Table 3. Utilized class mapping of A2D2 classes to a Cityscapes-like format, with 11 classes. 
+
+A2D2 classes Cityscapes classes 
+
+bicycle 1, bicycle 2, bicycle 3, bicycle 4 rider +bicycle pedestrian 1, pedestrian 2, pedestrian 3 person truck 1 , truck 2, truck 3, small vehicles 1 , car +truck +bus +
+
+small vehicles 2, small vehicles 3 , utility vehicle 1 , train +motorcycle utility vehicle 2, tractor , car 1 , car 2 , car 3 , car 4 traffic signal 1, traffic signal 2 , traffic signal 3 , traffic light signal corpus traffic sign 1, traffic sign 2, traffic sign 3 , traffic sign electronic traffic speed bumper , curbstone , solid line , zebra crossing , road drivable cobbleston , dashed line , rd normal street poles pole parking area , nature object vegetation +terrain sidewalk sidewalk sky sky sidebars , road blocks , buildings building +wall +fence irrelevant signs , non-drivable street , Ignore 
+
+obstacles / trash , rd restricted area , animals ,
+
+grid structure , slow drive area , ego car , rain dirt ,
+
+painted driv. instr. ,traffic guide obj. , blurred area 
+
+## G. Licenses for Existing Assets 
+
+This section presents details on licenses for existing assets utilized in this paper. We employed four publicly avail-able different assets, namely the Cityscapes dataset [9], the A2D2 dataset [16], the KITTI dataset [15] and the 
+
+MMSegmentation toolbox [8]. The Cityscapes dataset [9] is made available for non-commercial use under a custom research license by Daimler AG, MPI Informatics, and TU Darmstadt. The KITTI [15] dataset is provided under the CC BY-NC-SA 3.0 license. The A2D2 dataset [16] by is released under the CC BY-ND 4.0 license. The utilized framework MMSegmentation , we build upon, is an open-source library for semantic segmentation released under the Apache License 2.0 .
+
+## H. Utilized Computational Resources 
+
+All fine-tuning experiments were conducted on a single 
+
+NVIDIA A100 GPU. Training the baseline models ( None )required no more than 24 hours for the largest configurations (SegFormer MiT-B4 and SegFormer MiT-B5 ). In contrast, the proposed secondary fine-tuning necessary for 
+
+HWarp + took at most 8 hours. For the ablation study on HWarp shown in Figure 4, no additional training was necessary; only inference was per-formed, which required at most 5 minutes per inference run on the entire Cityscapes validation split DCS val . For Figures 6, 7, and 8, the inference on the entire corresponding dataset also required at most 5 minutes per reported data point. For the results reported in Table 4, inference was conducted on a GTX 1080 TI GPU, taking no more than 6 minutes. 
+
+## I. Comparison of Our Mapping Function 𝑀 (ℎ)
+
+## and Tanh-Warping 
+
+In this section, we compare our proposed mapping function (10) with the tanh-warping approach introduced by Lin et al. [27], and present experimental results using both func-tions. Adapting the tanh-warping method—originally devel-oped for face parsing—to semantic segmentation is non-trivial. Lin et al. [27] first identify a face rectangle that fully encloses the face, and define a source coordinate sys-tem in which the center of this rectangle becomes the origin, while the rectangle’s borders are mapped to 1 and -1. Subse-quently, tanh-warping is applied using this source coordinate system. Due to the approximately linear behavior of the tanh Table 4. Comparison of our proposed HWarp and HWarp +
+
+methods against state-of-the-art structured pruning methods .This table is an extension of Table 1 and shows additional fps results on a GTX 1080 TI GPU. Values marked with a () ◦ are taken from the respective papers. When two references are given, the first corresponds to the method and the second to the source of the reported numbers. Three warping output aspect ratios are used for our methods: (S): 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 1504 704 , (M): 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 1696 736 and (L): 𝑊 ∗ 
+
+> 𝐻 ∗
+
+= 1696 768 .Best FLOPs and fps in bold. 
+
+Model Method FLOPs 
+
+(G) 
+
+fps 
+
+A100 
+
+fps 
+
+1080 
+
+mIoU 
+
+DCS val (%) 
+
+> SegFormer MiT-B0
+
+None ◦ [41] 126 - - 76.2 ± 0.0 
+
+DynaSegFormer ◦ [1] 47 - - 74.3 ± 0.0 
+
+None [41] 126 23.6 5.7 76.4 ± 0.4 
+
+Ours: HWarp (S) 46 35.2 13.6 75.0 ± 0.0 
+
+Ours: HWarp + (S) 46 35.2 13.6 75.4 ± 0.6 
+
+> SegFormer MiT-B2
+
+None ◦ [41] 717 - - 81.0 ± 0.0 
+
+DynaSegFormer ◦ [1] 287 - - 80.3 ± 0.0 
+
+None [41] 717 10.1 2.4 81.0 ± 0.1 
+
+Ours: HWarp (M) 203 14.2 5.2 80.3 ± 0.2 
+
+Ours: HWarp + (M) 203 14.2 5.2 80.5 ± 0.1 
+
+> PSPNet ResNet101
+
+None ◦ [21, 46] 2228 - - 78.4 ± 0.0 
+
+CAP ◦ [21] 1453 - - 78.2 ± 0.0 
+
+None [46] 2051 12.1 1.8 78.7 ± 0.4 
+
+Ours: HWarp (L) 1275 18.8 2.8 79.0 ± 0.3 
+
+Ours: HWarp + (L) 1275 18.8 2.8 78.8 ± 0.6 
+
+> DeepLabV3 ResNet101
+
+None ◦ [4, 6] 202 - - 78.7 ± 0.0 
+
+Slimming ◦ [6, 29] 155 - - 78.4 ± 0.0 
+
+MTP ◦ [6] 158 - - 78.6 ± 0.0 
+
+None [4] 2781 11.0 1.3 78.8 ± 0.3 
+
+Ours: HWarp (L) 1728 17.2 2.1 78.8 ± 0.3 
+
+Ours: HWarp + (L) 1728 17.2 2.1 78.6 ± 0.1 
+
+> BiSeNet ResNet18
+
+None ◦ [6, 45] 104 - - 74.8 ± 0.0 
+
+Slimming ◦ [6, 29] 86 - - 73.0 ± 0.0 
+
+FPGM ◦ [6, 22] 87 - - 73.1 ± 0.0 
+
+MTP ◦ [6] 88 - - 73.5 ± 0.0 
+
+None [45] 119 93.8 33.4 74.4 ± 0.1 
+
+Ours: HWarp (L) 74 114.3 47.0 73.6 ± 0.3 
+
+Ours: HWarp + (L) 74 114.3 47.0 73.6 ± 0.6 
+
+function in the range [− 1, 1], regions inside the face rectan-gle are only minimally warped, whereas regions outside the rectangle experience increasingly strong warping. To apply tanh-warping to semantic segmentation, we must likewise define an appropriate source coordinate sys-tem. Following Lin et al. [27], we place the origin, its height denoted as 𝐻 tanh , at the center of the rectangle, here 
+
+ℎ = 𝐻 tanh = 𝐻  
+
+> 2
+
+, and define a hyperparameter 𝑑 tanh that determines the vertical distance from the horizon to where pixels are mapped to 1 (above) and -1 (below). This hy-
+
+1 8 16 24 32 1816 24 
+
+𝐻 tanh 32 40 48 56 64 
+
+ℎ∗
+
+> ℎ
+
+Figure 12. Warping matrix for tanh-warping (29) for 𝐻 = 64, 
+
+𝐻 ∗ = 32, and 𝐻 tanh = 32 (indicated by the red horizontal line) 
+
+perparameter 𝑑 tanh effectively controls the height of the warped image 𝐻 ∗. The coordinate transformation is de-fined as 𝑓 (ℎ) = ℎ−𝐻 tanh  
+
+> 𝑑 tanh
+
+with 𝐻 tanh = 𝐻  
+
+> 2
+
+, which maps pixel heights ℎ ∈ H from the original image to the source co-ordinate system. The inverse transformation is given by 
+
+𝑓 −1 (ℎ) = ℎ · 𝑑 tanh + 𝐻 tanh . Thus, the tanh-warping function for semantic segmentation could be defined as tanh-warp (ℎ) = ℎ∗
+
+= 𝑓 −1 (tanh ( 𝑓 (ℎ))) − 𝑓 −1 (tanh ( 𝑓 (1))) + 1.
+
+(29) which is depicted in Figure 9 (c) as a black dotted line. The corresponding warping matrix generated using tanh-warp (ℎ) (29) is shown in Figure 12. As illustrated in Figure 12, tanh-warp (ℎ) exhibits an approximately lin-ear slope of 1 in the range 8 ≤ ℎ ≤ 24, corresponding to roughly 50% of the entire image. In the remaining 50%, the slope deviates significantly from 1. For example, the lowest 13% of the image rows in the unwarped image are com-pressed into a single row in the warped image according to (29), illustrating that tanh-warp (ℎ) is unsuitable for seman-tic segmentation in safety-critical automotive environment perception, as close-by objects or persons in the lower image part might be overlooked. To further support our argument of 𝑀 (ℎ) being superior to tanh-warping, we provide empirical results comparing 
+
+𝑀 (ℎ) and tanh-warp (ℎ) in Table 5. We observe that using tanh-warp (ℎ) (29) with the origin set to 𝐻 tanh = 𝐻  
+
+> 2
+
+results in the lowest mIoU scores. When shifting the origin to our proposed image row position ( 𝐻 tanh = 𝐻 horizon ), the mIoU improves by 0 .5% absolute. Applying our proposed mapping function 𝑀 (ℎ) (10) further increases the mIoU, yielding an additional absolute improvement of 0 .4%. Table 5. Comparison of our proposed mapping function 𝑀 (ℎ)
+
+used in HWarp against tanh-warping . mIoU is measured with a SegFormer MiT-B0 trained on DCS train and evaluated on DCS val .
+
+tanh-warp refers to (29), with 𝐻 tanh = 𝐻  
+
+> 2
+
+, following Lin et al. [27]. tanh-warp , horizon aligned refers to (29), with 
+
+𝐻 tanh = 𝐻 horizon and HWarp refers to our proposed method (see Section 3.3). Best mIoU in bold, second best underlined. 
+
+Method 𝐻 ∗ 𝑊 ∗ mIoU 
+
+DCS val (%) 
+
+tanh-warp [27] ( 𝐻 tanh = 𝐻  
+
+> 2
+
+) 704 1504 74.1 
+
+tanh-warp , horizon-aligned ( 𝐻 tanh = 𝐻 horizon ) 704 1504 74.6 Our 𝑀 (ℎ) in HWarp (𝐻 horizon ) 704 1504 75.0

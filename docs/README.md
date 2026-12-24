@@ -51,14 +51,14 @@
       <span class="dpr-home-dashboard-kicker">2026-12-24</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 2 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>1</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>2</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-24 10:12:45 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-24 23:19:33 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日聚焦开放词汇分割：精读 TailorSeg（8.0/10），速读 AwSAM（6.0/10）。</p>
-<p>最值得关注的是 TailorSeg 从频率、尺度与几何三方面做校准，以及 AwSAM 基于 SAM-3 的免词单样本分割思路。</p>
-<p>普通读者可先看 TailorSeg 精读，再速览 AwSAM 了解无词分割方向。</p>
+<p>今天共处理3篇图像分割方向论文，精读1篇、速读2篇。</p>
+<p>最值得看的是精读论文《TailorSeg》（8.0/10），它从频率、尺度与几何三个维度做校准来提升开放词汇分割；两篇速读则分别关注驾驶场景中感兴趣区域变形带来的加速，以及基于 SAM-3 的单样本无词表分割。</p>
+<p>普通读者可先读 TailorSeg 的校准思路，再按需参考两篇速读中关于效率提升与免词表的方案。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">2 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3">AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Region-of-Interest Warping for Efficient Semantic Segmentation of Driving Scenes">Region-of-Interest Warping for Efficient Semantic Segmentation of Driving Scenes</span></li><li><span class="dpr-home-dashboard-paper-title" title="AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3">AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>2</strong></span></div>
 </section>
 </div>
 
