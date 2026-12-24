@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-23</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-24</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 3 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 2 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>2</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>1</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-23 10:15:02 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-24 10:12:45 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日3篇论文聚焦深度估计与开放词汇分割：2篇精读均8.0分，1篇速读关注路牌对抗攻击。</p>
-<p>最值得看的是多层级深度估计的显式层存在性与原始深度监督（8.0），以及开放词汇分割的分布残差适配（8.0）；速读SHARP提示单目深度估计易受隐蔽路牌攻击（6.0）。</p>
-<p>普通读者可优先关注深度层级监督与分割适配思路，并留意路牌对抗攻击带来的安全边界。</p>
+<p>今日聚焦开放词汇分割：精读 TailorSeg（8.0/10），速读 AwSAM（6.0/10）。</p>
+<p>最值得关注的是 TailorSeg 从频率、尺度与几何三方面做校准，以及 AwSAM 基于 SAM-3 的免词单样本分割思路。</p>
+<p>普通读者可先看 TailorSeg 精读，再速览 AwSAM 了解无词分割方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">2 篇</strong>
+    <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Seeing Through in Order: Multi-Layer Depth Estimation with Explicit Layer Existence and Raw-Depth Supervision">Seeing Through in Order: Multi-Layer Depth Estimation with Explicit Layer Existence and Raw-Depth Supervision</span></li><li><span class="dpr-home-dashboard-paper-title" title="Distributional Residual Adaptation for Open-Vocabulary Segmentation">Distributional Residual Adaptation for Open-Vocabulary Segmentation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="TailorSeg: Frequency, Scale, and Geometry Calibration for Open-Vocabulary Segmentation">TailorSeg: Frequency, Scale, and Geometry Calibration for Open-Vocabulary Segmentation</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SHARP: Stealthy Adversarial Road Patch Attack on Monocular Depth Estimation">SHARP: Stealthy Adversarial Road Patch Attack on Monocular Depth Estimation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3">AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
 </section>
 </div>
 

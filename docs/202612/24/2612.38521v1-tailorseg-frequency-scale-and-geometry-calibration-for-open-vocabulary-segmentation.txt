@@ -1,0 +1,830 @@
+Title: TailorSeg: Frequency, Scale, and Geometry Calibration for Open-Vocabulary Segmentation
+
+URL Source: https://arxiv.org/pdf/2612.38521v1
+
+Published Time: Thu, 24 Dec 2026 02:26:07 GMT
+
+Number of Pages: 23
+
+Markdown Content:
+> 1
+
+# TailorSeg: Frequency, Scale, and Geometry Calibration for Open-Vocabulary Segmentation 
+
+Sicen Guo , Kuan-Hsun Chen , Ruiheng Wang , Jiahang Li , Yukki Hong , Xiaoyu Tang ,Wei Ye , Hanli Wang , Senior Member, IEEE , Rui Fan , Senior Member, IEEE 
+
+Abstract —Open-vocabulary segmentation (OVS) aims to recog-nize and segment arbitrary categories beyond a predefined label set by leveraging large-scale vision-language models (VLMs). However, existing OVS frameworks suffer from severe perfor-mance degradation on tail and unseen categories due to the inherent class imbalance in training data and the boundary ambiguity of novel objects. To address these challenges, we propose TailorSeg , a framework that enhances zero-shot gen-eralization through frequency, scale, and geometry calibration. Specifically, we first introduce the frequency-aware temperature scaler, which dynamically calibrates logit and loss scales based on class rarity to mitigate the confidence collapse of tail classes. Second, we propose the scale-aware temperature scaler, which adaptively rescales semantic confidence conditioned on object scale to balance the recognition of multi-scale instances. Third, we design the boundary-aware attention constraint module, which leverages geometric priors and VLMs to provide class-agnostic boundary cues, thereby sharpening object boundaries. Extensive experiments on multiple benchmarks show that TailorSeg ex-hibits strong performance, particularly on tail and unseen classes, while maintaining robust zero-shot generalization ability. 
+
+Index Terms —Long-tail distribution, open-vocabulary segmen-tation, vision-language models, representation learning. 
+
+I. I NTRODUCTION 
+
+Open-vocabulary segmentation (OVS) aims to assign se-mantic labels to image regions based on arbitrary textual queries, allowing models to generalize to previously unseen classes [3]–[5]. This capability is essential for real-world applications such as autonomous driving [6], [7] and robotic 
+
+Sicen Guo and Kuan-Hsun Chen are co-first authors. Corresponding author: Rui Fan. 
+
+Sicen Guo, Kuan-Hsun Chen, Ruiheng Wang and Yukki Hong are with the College of Electronic and Information Engineering, Tongji Univer-sity, Shanghai 201804, China (e-mail: guosicen, champchen0320, 2450352, hongyvqi@tongji.edu.cn). Jiahang Li is with Peking University, Beijing, China (e-mail: jia-hangli25@stu.pku.edu.cn). Xiaoyu Tang is with the School of Electronics and Information Engineering and Xingzhi College, South China Normal University, Shanwei, 516600, China (e-mail: tangxy@scnu.edu.cn). Wei Ye is with the College of Electronic and Information Engineering, Tongji University, Shanghai 201804, China. He is also with the Shanghai Innovation Institute, Shanghai 200231, China (e-mail: yew@tongji.edu.cn). Hanli Wang is with the College of Electronic and Information Engineering, the School of Computer Science and Technology, and the Key Laboratory of Embedded System and Service Computing (Ministry of Education), Tongji University, Shanghai 201804, China (e-mail: hanliwang@tongji.edu.cn). Rui Fan is with the College of Electronic and Information Engineering, Shanghai Institute of Intelligent Science and Technology, Shanghai Research Institute for Intelligent Autonomous Systems, Shanghai Key Laboratory of Intelligent Autonomous Systems, State Key Laboratory of Autonomous Intelligent Unmanned Systems, and Frontiers Science Center for Intelligent Autonomous Systems (Ministry of Education), Tongji University, Shanghai 201804, China (e-mail: rui.fan@ieee.org). 40 mIoU (%) Class Label   
+
+> Performance Gap (Head classes) Performance Gap (Middle classes) Performance Gap (Tail classes) Performance Gap (Unseen classes)
+> (Ours) Baseline Model
+
+60 80 20 0-2.0 -1.5 -3.0 Head Tail Unseen Middle log10( Frequency) 
+
+-2.5 
+
+Fig. 1. Class-frequency statistics on the ADE20K-150 [1] dataset and the performance comparison between the baseline model (MAFT-Plus [2]) and our proposed TailorSeg .
+
+manipulation [8], where predefined categories are insufficient to cover the diversity of real scenes. Recent advancements in OVS are primarily built upon vision language models (VLMs) [9]–[11], which exhibit impressive capabilities in zero-shot scenarios by aligning visual and tex-tual representations in a shared embedding space [12]. Recent works [2], [13] have reformulated the image-level contrastive learning in VLMs as a pixel-level recognition problem by utilizing a class-agnostic mask proposal generator. In this pipeline, OVS models rely on two coupled components: VLM-based generalization and proposal-based region localization. However, as depicted in Fig. 1, existing methods suffer from severe performance degradation when confronted with rare or unseen categories, precisely the cases where zero-shot robustness is most needed. Accordingly, this performance degradation reveals that improving zero-shot generalization in OVS presents two primary challenges: ❶ Semantic confidence suppression occurs when high-frequency classes dominate logit scores due to pre-training data bias in VLMs [14] and a long-tailed distribution in OVS training data [15]. This imbal-ance causes rare classes to suffer from confidence collapse, making them prone to misclassification [16]. ❷ Boundary ambiguity in predictions arises when handling long-tailed or unseen classes, particularly for small-scale regions [17]. For objects with weak semantic signals, contextual features arXiv:2612.38521v1 [cs.CV] 23 Dec 2026 2
+
+tend to blend with background regions, resulting in ambiguous boundary discrimination [18]. Furthermore, the class-agnostic mask proposal generator is typically fine-tuned on a limited set of base classes, resulting in insufficient generalization to unseen structures and small-scale objects [19]. Without precise physical anchors, small unseen instances are often absorbed into nearby high-frequency masks or background, resulting in blurred boundaries. In conventional segmentation tasks, researchers typically employ class rebalancing strategies [20] to solve the class im-balance problem [21]. However, explicitly fine-tuning a model on unseen or tail classes contradicts the fundamental zero-shot objective of OVS [22]. Furthermore, such tuning irreparably disrupts the pre-trained vision–language alignment and risks catastrophic forgetting [23]. Recent OVS methods attempt to alleviate this issue through classifier ensembling, where predictions from in-vocabulary and out-of-vocabulary classi-fiers are combined to balance closed-set accuracy and open-set generalization [2]. Nevertheless, in-vocabulary predictions often dominate semantic confidence, causing these methods to remain biased toward seen classes and yield suboptimal performance. Crucially, existing models overlook a critical insight: robust segmentation of unseen or long-tail objects necessitates not only image-text alignment but also structural grounding to first infer object-level independence and calibrate semantic confidence for reliable category assignment. To address these limitations, we introduce TailorSeg (see Fig. 2), a framework that enhances generalization capability by jointly improving category calibration and feature representa-tion learning, thereby boosting segmentation performance on long-tail and unseen classes. ❶ We introduce the frequency-aware temperature scaler (FATS) , which learns to map se-mantic embeddings to statistical rarity from training data and dynamically adjusts logit and loss scales to mitigate confidence collapse in tail classes. ❷ To alleviate boundary ambiguity in small-scale objects, we introduce the scale-aware temper-ature scaler (SATS) . This design adaptively rescales logits conditioned on object size, balancing semantic confidence across different scales. ❸ To enhance boundary discrimination, we introduce a boundary-aware attention constraint (BAAC) 
+
+module that leverages frozen vision foundation model (VFM) features and geometric boundaries to provide class-agnostic objectness cues, encouraging the separation of objects from the background. In short, we establish a strong baseline tailored to mit-igate class imbalance and alleviate boundary ambiguity in predictions. By frequency, scale, and geometry calibration, 
+
+TailorSeg achieves outstanding performance across multiple benchmarks. We hope our study will inspire future research on addressing long-tailed distribution challenges in OVS. II. R ELATED WORK 
+
+A. Long-Tail Distribution 
+
+In conventional closed-set settings, long-tailed distributions are often addressed by estimating training-set category fre-quencies [24] for statistical re-balancing or compensation [25]. However, this strategy is unsuitable for OVS as unseen-class frequencies are unavailable and may shift at inference time. In OVS, EBSeg [26] solves this problem by integrating fully supervised image embeddings with frozen CLIP embeddings [9], whereas SCAN [3] calibrates in-vocabulary and domain-biased embeddings with generalized semantic priors from CLIP. However, these methods [3], [26] lack class-specific calibration and apply a global adjustment across all unseen classes, overlooking their severely imbalanced distribution. Since the class frequencies of unseen classes are unavail-able and may shift at inference time, dynamically correcting unseen-class bias remains largely underexplored. Thus, we present a unified OVS framework that integrates plug-and-play frequency calibration to mitigate class-specific imbalance. 
+
+B. Open-Vocabulary Segmentation 
+
+OVS leverages the zero-shot generalization in VLMs to segment categories beyond a predefined label set [27], [28]. Recent methods mainly improve vision-language alignment for pixel-level recognition [29]–[31] or class-agnostic mask generation for open-vocabulary localization [32], [33]. Specif-ically, SAN [34] utilizes a side adapter to predict mask proposals and attention biases, whereas SED [29] improves dense prediction via early fusion of visual features and text embeddings. Despite these advances, existing OVS methods [29], [32]–[34] largely ignore the more severe class imbalance and boundary ambiguity problems. To address these issues, our method jointly considers class frequency, object scale, and geometric constraints to improve overall OVS performance. III. M ETHODOLOGY 
+
+A. Overview 
+
+As shown in Fig. 2, we propose TailorSeg , which im-proves the recognition of long-tail, unseen, and small-scale classes through logit and loss scaling while incorporating geometric boundary cues into attention aggregation to enhance object boundaries. Given an RGB image IR ∈ RH×W ×3,a corresponding depth image ID ∈ RH×W from the VFM with the official depth generation head [35], and an open-vocabulary class set C = {c1, . . . , c K }, our goal is to predict a semantic segmentation map. We first encode class names using the CLIP text encoder, while feeding the RGB-D images into the vision encoders to extract a geometric-context feature pyramid FG. The BAAC module then injects boundary-aware structural grounding into it, producing a heterogeneous feature pyramid FH for class-agnostic mask generation. Based on these mask queries, the in-vocabulary classifier predicts classi-fication and mask logits. As illustrated in Fig. 3, the calibrated in-vocabulary logits from the FATS and SATS modules are then fused with out-of-vocabulary logits to produce the final segmentation map. The following sections detail how FATS, SATS, and BAAC modules cooperate to address the challenges of class imbalance and boundary ambiguity. 
+
+B. Frequency-Aware Temperature Scaler 
+
+In OVS, unseen classes lack pre-computable training fre-quencies, making conventional frequency-based re-balancing 3Out -of -Vocabulary  CLS  In-Vocabulary CLS 
+
+> Bus
+> Person
+> Road
+
+….  
+
+> CLIP Vision Encoder
+> CLIP Text Encoder
+
+## … 
+
+> Mask Generator
+> Boundary-aware Attention Constraint Module In-Vocab Classifier
+> Frequency-aware Temperature Scaler
+> Scale -aware Temperature Scaler
+
+Mask Pooling  
+
+> Out-of-Vocabulary Classifier
+
+## …
+
+> Text Embeddings
+
+## … …    
+
+> : Frozen :Trainable
+> : In-Vocab Branch
+> : Out-Vocab Branch
+> Mask
+> Mask
+> Prediction Results
+> person 0.101
+> tree 0.055
+> light 0.001
+> Interactor
+> Interactor
+
+## … Interactor 
+
+## … …     
+
+> VFM Blocks
+> Boundary
+> Distance
+> Vision Bias
+> VFM
+> Depth Estimation
+> Fig. 2. An overview of our proposed TailorSeg architecture. TailorSeg integrates three complementary calibration modules into a mask-based segmentation framework. FATS and SATS calibrate semantic confidence at the class and mask-query levels, respectively, while BAAC integrates visual and geometric priors into multi-scale deformable attention to refine mask proposals.
+
+strategies inapplicable [36]. Existing OVS calibration methods [3], [26] typically apply global adjustments to all unseen classes, neglecting the severe class-specific confidence imbal-ance. Consequently, model predictions tend to favor frequent or semantically dominant classes. To counter this frequency bias, we introduce the frequency-aware temperature scaler (FATS), which predicts class-specific temperatures from text embeddings, enabling adaptive calibration of in-vocabulary logits and more balanced semantic confidence across classes. Let K and N denote the number of in-vocabulary classes and mask queries. We compute an empirical class-frequency vector f = [ f1, . . . , f K ]⊤ ∈ RK from the training dataset, where fk ∈ (0 , 1) denotes the normalized occurrence fre-quency of the k-th class. To prevent numerical instability for extremely rare classes, we first truncate the empirical frequency vector f with a lower bound. The bounded fre-quencies ˆf are then mapped to the logarithmic space and standardized to yield a frequency-aware temperature vector 
+
+τ f = [ τ f 
+
+> 1
+
+, . . . , τ fK ]⊤ ∈ RK :
+
+τ fk = exp (︄ −α μ − log( ˆfk)
+
+θ)︄ , (1) where μ and θ are the mean and standard deviation of the log-frequency distribution. The parameter α controls the cali-bration strength, and “ exp ” denotes the exponential function. Let E = [e1, . . . , eK ]⊤ denote the text embeddings, and the predicted frequency-aware temperature ˆτ f is obtained by ˆτ f = (G(E)) . We supervise the prediction using the frequency-aware temperature vector τ f with a standard mean squared error (MSE) loss: Lf = 1 
+
+> K
+
+∥τ f − ˆτ f ∥22.Let z ∈ RN ×(K+1) denote the classification logits over 
+
+K semantic classes and an additional void class, where zn,k 
+
+represents the logit for the k-th class predicted by the n-th mask query. The calibrated logits ˆz are formulated as: 
+
+ˆzn,k = zn,k 
+
+ˆτ fk
+
+, k = 1 , . . . , K ; ˆzn,K +1 = zn,K +1 . (2) This semantic-only calibration keeps the void logit unchanged and increases the relative responses of tail classes while suppressing overconfident head-class logits, thereby improving the confidence balance across semantic classes. To further balance the optimization signal, we calibrate the class-wise loss terms by the weight wf ∈ RK+1 :
+
+wfk = 
+
+> 1ˆτfk
+> 1
+> K
+
+∑︁ Kj=1 1ˆτ fj
+
+, k = 1 , . . . , K ; wfK+1 = 1 . (3) Let y ∈ { 0, 1}N ×(K+1) be the one-hot class label for the mask queries. The calibrated loss term L′ is computed as: 
+
+Lce  
+
+> n,k
+
+= −yn,k log exp(ˆ zn,k )∑︁  
+
+> K+1
+> j=1
+
+exp(ˆ zn,j ) . (4) 
+
+L′ = 1
+
+|Ω|∑︂ n∈Ω
+
+> K+1
+
+∑︂ 
+
+> k=1
+
+(︂ 
+
+wfk · L ce 
+
+> n,k
+
+)︂ . (5) where Lce  
+
+> n,k
+
+denotes the cross-entropy loss term of the k-th class associated with the n-th mask query and Ω denotes the set of mask-query indices. During inference, the learned FATS module predicts frequency-aware temperature ˆτ fk from CLIP text embeddings, extrapolating calibration from seen labels to unseen concepts without requiring pre-computed class frequencies. 
+
+C. Scale-Aware Temperature Scaler 
+
+Beyond statistical frequency bias, OVS models also suf-fer from scale-induced confidence imbalance [37]. Small or distant objects occupy limited pixel regions and therefore tend to produce weak activation responses, whereas large foreground objects and dominant background regions often yield disproportionately high logit scores. Consequently, stan-dard architectures often misclassify small instances or merge them into neighboring masks. However, directly aggregating and calibrating mask probabilities may amplify this bias by 4Sigmoid          
+
+> CLIP-T
+> Scaled Loss
+> Norm
+> MLP
+> Truncation
+> GT Mask
+> Class Frequency
+> person 0.101
+> tree 0.055
+> light 0.001
+> Target Class Temperature
+> Classification Logits
+> …
+> (a)
+> (b) (c)
+> Frequency -Aware Temperature
+> Frequency -Aware
+> Temperature Calculation
+> person 4.000
+> tree 3.225
+> light 0. 268
+> Log -Frequency
+> Transform
+> Normalization and
+> Exponential Operations
+> Area Scale
+> Calculation
+> Scale -Aware Temperature
+> Calculation
+> Scale-Aware Temperature
+> Frequency -Aware Temperature
+> V
+> Scale -Aware Temperature
+> ………
+> Scaled Classification Logits
+> Logits for rare categories Logits for objects with small scales
+> Cross-Entropy Loss
+> Temperature Scaling
+> Fig. 3. Overview of the (a) FATS and (b) SATS modules. (c): Temperatures jointly calibrate logits and losses to alleviate tail-class and scale-induced bias.
+
+counting scattered noisy fragments as valid regions. Thus, we introduce a scale-aware temperature scaler (SATS) with local spatial coherence, emphasizing mask regions with strong spatial coherence while suppressing isolated fragments. Given the predicted mask logits M ∈ RN ×H×W , we first convert them into mask probabilities via a sigmoid activation 
+
+σ(·) and then calculate their local spatial coherence map C:
+
+Cn,i,j = 1
+
+p∑︂ (u,v )∈ψi,j 
+
+σ(Mn,u,v ), (6) where ψi,j denotes the coordinate set of spatial locations within a local window ( 5 × 5) centered at (i, j ), and p denotes the total number of this coordinate set. The spatial coherence weight a is then estimated as follows: 
+
+an = 1
+
+H × W
+
+> H
+
+∑︂ 
+
+> i=1
+> W
+
+∑︂ 
+
+> j=1
+
+σ(Mn,i,j )Cn,i,j . (7) For the n-th query, to construct a stable scale-aware tempera-ture τ s, we apply power-law scaling to the normalized spatial coherence weight ˆa and clamp the result to prevent the area prior from dominating the attention distribution: 
+
+τ sn = Clamp (ˆ aγn, T min , T max ) . (8) where γ controls the smoothness of the power-law scaling, and 
+
+Tmin , T max are the lower and upper bounds used for clamping. Then, the scale-aware temperature τ s is integrated into the decoding process to refine the final predictions. Specifically, we scale the calibrated classification logits as: 
+
+ˆz′ 
+
+> n,k
+
+= ˆzn,k 
+
+τ sn
+
+. (9) This calibration balances confidence across spatial scales, reducing the dominance of large masks with strong spatial coherence while avoiding overamplification from fragmented noisy regions. 
+
+D. Boundary-Aware Attention Constraint 
+
+Recent OVS methods incorporate mask-guided attention biases to adapt CLIP for proposal-level recognition [34], [46]. SAN [34] predicts proposal-specific attention biases and injects them into CLIP self-attention, while MAFT [46] applies proposal masks as attention masks in the CLIP image encoder to reduce background interference. However, these methods mainly treat the bias as a recognition aid within existing OVS architectures rather than as an explicit geometric constraint. To address this limitation, we propose a boundary-aware attention constraint module that enhances CLIP visual features by leveraging the profound prior knowledge of the VFM and the boundary-aware attention biases to improve geometric awareness and boundary precision. The BAAC module takes a geometric-context feature pyramid FG = {F G 
+
+> 1
+
+, F G 
+
+> 2
+
+, F G 
+
+> 3
+
+}
+
+from the CLIP vision encoder as input, where each feature map F Gt ∈ RC× H   
+
+> 2t+2 ×W
+> 2t+2
+
+corresponds to a different spatial scale. Then, we flatten and concatenate them to construct a heterogeneous geometric feature F H ∈ R(︂∑︁    
+
+> 3
+> t=1 HW
+> 22( t+2) )︂ ×C
+
+.To further enrich the geometric context, average pooling is applied to F G 
+
+> 3
+
+to obtain F G 
+
+> 4
+
+∈ RC× H   
+
+> 64 ×W
+> 64
+
+. In parallel, we employ a VFM [35] to extract vision features F Vt ∈
+
+RC× H   
+
+> 16 ×W
+> 16
+
+, where the VFM is divided into four stages and 
+
+F Vt denotes the feature from the t-th stage. At each stage, the BAAC module constructs a boundary-aware attention bias from features F G,V t and injects it into a cross-attention module to guide interactions between the heterogeneous geometric feature F H and the VFM feature F Vt .
+
+a) Boundary-Aware Bias Generator : Given ageometric-context feature F Gt , we first project it into asingle-channel geometric response Gt ∈ R1× H  
+
+> 2(t+2) ×W
+> 2(t+2)
+
+via a convolutional layer and then derive two complementary priors from it. The distance prior Dt is obtained by normalizing Gt. To obtain the boundary prior, we apply fixed Sobel filters to Gt along the horizontal and vertical directions, which are then fused and normalized into a boundary response 
+
+Bt ∈ R1× H   
+
+> 2(t+2) ×W
+> 2(t+2)
+
+. To adaptively integrate the vision, distance, and boundary priors, we concatenate them alongside two learnable scalar weights wD and wB , yielding the raw boundary-aware bias ∆t ∈ R HW  
+
+> 16 2×(C+2)
+
+:
+
+∆t = Concat (︁ F Vt , w D ϕ(Dt), w B ϕ(Bt))︁ , (10) where ϕ(·) denotes the interpolation and flattening operation. It is then mapped to the attention-bias space through a linear 5
+
+TABLE I COMPARISONS WITH STATE -OF -THE -ART METHODS ON VARIOUS DATASETS . “LN” DENOTES THE LOCALIZED NARRATIVES DATASET [38]. † DENOTES THE RETRAINED VERSION OF THE MODEL ON THE FULL COCO-S TUFF [24] DATASET . T HE BEST RESULTS ARE HIGHLIGHTED IN BOLD .                                                                                                                                                                                                                                             
+
+> Model VLM Training Dataset Additional Dataset A-847 PC-459 A-150 PC-59 PAS-20 PAS-21 LSeg [39] ViT-B PASCAL VOC-15 ✗----47.4 -LSeg+ [36] ALIGN COCO-Stuff ✗2.5 5.2 13.0 36.0 -59.0 ZegFormer [40] ViT-B COCO-Stuff-156 ✗4.9 9.1 16.9 42.8 86.2 62.7 ZegFormer †[40] ViT-B COCO-Stuff ✗5.6 10.4 18.0 45.5 89.5 65.5 ZSseg [41] ViT-B COCO-Stuff ✗7.0 -20.5 47.7 88.4 -OpenSeg [36] ALIGN COCO Panoptic+LN ✓4.4 7.9 17.5 40.1 -63.8 OVSeg [37] ViT-B COCO-Stuff+Caption ✓7.1 11.0 24.8 53.3 92.6 -ZegCLIP [42] ViT-B COCO-Stuff-156 ✗---41.2 93.6 -SAN [34] ViT-B COCO-Stuff ✗10.1 12.6 27.5 53.8 94.0 -MAFT-Plus [2] ConvNeXt-B COCO-Stuff ✗13.2 14.2 33.6 55.9 93.9 -EOV-Seg (S) [13] ResNet50 COCO Panoptic ✗6.6 11.5 21.9 46.0 87.2 -EOV-Seg (M) [13] ResNet50x4 COCO Panoptic ✗7.8 12.2 25.5 51.8 91.2 -ELSE-Net [43] ViT-B COCO-Stuff ✗10.3 -27.9 54.3 95.1 -OPMapper [44] ViT-B COCO-Stuff ✗--31.3 56.2 94.0 74.8
+> TailorSeg (ours) ConvNeXt-B COCO-Stuff ✗14.4 19.7 35.8 59.1 95.6 82.4
+> LSeg [39] ViT-L PASCAL VOC-15 ✗----52.3 -OpenSeg [36] ALIGN COCO Panoptic+LN ✓8.1 11.5 26.4 44.8 70.2 -OVSeg [37] ViT-L COCO-Stuff+Caption ✓9.0 12.4 29.6 55.7 94.5 -ODISE [45] ViT-L COCO-Stuff ✗11.1 14.5 29.9 57.3 --FC-CLIP [19] ConvNeXt-L COCO Panoptic ✗14.8 18.2 34.1 58.4 95.4 81.8 SAN [34] ViT-L COCO-Stuff ✗12.4 15.7 32.1 57.7 94.6 -MAFT [46] ViT-L COCO-Stuff ✗12.7 16.2 33.0 59.0 92.1 -MAFT-Plus [2] ConvNeXt-L COCO-Stuff ✗15.1 21.6 36.1 59.4 96.5 -EOV-Seg (L) [13] ConvNeXt-L COCO Panoptic ✗12.8 16.8 32.1 56.9 94.8 -
+> TailorSeg (ours) ConvNeXt-L COCO-Stuff ✗15.8 21.9 37.7 60.2 95.9 84.1
+
+projection and scaled by a fixed parameter β, producing the final boundary-aware attention bias ˆ∆t ∈ R HW  
+
+> 16 2×A
+
+, where 
+
+A = Nh ×Nl ×Np, and Nh,l,p denotes the number of attention heads, feature levels, and sampling points in the multi-scale deformable attention mechanism [47]. By integrating geomet-ric and semantic cues, the boundary-aware attention bias ˆ∆t
+
+enhances boundary perception while preserving the original semantically aligned context. 
+
+b) Geometry-Guided Feature Injector : To exploit the bias, we introduce a geometry-guided injector that injects heterogeneous geometric features F H into the VFM. Through bias calibration, it provides class-agnostic structural grounding and enhances fine-grained boundary perception while preserv-ing semantic alignment and generalization. Specifically, at each stage, the vision features F Vt+1 are updated by boundary-aware cross-attention: 
+
+F Vt+1 = MSDeformAttn (︂ F Vt , F H , ˆ∆t)︂ , (11) where MSDeformAttn denotes the multi-scale deformable attention operation. ˆ∆t is matched with the deformable atten-tion logits and is added to these sparse logits before softmax normalization. Notably, this design introduces boundary-aware geometric constraints directly into the attention computation, enabling the model to refine object boundaries with minimal disruption to the semantic representation space. IV. E XPERIMENTS 
+
+A. Experimental Setups 
+
+Following prior works [2], [19], [37], we train TailorSeg 
+
+on the COCO-Stuff [24] dataset and test it on six benchmarks: A-847 and A-150 of the ADE20K [1] dataset, PC-459 and PC-59 of the Pascal-Context [48] dataset, as well as PAS-20 and PAS-21 of the Pascal-VOC [49] dataset. We use MAFT-Plus [2] as our baseline, with DINOv2 ViT-B, -L [35] as VFMs and CLIP ConvNeXt-B, -L [9] as VLMs. The entire model undergoes training for 80K iterations with a batch size of four on a single NVIDIA RTX PRO 6000 Blackwell GPU. We adopt the AdamW optimizer with an initial learning rate of 1 × 10 −4 and a weight decay of 2 × 10 −5. Following standard protocols [2], we report the mean Intersection-over-Union (mIoU) metric to evaluate OVS performance. We also present readers with additional details of the network architecture, training strategy, and data augmentation in the supplementary material. 
+
+B. Comparisons with State-of-the-art Methods 
+
+As shown in Table I, we make thorough comparisons between TailorSeg and representative state-of-the-art (SoTA) methods. Under the base VLM configuration, TailorSeg con-sistently achieves the best performance across all six datasets. 6
+
+TABLE II COMPREHENSIVE PER -CLASS ABLATION STUDY OF THE PROPOSED MODULES .                                                                                                                                                
+
+> Modules Head class Middle class Tail class Unseen class FATS SATS BAAC Road Cabinet Sand Sea Bench Apparel Radiator Painting Runway Escalator Fireplace Light Bulb Sculpture Awning Armchair Streetlight mIoU 76.4 57.4 53.2 48.6 34.4 7.6 52.7 46.8 29.8 36.4 23.2 29.6 19.0 9.0 36.7 4.4 33.6
+> ✓77.1 57.8 53.6 47.3 42.9 12.2 53.7 51.9 53.0 37.9 39.5 26.3 25.7 9.3 43.7 4.8 35.0
+> ✓76.4 57.6 52.8 48.6 43.6 10.9 57.6 50.0 52.7 45.2 28.8 28.1 23.1 7.2 41.5 3.6 35.0
+> ✓76.3 57.4 55.5 48.7 38.4 10.5 53.2 49.8 52.9 37.4 33.0 28.5 23.9 8.0 43.6 4.4 34.9
+> ✓✓76.3 56.9 51.8 46.6 42.9 10.6 56.1 50.1 53.2 37.6 34.6 29.9 24.4 9.2 42.6 4.7 35.3
+> ✓✓76.9 57.7 52.1 46.5 41.0 9.9 53.9 43.1 52.8 36.6 35.6 30.0 24.7 9.2 41.4 6.9 35.3
+> ✓✓77.8 57.7 51.4 50.4 44.8 14.2 56.3 48.9 53.0 39.9 38.5 30.5 25.9 8.5 44.0 3.8 35.4
+> ✓✓✓78.0 58.5 55.9 49.5 42.6 11.0 61.9 60.1 55.8 45.2 42.0 30.4 26.3 11.0 44.1 10.0 35.8
+
+TABLE III ABLATION STUDY OF DIFFERENT FATS DESIGNS .            
+
+> Frequency Construction A-150 A-847 PC-459 Raw Frequency 34.1 13.9 14.2 Selective Frequency 34.7 14.1 14.2 MLP-Based Frequency 35.0 14.2 14.5
+
+Notably, TailorSeg achieves improvements of 2.2% , 3.2% ,and 1.7% in terms of mIoU compared to the baseline model on the A-150, PC-59, and PAS-20 datasets, respectively. These results highlight the robustness and generalization of our framework in handling the OVS task with varying numbers of classes and levels of scene complexity. Under the large VLM configuration, TailorSeg also obtains competitive results and achieves the best performance on the A-847, PC-459, A-150, PC-59, and PAS-21 datasets. However, it is slightly inferior on the PAS-20 [49] dataset. This may be attributed to the fact that the PAS-20 [49] dataset mainly consists of only 20 common object categories with a less evident long-tail distribution, where large-scale baselines may already approach saturated performance. Nevertheless, TailorSeg remains highly com-petitive, providing a robust balance across datasets of varying scales and complexity. 
+
+C. Ablation Study a) Component-wise ablations : As shown in Table II, the FATS, SATS, and BAAC modules each independently improve the performance over the baseline model. Furthermore, the class-wise results show that FATS is particularly beneficial for unseen-class segmentation, improving the IoU of the unseen class “Runway” by 23.2%. This improvement highlights its effectiveness in class-adaptive logit calibration and confidence balancing. Notably, the best performance is achieved by inte-grating all three modules, demonstrating the complementary effects of our three contributions. 
+
+b) Effect of Frequency-Aware Temperature Scaler :
+
+Table III compares three designs for the FATS module: (a) mIoU (%) 32.5 33.0 33.5 0.20 0.35 0.50 Power Scaling Parameter in SATS 
+
+> Clamp Range [0.80,1.40] [0.60,1.20] [0.90,1.10] [0.70,1.30] [0.50,1.50]
+
+Fig. 4. Power scaling parameter optimization for the SATS module. 
+
+raw frequency, which directly utilizes the statistical frequen-cies estimated from the training set; (b) selective frequency, which uses frequency-derived temperatures for seen classes and MLP-predicted temperatures for unseen classes; (c) MLP-based frequency, which predicts class-specific temperatures from text embeddings for all classes using an MLP. By dynamically refining the frequency-aware temperature for un-seen classes, the MLP-based frequency design consistently outperforms the alternatives across multiple benchmarks. Un-expectedly, the hybrid selective frequency strategy performs worse than the pure MLP-based frequency. We speculate that MLP implicitly captures latent semantic–frequency dependen-cies from the global distribution, yielding smoother and more effective calibration even for seen classes, outperforming the raw frequency design. 
+
+c) Effect of Scale-Aware Temperature Scaler : We com-pare the mIoU and loss convergence of the baseline and the model with the SATS module. As shown in Fig. 6, SATS accelerates convergence in both mIoU and training loss by mitigating scale-induced confidence imbalance through adap-tive temperature calibration. We further analyze the parameter optimization in Fig. 4. The best performance is achieved when the temperature is clamped to [0.60, 1.20] and γ = 0 .5, as this asymmetric set enhances small-object confidence without oversuppressing large regions. Per-category pixel statistics illustrating class-wise scale imbalance are provided in the 71160 
+
+143 
+
+1805 
+
+1994 
+
+RGB Image (b) (c) (d) (e) Ground Truth (g) (h) 
+
+Fig. 5. Qualitative comparisons between our proposed TailorSeg and the baseline model. (b), (d), and (g) represent the prediction probabilities and segmentation results of TailorSeg , while (c), (e), and (h) show the corresponding outputs from the baseline model. From top to bottom, (b) and (c) illustrate categories of “motorbike”, “ashcan”, and “ceiling fan”, while (d) and (e) illustrate categories of “sidewalk”, “tree”, and “plant”, respectively. mIoU (%) Iteration Total Loss 20 22 24 26 28 30 32 40 140 120 100 80 60 mIoU of Model with SATS mIoU of Baseline Model Loss of Model with SATS Loss of Baseline Model Loss of Model with SATS (Smoothed) Loss of Baseline Model (Smoothed) 
+
+Fig. 6. Comparison of mIoU and loss convergence between the baseline and the model with the SATS module. (a) Baseline Model (b) (Ours) 
+
+> Head Classes : grass | chair | car | person Middle Classes : counter | fence | sea | railing Tail Classes : plate | truck | bench | food | bus Unseen Classes : arcade machine | wardrobe | painting | lamp
+
+Fig. 7. t-SNE [50] illustrations of image embeddings from the baseline model and TailorSeg .
+
+supplementary material. 
+
+d) Effect of Boundary-Aware Attention Constraint :
+
+Table IV further evaluates our BAAC module under differ-ent prior settings, showing that removing any single prior from the final setting decreases by 0.3-0.5% in mIoU. This degradation suggests that vision, boundary, and distance pri-ors contribute complementary attention biases, collectively improving geometry-aware boundary calibration. To further complement these results, additional ablations on the scaling 
+
+TABLE IV COMPARISON OF BAAC VARIANTS TRAINED FOR 20K ITERATIONS ON THE A-150 [1] DATASET .               
+
+> Vision Prior Boundary Prior Distance Prior A-150 31.6
+> ✓32.0
+> ✓32.3
+> ✓32.1
+> ✓✓32.2
+> ✓✓32.2
+> ✓✓32.4
+> ✓✓✓32.7
+
+hyperparameter β are presented in the supplementary material. 
+
+D. Qualitative Study 
+
+We also provide a qualitative comparison between our proposed TailorSeg and the baseline model. As depicted in Figs. 5(b), (c), (d), and (e), TailorSeg produces more confident predictions and precise boundaries, especially for small objects such as motorbike side mirrors and distant trash cans. This advantage is further observed for “plants” in Fig. 5(g) and (h), where sharper and more accurate boundaries demonstrate the effectiveness of boundary-aware calibration. These qualitative comparisons demonstrate that TailorSeg 
+
+improves the model in terms of both semantic confidence and boundary blurring, thereby validating the motivation outlined in Sect. I. Additional qualitative results and failure cases are provided in the supplementary material. Fig. 7 presents the t-SNE [50] visualization of image em-beddings. As observed, the baseline model fails to form well-separated class-wise clusters, whereas TailorSeg produces clearer inter-class separation and more compact intra-class distributions across different class groups. Specifically, tail classes such as “bench” and unseen classes such as “wardrobe” exhibit clearer feature separation from other categories than in the baseline model. This demonstrates the effectiveness of the 8
+
+TABLE V EVALUATIONS OF TailorSeg WITH DEPTH MAPS GENERATED BY MULTIPLE MODELS .               
+
+> Depth Source Variant PAS-20 No depth –94.62 SQLdepth [51] –95.16 Mono-ViFI [52] –94.93 Depth Pro [53] –94.86 SC-DepthV3 [54] –94.61 Small 95.66 Base 95.69 Depth Anything V2 [55] Large 95.89
+
+TABLE VI EVALUATIONS OF TailorSeg WITH DIFFERENT DEPTH PERTURBATIONS ON THE A-150 [1] DATASET UNDER THE LARGE CONFIGURATION .GAUSSIAN NOISE IS APPLIED TO THE ALIGNED DEPTH MAPS WITH DIFFERENT STANDARD DEVIATIONS , WHILE SHUFFLED DEPTH DISRUPTS THE ALIGNMENT BETWEEN RGB IMAGES AND DEPTH MAPS .        
+
+> Depth Condition A-150 No Depth 36.10 Mild Gaussian noise ( σ= 0 .05 )35.22 Strong Gaussian noise ( σ= 0 .15 )34.29 Shuffled depth 33.06 Valid aligned depth 37.71
+
+proposed frequency, scale, and geometry calibration in shaping a more discriminative open-vocabulary semantic space. 
+
+E. Evaluations of TailorSeg with Depth Maps Generated by Multiple Models 
+
+To ensure the reliability of geometric cues, we evaluate 
+
+TailorSeg with depth maps generated by multiple depth gen-eration models. As shown in Table V, incorporating geometric information consistently improves performance compared with the no-depth setting when using Depth Anything V2 [55]. Specifically, its large variant achieves the best performance on the PAS-20 [49] dataset. Moreover, segmentation performance gradually improves as the capacity of the depth generation model increases, suggesting that stronger variants provide more reliable geometric information. Moreover, other depth generation models also yield modest gains on the PAS-20 dataset. Notably, SC-DepthV3 [54] yields 94.61% in mIoU, which is slightly below the no-depth baseline. We attribute this outcome to differences in the quality of the generated depth maps. Specifically, inaccurate depth boundaries and scale ambiguity may introduce noisy geometric information, which can interfere with vision-language align-ment. These results demonstrate that a high-quality depth gen-eration model is crucial for effectively leveraging geometric information in TailorSeg .
+
+F. Evaluations of TailorSeg under Depth Perturbations 
+
+To further investigate whether the performance of 
+
+TailorSeg depends on the reliability of the input depth maps, 
+
+TABLE VII PERFORMANCE AND COMPUTATIONAL COST COMPARISON BETWEEN 
+
+CAT-S EG [30] AND OUR PROPOSED TailorSeg UNDER THE BASE AND LARGE CONFIGURATIONS . A LL INFERENCE COSTS EXCLUDE THE ONE -TIME OFFLINE DEPTH MAP GENERATION PROCESS .                        
+
+> mIoU (%) ↑
+> Method A-847 A-150 PAS-21 FLOPs (G)
+> ↓
+> FPS
+> ↑
+> Base Configuration CAT-Seg 12.0 31.8 77.3 1073.4 9.3
+> TailorSeg 14.4 35.8 82.4 390.1 12.1
+> Large Configuration CAT-Seg 16.0 37.9 82.5 1976.5 8.4
+> TailorSeg 15.8 37.7 84.1 919.9 9.4
+
+TABLE VIII PLUG -AND -PLAY EVALUATION OF FATS AND SATS INTEGRATED INTO 
+
+CAT-S EG ON THE A-150 [1] AND PAS-20 [49] DATASETS UNDER THE BASE CONFIGURATION .                    
+
+> Method FATS SATS A-150 PAS-20 CAT-Seg ××31.8 94.6 + FATS ✓×33.0 95.1 + SATS ×✓33.1 95.3 + FATS + SATS ✓✓34.9 95.4
+
+we evaluate TailorSeg under different depth perturbations while keeping all other experimental settings unchanged. As shown in Table VI, TailorSeg achieves the best performance when valid aligned depth maps are utilized. Introducing mild Gaussian noise leads to a performance drop of 2.49% in mIoU, and the degradation becomes more pronounced under stronger Gaussian noise. Furthermore, replacing the aligned depth maps with shuffled depth maps results in the worst performance. These results indicate that the effectiveness of TailorSeg re-lies on depth maps that remain spatially aligned with the RGB image and preserve reliable geometric cues. When the spatial alignment is disrupted, depth maps fail to provide reliable geometric cues, leading to inferior segmentation performance. 
+
+G. Additional Comparisons of Model Architectures and Infer-ence Efficiency 
+
+Existing OVS models adopt different architectures to fulfill their respective objectives. For example, MAFT-Plus [2] em-ploys a mask generator to produce class-agnostic mask propos-als and collaboratively optimizes the vision and text represen-tations through the representation compensation module and content-dependent transfer module. In contrast, other methods formulate the OVS task as a dense vision-language matching problem and directly refine pixel-level image-text correlations without using an additional mask generator, such as CAT-Seg [30]. To examine how these architectural differences affect segmentation performance and computational efficiency, we compare TailorSeg with CAT-Seg under both the base and large configurations. As shown in Table VII, TailorSeg achieves better per-formance with substantially lower computational cost. Under 9Low-Illumination Scenes  Objects on the Same Surface                
+
+> Distant Objects
+> RGB Image Depth Map RGB Image Depth Map RGB Image Depth Map Segmentation Result Ground Truth Segmentation Result Ground Truth Segmentation Result Ground Truth
+> RGB Image Depth Map Segmentation Result Ground Truth RGB Image Depth Map Segmentation Result Ground Truth RGB Image Depth Map Segmentation Result Ground Truth
+> (a) (b) (c) (d) (e) (f)
+> Fig. 8. Failure cases with degraded depth quality. Objects on the same surface, distant objects, and low-illumination scenes may lead to inaccurate depth estimation, weakening the geometric priors used by BAAC and resulting in ambiguous object boundaries and inaccurate segmentation. Challenging areas are highlighted with white dashed boxes.
+
+the base configuration, TailorSeg consistently outperforms CAT-Seg on all datasets while requiring only 36.3% of its FLOPs. Under the large configuration, TailorSeg remains competitive on the A-150 [1] dataset and performs better on the PAS-21 [49] dataset, while requiring only 46.5% of the FLOPs of CAT-Seg. We attribute this difference to CAT-Seg’s aggregation and refinement of dense image-text cost vol-umes, which require extensive computation over dense CLIP representations. Although CAT-Seg provides a strong cost-aggregation architecture, we select MAFT-Plus as our baseline because its hierarchical proposal-generation and classification pipeline provides explicit stages for calibrating frequency, scale, and geometric information, which is consistent with the objective of TailorSeg .To further examine the effectiveness of FATS and SATS on a different model architecture, we integrate them into CAT-Seg. As shown in Table VIII, FATS and SATS individually improve CAT-Seg from 31.8% to 33.0% and 33.1% in mIoU, respectively, while their combination further improves the per-formance to 34.9% in mIoU. These consistent improvements demonstrate the plug-and-play characteristics of FATS and SATS, which can be easily incorporated into different OVS pipelines without modifying their core architectures. 
+
+H. Failure Cases with Degraded Depth Quality 
+
+While TailorSeg exhibits significant progress, it still faces challenges in several scenarios where the generated depth maps fail to provide reliable structural grounding. As illus-trated in Fig. 8, we identify three representative cases involving objects on the same surface, distant objects with inaccurate depth boundaries, and low-illumination scenes. For objects located on the same surface in Fig. 8(a), the depth map provides similar responses for the snow and the stairway, making it difficult to infer object-level independence and caus-ing them to be merged in the segmentation result. Moreover, in Fig. 8(c), the depth map preserves the distant traffic sign but fails to capture its supporting pole. This discontinuous geometric structure weakens the structural grounding of the complete object and leads to incomplete segmentation. A similar correspondence between degraded depth maps and seg-mentation results is also observed in low-illumination scenes. The incomplete depth structure of the pedestrian in Fig. 8(d) leads to a partial segmentation mask. Similarly, the blurred depth boundary of the shelf in Fig. 8(f) causes it to blend with the background and leads to an incorrect segmentation result. These failure cases show that degraded geometric cues can propagate through the boundary-aware attention bias and interfere with fine-grained boundary perception, causing the predicted masks to deviate from the ground truth. Therefore, future work will investigate adaptive calibration strategies that dynamically adjust the contribution of geometric cues according to the quality of the generated depth maps, thereby improving robustness while preserving semantic alignment and zero-shot generalization. V. C ONCLUSION AND FUTURE WORK 
+
+In this study, we addressed the degradation of open-vocabulary segmentation performance on tail and unseen classes by proposing TailorSeg , a framework that establishes a strong baseline through frequency, scale, and geometry 10 
+
+calibration. Extensive experiments across multiple benchmarks demonstrate that our method improves the recognition of long-tail, unseen, and small-scale classes while preserving zero-shot generalization. Further analyses of class frequency, object scale, depth quality, input resolution, and different model architectures provide additional evidence for the effectiveness and applicability of TailorSeg . Detailed analyses, includ-ing class-wise evaluations, per-category pixel statistics, input-resolution analysis, additional qualitative comparisons, and further ablation studies, are provided in the supplementary material, which offers additional support for the effective-ness and applicability of TailorSeg . Future work will focus on improving fine-grained discrimination among semantically similar categories and developing more adaptive calibration strategies for diverse long-tailed and open-world scenarios. REFERENCES [1] B. Zhou et al. , “Semantic understanding of scenes through the ADE20K dataset,” International journal of computer vision (IJCV) , vol. 127, no. 3, pp. 302–321, 2019. [2] S. Jiao et al. , “Collaborative vision-text representation optimizing for open-vocabulary segmentation,” in European conference on computer vision (ECCV) . Springer, 2024, pp. 399–416. [3] Y. Liu et al. , “Open-vocabulary segmentation with semantic-assisted calibration,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2024, pp. 3491–3500. [4] B. Li et al. , “Exploring efficient open-vocabulary segmentation in the remote sensing,” in Proceedings of the AAAI Conference on Artificial Intelligence (AAAI) , vol. 40, no. 8, 2026, pp. 5982–5991. [5] S. Shao et al. , “Excluding the interference for open-vocabulary semantic segmentation,” IEEE Transactions on Circuits and Systems for Video Technology , 2026. [6] Y. He et al. , “Sniffing threatening open-world objects in autonomous driving by open-vocabulary models,” in Proceedings of the 32nd ACM International Conference on Multimedia (MM) , 2024, pp. 9067–9076. [7] T. Chen et al. , “Open-vocabulary object detection with driving-aware multi-scale feature fusion for autonomous driving,” in Proceedings of the Tenth ACM/IEEE Symposium on Edge Computing , 2025, pp. 1–6. [8] P. Zhi et al. , “Closed-loop open-vocabulary mobile manipulation with GPT-4v,” in 2025 IEEE International Conference on Robotics and Automation (ICRA) . IEEE, 2025, pp. 4761–4767. [9] A. Radford et al. , “Learning transferable visual models from natural lan-guage supervision,” in International Conference on Machine Learning (ICML) . PMLR, 2021, pp. 8748–8763. [10] C. Jia et al. , “Scaling up visual and vision-language representation learning with noisy text supervision,” in International Conference on Machine Learning (ICML) . PMLR, 2021, pp. 4904–4916. [11] W. Xu et al. , “Generalization boosted adapter for open-vocabulary segmentation,” IEEE Transactions on Circuits and Systems for Video Technology , vol. 35, no. 1, pp. 520–532, 2025. [12] H. Luo et al. , “SegCLIP: Patch aggregation with learnable centers for open-vocabulary semantic segmentation,” in International Conference on Machine Learning (ICML) . PMLR, 2023, pp. 23 033–23 044. [13] H. Niu et al. , “Eov-seg: Efficient open-vocabulary panoptic segmenta-tion,” in Proceedings of the AAAI Conference on Artificial Intelligence (AAAI) , vol. 39, no. 6, 2025, pp. 6254–6262. [14] Z. Lu et al. , “Variational adapter: Improving CLIP in data-imbalanced scenarios,” IEEE Transactions on Circuits and Systems for Video Tech-nology , vol. 35, no. 6, pp. 5251–5264, 2025. [15] L. Huang et al. , “Class-incremental learning with CLIP: Adaptive rep-resentation adjustment and parameter fusion,” in European Conference on Computer Vision (ECCV) . Springer, 2024, pp. 214–231. [16] S. Das et al. , “On supervised class-imbalanced learning: An updated perspective and some key challenges,” IEEE Transactions on Artificial Intelligence , vol. 3, no. 6, pp. 973–993, 2022. [17] W. Liu et al. , “Physically-guided open vocabulary segmentation with weighted patched alignment loss,” Neurocomputing , vol. 614, p. 128788, 2025. [18] M. Lan et al. , “ClearCLIP: Decomposing CLIP representations for dense vision-language inference,” in European Conference on Computer Vision (ECCV) . Springer, 2024, pp. 143–160. [19] Q. Yu et al. , “Convolutions die hard: Open-vocabulary segmentation with single frozen convolutional clip,” Advances in Neural Information Processing Systems (NeurIPS) , vol. 36, pp. 32 215–32 234, 2023. [20] Y.-Y. He et al. , “Relieving long-tailed instance segmentation via pairwise class balance,” in Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , 2022, pp. 7000–7009. [21] Y. Gu et al. , “Dynamic adapter tuning for long-tailed class-incremental learning,” in 2025 IEEE/CVF Winter Conference on Applications of Computer Vision (WACV) . IEEE, 2025, pp. 8176–8185. [22] H. Shi et al. , “Open-vocabulary object detection via scene graph discovery,” in Proceedings of the 31st ACM International Conference on Multimedia (MM) , 2023, pp. 4012–4021. [23] Z. Zhang et al. , “Targeted forgetting of image subgroups in clip models,” in Proceedings of the Computer Vision and Pattern Recognition Conference , 2025, pp. 9870–9880. [24] H. Caesar et al. , “Coco-stuff: Thing and stuff classes in context,” in 
+
+Proceedings of the IEEE conference on computer vision and pattern recognition (CVPR) , 2018, pp. 1209–1218. [25] T.-Y. Pan et al. , “On model calibration for long-tailed object detection and instance segmentation,” Advances in Neural Information Processing Systems (NeurIPS) , vol. 34, pp. 2529–2542, 2021. [26] X. Shan et al. , “Open-vocabulary semantic segmentation with image embedding balancing,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2024, pp. 28 412– 28 421. [27] Y. Pan et al. , “Purify then guide: A bi-directional bridge network for open-vocabulary semantic segmentation,” IEEE Transactions on Circuits and Systems for Video Technology , vol. 35, no. 1, pp. 343–356, 2025. [28] J. Yang et al. , “SegCoI: Optimizing training-free open-vocabulary seg-mentation for categories of interest,” IEEE Transactions on Circuits and Systems for Video Technology , 2026. [29] B. Xie et al. , “SED: A simple encoder-decoder for open-vocabulary semantic segmentation,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2024, pp. 3426–3436. [30] S. Cho et al. , “CAT-Seg: Cost aggregation for open-vocabulary semantic segmentation,” in Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , 2024, pp. 4113–4123. [31] Y. X. Chng et al. , “Aligning vision-language model with fine-grained semantics for open-vocabulary segmentation,” IEEE Transactions on Circuits and Systems for Video Technology , 2026. [32] S. Yu et al. , “Zero-shot referring image segmentation with global-local context features,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2023, pp. 19 456– 19 465. [33] M. Lee et al. , “Effective SAM combination for open-vocabulary se-mantic segmentation,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , June 2025, pp. 26 081–26 090. [34] M. Xu et al. , “Side adapter network for open-vocabulary semantic segmentation,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2023, pp. 2945–2954. [35] M. Oquab et al. , “Dinov2: Learning robust visual features without supervision,” Computing Research Repository (CoRR) , 2023. [Online]. Available: https://arxiv.org/abs/2304.07193 [36] G. Ghiasi et al. , “Scaling open-vocabulary image segmentation with image-level labels,” in European conference on computer vision (ECCV) .Springer, 2022, pp. 540–557. [37] F. Liang et al. , “Open-vocabulary semantic segmentation with mask-adapted clip,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2023, pp. 7061–7070. [38] J. Pont-Tuset et al. , “Connecting vision and language with localized nar-ratives,” in European conference on computer vision (ECCV) . Springer, 2020, pp. 647–664. [39] B. Li et al. , “Language-driven semantic segmentation,” Computing Research Repository (CoRR) , 2022. [Online]. Available: https: //arxiv.org/abs/2201.03546 [40] J. Ding et al. , “Decoupling zero-shot semantic segmentation,” in Pro-ceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2022, pp. 11 583–11 592. [41] M. Xu et al. , “A simple baseline for open-vocabulary semantic segmen-tation with pre-trained vision-language model,” in European conference on computer vision (ECCV) . Springer, 2022, pp. 736–753. [42] Z. Zhou et al. , “ZegCLIP: Towards adapting clip for zero-shot semantic segmentation,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2023, pp. 11 175–11 185. 11 
+
+[43] S. Zhao et al. , “Excluding the impossible for open vocabulary semantic segmentation,” in Proceedings of the AAAI Conference on Artificial Intelligence (AAAI) , vol. 39, no. 10, 2025, pp. 10 457–10 464. [44] X. Wang et al. , “OPMapper: Enhancing open-vocabulary semantic seg-mentation with multi-guidance information,” in The Thirty-ninth Annual Conference on Neural Information Processing Systems (NeurIPS) , 2025. [45] J. Xu et al. , “Open-vocabulary panoptic segmentation with text-to-image diffusion models,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2023, pp. 2955–2966. [46] S. Jiao et al. , “Learning mask-aware CLIP representations for zero-shot segmentation,” Advances in Neural Information Processing Systems (NeurIPS) , vol. 36, pp. 35 631–35 653, 2023. [47] X. Zhu et al. , “Deformable DETR: Deformable transformers for end-to-end object detection,” Computing Research Repository (CoRR) ,2020. [Online]. Available: https://arxiv.org/abs/2010.04159 [48] R. Mottaghi et al. , “The role of context for object detection and semantic segmentation in the wild,” in Proceedings of the IEEE conference on computer vision and pattern recognition (CVPR) , 2014, pp. 891–898. [49] M. Everingham et al. , “The pascal visual object classes (voc) challenge,” 
+
+International journal of computer vision (IJCV) , vol. 88, no. 2, pp. 303– 338, 2010. [50] L. Van der Maaten et al. , “Visualizing data using t-SNE.” Journal of machine learning research , vol. 9, no. 11, 2008. [51] Y. Wang et al. , “Sqldepth: Generalizable self-supervised fine-structured monocular depth estimation,” in Proceedings of the AAAI conference on artificial intelligence (AAAI) , vol. 38, no. 6, 2024, pp. 5713–5721. [52] J. Liu et al. , “Mono-ViFI: A unified learning framework for self-supervised single and multi-frame monocular depth estimation,” in 
+
+European Conference on Computer Vision (ECCV) . Springer, 2024, pp. 90–107. [53] A. Bochkovskiy et al. , “Depth pro: Sharp monocular metric depth in less than a second,” in International Conference on Learning Representations (ICLR) , vol. 2025, 2025, pp. 75 602–75 637. [54] L. Sun et al. , “Sc-depthv3: Robust self-supervised monocular depth estimation for dynamic scenes,” IEEE transactions on pattern analysis and machine intelligence , vol. 46, no. 1, pp. 497–508, 2023. [55] L. Yang et al. , “Depth anything v2,” Advances in Neural Information Processing Systems (NeurIPS) , vol. 37, pp. 21 875–21 911, 2024. [56] B. Cheng et al. , “Masked-attention mask transformer for universal image segmentation,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2022, pp. 1290–1299. [57] H. W. Kuhn, “The hungarian method for the assignment problem,” Naval research logistics quarterly , vol. 2, no. 1-2, pp. 83–97, 1955. [58] I. Loshchilov et al. , “Decoupled weight decay regularization,” 
+
+Computing Research Repository (CoRR) , 2017. [Online]. Available: https://arxiv.org/abs/1711.05101 [59] R. Ranftl et al. , “Vision transformers for dense prediction,” in Pro-ceedings of the IEEE/CVF international conference on computer vision (iccv) , 2021, pp. 12 179–12 188. [60] Z. Peng et al. , “Beit v2: Masked image modeling with vector-quantized visual tokenizers,” Computing Research Repository (CoRR) , 2022. [Online]. Available: https://arxiv.org/abs/2208.06366 [61] Y. Xian et al. , “Semantic projection network for zero-and few-label semantic segmentation,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2019, pp. 8256– 8265. [62] M. Bucher et al. , “Zero-shot semantic segmentation,” Advances in Neural Information Processing Systems (NeurIPS) , vol. 32, 2019. [63] J. Xu et al. , “Groupvit: Semantic segmentation emerges from text supervision,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition (CVPR) , 2022, pp. 18 134–18 144. [64] C. Han et al. , “Open-vocabulary semantic segmentation with decoupled one-pass network,” in Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , 2023, pp. 1086–1096. [65] J. Mukhoti et al. , “Open vocabulary semantic segmentation with patch aligned contrastive learning,” in Proceedings of the IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition (CVPR) , 2023, pp. 19 413–19 423. [66] X. Wang et al. , “Hierarchical open-vocabulary universal image segmen-tation,” Advances in Neural Information Processing Systems (NeurIPS) ,vol. 36, pp. 21 429–21 453, 2023. 12 
+
+# TailorSeg: Frequency, Scale, and Geometry Calibration for Open-Vocabulary Segmentation -Supplementary Material-
+
+Sicen Guo , Kuan-Hsun Chen , Ruiheng Wang , Jiahang Li , Yukki Hong , Xiaoyu Tang ,Wei Ye , Hanli Wang , Senior Member, IEEE , Rui Fan , Senior Member, IEEE 
+
+CONTENTS                                                        
+
+> IDatasets Information 12
+> II Network Architecture 13
+> III Additional Experimental Results 13 III-A Implementation Details . . . . . . . . . . . . . . . . . 13 III-B Details of Offline Depth Map Generation Pipeline and Efficiency . . . . . . . . . . . . . . . . . . . . . . . . 13 III-C Analysis of Module-wise Complexity and Inference Efficiency . . . . . . . . . . . . . . . . . . . . . . . . 13 III-D Evaluations of TailorSeg under Different VFMs and Input Resolutions . . . . . . . . . . . . . . . . . . . . 14 III-E Analysis of Performance Gains from Geometric Cues and DINOv2 Features . . . . . . . . . . . . . . . . . . 15 III-F Contributions of In-Vocabulary and Out-of-Vocabulary Classifiers . . . . . . . . . . . . . . . . . . . . . . . . 15 III-G Comprehensive Comparisons with State-of-The-Art Methods . . . . . . . . . . . . . . . . . . . . . . . . . 16 III-H Details of Different Class Frequency and Performance . 16 III-I Details of Different Class Scales . . . . . . . . . . . . 18 III-J Analysis of the Sensitivity of Hyper-Parameters . . . . 19 III-K Analysis of the Impact of Various Batch Sizes . . . . . 20 III-L Statistical Significance Analysis of Component-Wise Ablations . . . . . . . . . . . . . . . . . . . . . . . . 20
+> IV Additional Qualitative Results 20 IV-A Failure Cases . . . . . . . . . . . . . . . . . . . . . . 20 IV-B Prediction Probabilities Results . . . . . . . . . . . . . 23 IV-C OVS Prediction Results . . . . . . . . . . . . . . . . . 23
+> VAdditional Clarifications 23
+> VI Broader Applications and Future Directions 23
+
+In this supplementary material, we provide further method-ological details and experimental evidence to complement the main text. We first introduce benchmark datasets, and network architecture of TailorSeg , followed by implementation de-tails regarding training strategies and data augmentation. We then investigate the efficiency of offline depth map generation and analyze the computational complexity and inference effi-ciency of individual modules. Additional experiments examine the effects of different VFM initializations and input resolu-tions, disentangle the contributions of geometric cues and DI-NOv2 features, and investigate the relative contributions of the in-vocabulary and out-of-vocabulary classifiers. Furthermore, we extend the comparisons with state-of-the-art OVS methods and analyze class-wise frequencies, predicted temperatures, segmentation performance, and pixel-level class imbalance. To assess the robustness of TailorSeg , we investigate its sensi-tivity to the boundary-aware bias scaling factor and training batch size, and evaluate the consistency of component-wise improvements across three independent runs. We also present additional qualitative comparisons of prediction probabilities and segmentation results to illustrate the effects of frequency, scale, and geometry calibration on tail, small-scale, and unseen categories. Failure cases associated with annotation granularity and semantic ambiguity are further discussed. Finally, we clarify the relationship between empirical class frequencies and MLP-predicted temperatures, distinguish crop size from input image resolution, and discuss broader applications and future research directions. I. D ATASETS INFORMATION 
+
+To comprehensively evaluate the effectiveness and gen-eralizability of our proposed TailorSeg in the OVS task, we perform extensive experiments on four widely adopted benchmarks: COCO-Stuff 164K [24], ADE20K [1], Pascal-Context [48], and Pascal-VOC [49]. 
+
+COCO-Stuff 164K. COCO-Stuff is a core benchmark for large-scale scene parsing. It contains 164K highly complex im-ages with dense pixel-level annotations covering 171 semantic classes. We use 118K images from the training split to train 
+
+TailorSeg and evaluate performance on validation splits of three other benchmarks. 
+
+ADE20K. ADE20K consists of 20K training images and 2K validation images covering a diverse range of indoor and outdoor scenes with complex spatial layouts and rich semantic annotations. We evaluate TailorSeg and SoTA methods on two variants of this dataset, A-847 and A-150, which contain 847 and 150 classes, respectively. 
+
+Pascal-Context. Pascal-Context serves as a challenging dataset providing rich contextual information for natural envi-ronments. For zero-shot evaluation, it is divided into the PC-59 and the PC-459 benchmarks of varying complexity. PC-59 features 59 high-frequency classes, while PC-459 consists of 459 classes. 
+
+Pascal-VOC. Pascal-VOC contains 20 foreground object classes and 1 background class. We use its validation split of 1449 images to evaluate all methods excluding the background class, forming the PAS-20 benchmark. Furthermore, we assign the background class to pixels predicted as PC-59 categories that are not in PAS-20 following [36], which leads to the PAS-21 benchmark. 13 
+
+II. N ETWORK ARCHITECTURE 
+
+We further describe four main components of our network architecture: VLMs and VFMs, the mask generator, the in-vocabulary classifier, and the out-of-vocabulary classifier. 
+
+VLMs and VFMs. We utilize ConvNeXt-B and ConvNeXt-L [9] as our vision-language models (VLMs) and employ DINOv2 ViT-B/16 and ViT-L/14 [35] as our vision foundation models (VFMs) for base and large configurations, respectively. Specifically, a frozen CLIP text encoder (CLIP-T) is utilized to generate text embeddings for subsequent classification. Meanwhile, a CLIP vision encoder (CLIP-V) produces ageometric-context feature pyramid FG. In addition, the visual features produced by the VFM are integrated with the het-erogeneous feature pyramid in the boundary-aware attention constraint (BAAC) module to enhance boundary perception while preserving vision-language alignment. 
+
+Mask Generator. We follow Mask2Former [56] to con-struct our class-agnostic mask generator, utilizing a multi-scale pixel decoder and a transformer decoder equipped with 100 learnable mask queries. Specifically, the heterogeneous feature pyramid FH from our BAAC module is fed into the transformer decoder. Each layer of the decoder sequentially refines the mask queries by passing them through a masked-attention module, a self-attention mechanism, and a feed-forward network (FFN). By facilitating the interaction between masked queries and local geometric cues, this architecture effectively preserves the semantically aligned context features while enhancing fine-grained boundary perception. To ensure precise supervision during training, we employ the Hungarian matching algorithm [57] to establish an optimal one-to-one correspondence between the generated mask proposals and ground-truth annotations, thereby enhancing the segmentation performance on novel classes. 
+
+In-Vocabulary Classifier. The in-vocabulary classifier pro-duces classification logits from mask queries and text em-beddings, which are then calibrated by the frequency-aware temperature scaler (FATS) and scale-aware temperature scaler (SATS) modules. The FATS module performs frequency-aware calibration on the logit scale according to class-wise frequency, thereby suppressing the excessive confidence of head classes and boosting responses of tail classes. Meanwhile, the SATS module adaptively calibrates the classification confi-dence based on the scale of the target class, mitigating the issue where small-scale objects are often neglected and blended into the background due to weak activation responses. In this work, calibration does not refer to probabilistic calibration of confidence estimates. Therefore, the analyses in this work mainly focus on class-frequency statistics and temperature values rather than ECE or reliability-based metrics. 
+
+Out-of-Vocabulary Classifier. Since the model is trained on a limited number of classes, relying solely on an in-vocabulary classifier inevitably limits its generalization ability to rare and novel classes. To overcome this, we incorporate an out-of-vocabulary classifier that leverages the inherent zero-shot generalization capabilities of CLIP to identify unseen or rare classes. Specifically, this out-of-vocabulary branch performs mask pooling on the CLIP visual features, which are then matched with the text embeddings via matrix multiplication to produce the out-of-vocabulary logits. This classifier effec-tively maintains CLIP’s native zero-shot generalization ability, enabling the framework to recognize rare or unseen classes in diverse real-world scenarios. III. A DDITIONAL EXPERIMENTAL RESULTS 
+
+A. Implementation Details 
+
+We provide comprehensive implementation details of our proposed TailorSeg , including training strategy and data augmentation, which complement the discussions in Sect. IV-A of the main text. 
+
+Training Strategy. We utilize the AdamW optimizer [58] with a polynomial learning rate decay strategy throughout our training process. The momentum and weight decay parameters are set to 0.9 and 2 × 10 −5, respectively. The initial base learning rate is set to 1 × 10 −4. To facilitate stable fine-tuning of the pretrained backbones, we additionally apply a learning rate multiplier of 0.1 to their trainable parameters. All trainable parameters follow the same polynomial decay schedule with a power of 0.9. 
+
+Data Augmentation. During training, each input image is first resized so that its shorter side is 384 pixels, followed by a crop to a fixed spatial resolution of 384 × 384. We also apply color jittering with a probability of 0.5, which increases the diversity of input images by changing the color channels of the image. In addition, horizontal flipping, which changes images symmetrically from left to right, is employed to enhance TailorSeg ’s generalization ability in diverse sce-narios. Collectively, these augmentation strategies can improve 
+
+TailorSeg ’s robustness to variations in scale, appearance, and spatial layout. 
+
+B. Details of Offline Depth Map Generation Pipeline and Efficiency 
+
+To obtain high-quality geometric cues, we use a frozen DINOv2 ViT-B/16 [35] model with the official pretrained heads to generate dense depth maps. Specifically, the frozen DINOv2 encoder and the DPT decoder [59] predict a depth map for each RGB image. Each prediction is then resized to match the resolution of the corresponding RGB image and stored as a geometric input to our proposed TailorSeg . All of the depth maps are generated in advance before training and testing. To further demonstrate its high efficiency, we provide a detailed efficiency analysis of the offline depth generation pipeline. As shown in Table I, the pipeline requires an average of 74.58 ms to generate a depth map, leading to an end-to-end FPS of 13.38 images/s. The depth generation stage costs the most time, accounting for 47.45 ms per image and reaching a GPU inference FPS of 21.08 images/s. These results indicate that depth maps can be generated efficiently with limited memory consumption through the DINOv2 encoder and the DPT decoder. 
+
+C. Analysis of Module-wise Complexity and Inference Effi-ciency 
+
+As shown in Table II, we analyze the computational ef-ficiency of TailorSeg in terms of the numbers of total 14 
+
+TABLE I EFFICIENCY OF OFFLINE DEPTH MAP GENERATION PIPELINE ON THE A-150 [1] DATASET . T HE DEPTH MAP IS GENERATED WITH A BATCH SIZE OF ONE AND 20 WARM -UP ITERATIONS .
+
+Per-image Latency 
+
+Processing Stage Time (ms) Processing Stage Time (ms) Image decoding 1.42 Resizing/normalization 0.49 Input preprocessing 15.11 PNG encoding/writing 9.08 CPU-to-GPU transfer 0.73 Framework/control flow 0.31 Depth generation 47.45 End-to-end generation 74.58 Overall Generation Efficiency 
+
+Efficiency Metric Value Efficiency Metric Value Generation time per image (ms) 74.58 Peak allocated GPU memory (GB) 1.87 GPU inference FPS (images/s) 21.08 Peak reserved GPU memory (GB) 2.43 End-to-end FPS (images/s) 13.38 
+
+TABLE II MODULE -WISE COMPLEXITY AND INFERENCE EFFICIENCY UNDER THE BASE AND LARGE CONFIGURATIONS OF OUR PROPOSED TailorSeg . A LL MEASUREMENTS ARE OBTAINED USING A CROP SIZE OF 384 × 384 AND A BATCH SIZE OF ONE ON THE A-150 [1] DATASET . C ONTENT -D EPENDENT 
+
+TRANSFER IS THE ORIGINAL MODULE IN MAFT-P LUS [2]. 
+
+Module-wise Complexity 
+
+Base Configuration Large Configuration Module Params (M) Trainable (M) FLOPs (G) Params (M) Trainable (M) FLOPs (G) CLIP-V 88.22 88.22 90.85 199.78 199.78 204.11 CLIP-T 91.16 0.00 0.00 152.00 0.00 0.00 Mask Generator 20.30 20.30 53.86 20.56 20.56 55.36 In-Vocabulary Classifier 0.36 0.36 5.96 0.40 0.40 6.13 Out-of-Vocabulary Classifier - Content-Dependent Transfer 2.05 2.05 1.38 2.96 2.96 1.95 Depth CLIP-V 88.22 88.22 90.85 199.78 199.78 204.11 BAAC.VFM 85.94 0.00 111.07 303.88 0.00 382.41 BAAC.Interactor 27.39 27.39 36.12 51.76 51.76 65.72 FATS 0.10 0.10 0.04 0.12 0.12 0.05 SATS 0.00 0.00 0.01 0.00 0.00 0.01 
+
+Total 403.74 226.64 390.14 931.24 475.36 919.85 Inference Efficiency 
+
+Metric Base Configuration Large Configuration Latency (ms/image) 82.85 106.16 FPS 12.07 9.42 Peak Allocated Memory (GB) 3.05 5.73 Peak Reserved Memory (GB) 3.47 6.43 
+
+and trainable parameters, FLOPs, inference latency, FPS, and memory consumption. The first five rows correspond to the original modules of the baseline model, while those below are additional modules introduced by TailorSeg . Most of the additional computational cost comes from the depth CLIP-V and the BAAC module due to the VFM and the Interactor. For deployment in resource-constrained environments, this compu-tational cost can be reduced by using a lower input resolution and selecting a smaller VFM for BAAC, as discussed in Sect. III-D. In contrast, FATS and SATS are lightweight, with SATS introducing no additional parameters and requiring only 0.01 GFLOPs. These results demonstrate that TailorSeg achieves superior performance while maintaining a favorable balance between model capacity and computational efficiency during both training and inference. 
+
+D. Evaluations of TailorSeg under Different VFMs and Input Resolutions 
+
+To demonstrate the robustness of TailorSeg , we further evaluate TailorSeg using BEiTv2 [60] as our VFM. As 15 
+
+TABLE III COMPARISONS OF A DIFFERENT VFM UNDER THE BASE AND LARGE CONFIGURATIONS ON THE A-150 [1] AND PAS-20 [49] DATASETS . W EVARY ONLY THE VFM WHILE KEEPING OTHER SETTINGS UNCHANGED .             
+
+> A-150 PAS-20 VFM Base Large Base Large DINOv2 35.8 37.7 95.6 95.9
+> BEiTv2 35.5 37.7 95.5 95.8
+
+TABLE IV EVALUATIONS OF TailorSeg UNDER DIFFERENT INPUT RESOLUTIONS ON THE A-150 [1] DATASET . W E USE DINO V2 [35] AS OUR VFM DURING EVALUATIONS AND VARY ONLY THE RESOLUTION OF THE RESIZED IMAGE WHILE KEEPING OTHER SETTINGS UNCHANGED .                                
+
+> Input mIoU (%) FPS Peak Memory Configuration Resolution ↑↑(GB) ↓
+> Base
+> 320 ×320 34.47 11.39 3.39
+> 384 ×384 34.57 11.23 3.39
+> 512 ×512 35.51 7.90 4.89
+> 640 ×640 35.89 5.35 4.92 Large
+> 320 ×320 34.50 9.76 6.29
+> 384 ×384 34.88 9.70 6.29
+> 512 ×512 36.17 5.38 7.85
+> 640 ×640 36.84 5.21 7.86
+
+presented in Table III, TailorSeg consistently improves per-formance across different VFM pre-trained weights, indicating that its performance gains are not tied to a specific VFM initialization. Subsequently, we investigate the effect of input image resolutions using DINOv2 [35] while keeping all other settings unchanged. As shown in Table IV, both configurations achieve the best performance at a resolution of 640 × 640 .This result suggests that the performance gains are consistent across different resolutions. However, increasing the input resolution also reduces inference speed and increases memory consumption, which highlights the balance between segmen-tation performance and inference efficiency. Overall, these results, together with those obtained using different VFMs, demonstrate that the performance gains of TailorSeg are not specific to a particular VFM or input resolution. 
+
+E. Analysis of Performance Gains from Geometric Cues and DINOv2 Features 
+
+We further analyze whether the performance gains of 
+
+TailorSeg mainly stem from the features extracted from DINOv2 [35] or the introduced geometric cues, as shown in Table IV on page 7 of the main text. As presented in Table V, we also provide a detailed version. Adding DI-NOv2 features improves the baseline performance by 0.4% in mIoU, indicating that the stronger feature representation of DINOv2 provides a solid foundation for open-vocabulary segmentation. Subsequently, adding each prior individually yields an additional 0.2% improvement, and further equipping 
+
+TABLE V ANALYSIS OF PERFORMANCE GAINS FROM DINO V2 FEATURES AND GEOMETRIC CUES ON THE A-150 [1] DATASET . A LL VARIANTS ARE TRAINED FOR 20K ITERATIONS .               
+
+> Variation DINOv2 Features Boundary Prior Distance Prior A-150 Baseline 31.6 + DINOv2 ✓32.0 + Geometric Cues ✓✓✓32.7
+> w/o Boundary Prior ✓✓32.2 w/o Distance Prior ✓✓32.2
+
+TABLE VI DIFFERENT CONTRIBUTION SETTINGS FOR THE IN -VOCABULARY AND OUT -OF -VOCABULARY CLASSIFIERS UNDER THE LARGE CONFIGURATION ACROSS VARIOUS BENCHMARKS . T HE HIGHLIGHTED ROW DENOTES OUR FINAL SETTING .                                     
+
+> Contribution Settings Zero-Shot Evaluation Out-vocab. In-vocab. A-847 PC-459 A-150 PC-59 PAS-20 0.9 0.1 15.7 20.8 36.2 59.5 96.4 0.8 0.2 15.8 21.9 37.7 60.2 95.9 0.7 0.3 15.2 22.2 36.8 60.2 96.0 0.6 0.4 14.7 21.5 35.5 60.2 96.1 0.5 0.5 14.1 20.1 34.1 60.2 95.9
+
+the model with all priors achieves the best performance of 32.7% in mIoU. These results suggest that while DINOv2 fea-tures contribute to the performance improvement, substantial gains mainly come from the introduced geometric cues and geometry calibration. 
+
+F. Contributions of In-Vocabulary and Out-of-Vocabulary Classifiers 
+
+We analyze the relative contributions of the in-vocabulary and out-of-vocabulary classifiers as presented in Table VI. Specifically, we adopt the arithmetic ensemble method through a linear combination of the predictions from the two clas-sifiers. Assigning a relatively larger contribution to the out-of-vocabulary classifier generally improves performance on the A-847 and A-150 [1] datasets. In particular, the high-lighted setting, which assigns a contribution of 0.8 to the out-of-vocabulary classifier, achieves the best results on the A-847 and A-150 datasets. Moreover, TailorSeg ties for the best performance on the PC-59 [48] dataset, while re-maining competitive on the PC-459 [48] and PAS-20 [49] datasets. Although TailorSeg achieves the best performance on the PAS-20 dataset when the contribution of the out-of-vocabulary classifier is set to 0.9, this setting yields lower performance on the other benchmarks. Consequently, we as-sign contributions of 0.8 and 0.2 to the out-of-vocabulary and in-vocabulary classifiers, respectively. By predicting class-specific frequency-aware temperatures, FATS adaptively cali-brates the in-vocabulary logits to improve confidence balance across semantic classes, which are subsequently fused with 16 
+
+TABLE VII COMPREHENSIVE COMPARISONS WITH STATE -OF -THE -ART METHODS ACROSS MULTIPLE BENCHMARKS . * INDICATES THAT WE RETRAIN THE MODEL ACCORDING TO THE OFFICIAL CODE FOR FAIR COMPARISONS . † DENOTES THE RETRAINED VERSION OF THE MODEL ON THE FULL COCO-S TUFF [24] 
+
+> DATASET
+
+. “LN” DENOTES THE LOCALIZED NARRATIVES [38] DATASET .
+
+Model VLM Training Dataset Additional Dataset A-847 PC-459 A-150 PC-59 PAS-20 PAS-21 SPNet [CVPR’19] [61] - PASCAL VOC ✗ - - - 24.3 18.3 -ZS3Net [NeurIPS’19] [62] - PASCAL VOC ✗ - - - 19.4 38.3 -LSeg [ICLR’22] [39] ViT-B PASCAL VOC-15 ✗ - - - - 47.4 -LSeg+ [ECCV’22] [36] ALIGN COCO-Stuff ✗ 2.5 5.2 13.0 36.0 - 59.0 SimSeg* [ECCV’22] [41] ViT-B COCO-Stuff ✗ 6.9 9.7 21.1 51.9 91.8 -GroupViT [CVPR’22] [63] ViT-S GCC+YFCC ✗ 4.3 4.9 10.6 25.9 50.7 -ZegFormer [CVPR’22] [40] ViT-B COCO-Stuff-156 ✗ 4.9 9.1 16.9 42.8 86.2 62.7 ZegFormer † [CVPR’22] [40] ViT-B COCO-Stuff ✗ 5.6 10.4 18.0 45.5 89.5 65.5 ZSseg [ECCV’22] [41] ViT-B COCO-Stuff ✗ 7.0 - 20.5 47.7 88.4 -OpenSeg [ECCV’22] [36] ALIGN COCO Panoptic+LN ✓ 4.4 7.9 17.5 40.1 - 63.8 OVSeg [CVPR’23] [37] ViT-B COCO-Stuff ✓ 7.1 11.0 24.8 53.3 92.6 -ZegCLIP [CVPR’23] [42] ViT-B COCO-Stuff-156 ✗ - - - 41.2 93.6 -SAN [CVPR’23] [34] ViT-B COCO-Stuff ✗ 10.1 12.6 27.5 53.8 94.0 -DeOP [ICCV’23] [64] ViT-B COCO-Stuff-156 ✗ 7.1 9.4 22.9 48.8 91.7 -PACL [CVPR’23] [65] ViT-B GCC+YFCC ✗ - - 31.4 50.1 72.3 -SED [CVPR’24] [29] ViT-B COCO-Stuff ✗ 11.4 18.6 31.6 57.3 94.4 -EBSeg [CVPR’24] [26] ViT-B COCO-Stuff ✗ 11.1 17.3 30.0 56.7 94.6 -CAT-Seg [CVPR’24] [30] ViT-B COCO-Stuff ✗ 12.0 19.0 31.8 57.5 94.6 77.3 MAFT-Plus [ECCV’24] [2] ConvNeXt-B COCO-Stuff ✗ 13.2 14.2 33.6 55.9 93.9 -EOV-Seg (S) [AAAI’25] [13] ResNet50 COCO Panoptic ✗ 6.6 11.5 21.9 46.0 87.2 -EOV-Seg (M) [AAAI’25] [13] ResNet50x4 COCO Panoptic ✗ 7.8 12.2 25.5 51.8 91.2 -ELSE-Net [AAAI’25] [43] ViT-B COCO-Stuff ✗ 10.3 - 27.9 54.3 95.1 -OPMapper [NeurIPS’25] [44] ViT-B COCO-Stuff ✗ - - 31.3 56.2 94.0 74.8 
+
+TailorSeg (ours) ConvNeXt-B COCO-Stuff ✗ 14.4 19.7 35.8 59.1 95.6 82.4 
+
+LSeg [ICLR’22] [39] ViT-L PASCAL VOC-15 ✗ - - - - 52.3 -OpenSeg [ECCV’22] [36] ALIGN COCO Panoptic+LN ✓ 8.1 11.5 26.4 44.8 70.2 -SimSeg* [ECCV’22] [41] ViT-L COCO-Stuff ✗ 7.1 10.2 21.7 52.2 92.3 -OVSeg [CVPR’23] [37] ViT-L COCO-Stuff ✓ 9.0 12.4 29.6 55.7 94.5 -ODISE [CVPR’23] [45] ViT-L COCO-Stuff ✗ 11.1 14.5 29.9 57.3 - -HIPIE [NeurIPS’23] [66] BERT-B COCO Panoptic ✓ - - 29.0 59.3 - 83.3 FC-CLIP [NeurIPS’23] [19] ConvNeXt-L COCO Panoptic ✗ 14.8 18.2 34.1 58.4 95.4 81.8 SAN [CVPR’23] [34] ViT-L COCO-Stuff ✗ 12.4 15.7 32.1 57.7 94.6 -MAFT [NeurIPS’23] [46] ViT-L COCO-Stuff ✗ 12.7 16.2 33.0 59.0 92.1 -MAFT-Plus [ECCV’24] [2] ConvNeXt-L COCO-Stuff ✗ 15.1 21.6 36.1 59.4 96.5 -EOV-Seg (L) [AAAI’25] [13] ConvNeXt-L COCO Panoptic ✗ 12.8 16.8 32.1 56.9 94.8 -
+
+TailorSeg (ours) ConvNeXt-L COCO-Stuff ✗ 15.8 21.9 37.7 60.2 95.9 84.1 
+
+the out-of-vocabulary logits to produce the final segmentation map. This analysis further indicates that the predictions from the two classifiers should be balanced to preserve both closed-set recognition and open-set generalization. 
+
+G. Comprehensive Comparisons with State-of-The-Art Meth-ods 
+
+Due to space limitations in the main text, we present an ex-tended comparison with state-of-the-art methods in Table VII. These comprehensive results further indicate that TailorSeg 
+
+exhibits superior performance across the majority of evalua-tion benchmarks, demonstrating its exceptional capabilities in open-vocabulary segmentation tasks. 
+
+H. Details of Different Class Frequency and Performance 
+
+Tables VIII, IX, X and XI detail the empirical frequen-cies computed across the test set of the A-150 [1] dataset, alongside the corresponding frequency temperatures and MLP 17 
+
+TABLE VIII FREQUENCY AND MLP TEMPERATURE STATISTICS FOR HEAD CLASSES .
+
+Class person palm tree tree grass plate building sky road sidewalk bed 
+
+Frequency 0.101 0.055 0.055 0.040 0.029 0.029 0.023 0.023 0.021 0.011 Freq. Temp. 4.000 3.225 3.225 2.859 2.543 2.538 2.325 2.314 2.228 1.741 MLP Temp. 0.773 1.224 1.007 3.190 0.922 1.906 1.439 2.427 3.678 0.733 Class table window fence ceiling cabinet earth floor chair door sofa 
+
+Frequency 0.010 0.010 0.009 0.008 0.008 0.007 0.006 0.006 0.006 0.006 Freq. Temp. 1.689 1.681 1.634 1.589 1.550 1.502 1.422 1.418 1.414 1.388 MLP Temp. 1.496 2.454 1.840 0.868 1.386 2.573 1.837 0.986 0.797 0.826 
+
+TABLE IX FREQUENCY AND MLP TEMPERATURE STATISTICS FOR MIDDLE CLASSES .
+
+Class sea sand river plant wall food mountain curtain rug water 
+
+Frequency 0.023 0.010 0.006 0.005 0.005 0.005 0.005 0.005 0.005 0.004 Freq. Temp. 2.331 1.699 1.361 1.351 1.334 1.325 1.315 1.291 1.264 1.226 MLP Temp. 1.155 1.516 0.902 2.181 2.264 1.198 0.933 1.995 1.677 0.972 Class refrigerator skyscraper airplane oven mirror toilet traffic light desk counter boat 
+
+Frequency 0.004 0.003 0.004 0.004 0.004 0.004 0.001 0.003 0.003 0.003 Freq. Temp. 1.213 1.021 1.192 1.187 1.169 1.144 0.268 1.099 1.091 1.086 MLP Temp. 0.250 1.001 0.250 0.250 0.955 0.965 0.250 0.250 0.995 0.250 
+
+TABLE X FREQUENCY AND MLP TEMPERATURE STATISTICS FOR TAIL CLASSES .
+
+Class rock shelf bench cup plant pots hill flower vase book animal 
+
+Frequency 0.003 0.003 0.004 0.003 0.003 0.002 0.002 0.002 0.002 0.002 Freq. Temp. 1.054 1.029 1.194 1.013 1.006 0.975 0.919 0.917 0.901 0.892 MLP Temp. 0.920 0.966 1.324 0.802 0.751 1.251 0.731 0.250 0.250 1.231 Class sink bicycle clock bottle bridge microwave blanket apparel towel pillow 
+
+Frequency 0.002 0.002 0.002 0.002 0.001 0.001 0.001 0.004 0.001 0.000 Freq. Temp. 0.890 0.887 0.842 0.832 0.791 0.298 0.287 1.141 0.256 0.250 MLP Temp. 0.250 0.250 0.250 0.277 1.085 0.250 0.924 2.480 1.172 0.250 
+
+TABLE XI MLP TEMPERATURE STATISTICS FOR UNSEEN CLASSES .
+
+Class signboard path runway case wardrobe poster dirt track pier painting sculpture 
+
+MLP Temp. 2.961 2.351 2.079 1.993 1.924 1.891 1.731 1.677 1.555 1.481 Class land coffee table bag booth field canopy ashcan step stage cushion 
+
+MLP Temp. 1.434 1.390 1.389 1.386 1.353 1.329 1.291 1.282 1.276 1.255 Class ottoman bar hovel tower awning lake flag countertop bathtub computer 
+
+MLP Temp. 1.243 1.243 1.230 1.212 1.150 1.147 1.139 1.105 1.103 1.070 Class basket column cradle seat stool armchair buffet stairway bookcase pedestal 
+
+MLP Temp. 1.010 0.992 0.939 0.933 0.908 0.902 0.891 0.870 0.799 0.795 
+
+temperatures derived using our proposed FATS module in Sect. III-B of the main text. It is worth noting that the empirical class-frequency vector used by the FATS module is computed exclusively from the COCO-Stuff [24] training split. No annotations or class-frequency statistics from ADE20K [1], Pascal-Context [48], or Pascal-VOC [49] are used during FATS training or hyper-parameter selection. Here, G(·) denotes the temperature prediction network implemented as a lightweight MLP. Specifically, we partition classes into head, middle, and tail groups according to class frequency using a uniform tertile split. Table XI reports the MLP-inferred temperatures for unseen classes. Since these zero-shot classes are absent 18 
+
+TABLE XII PER -CLASS IOU STATISTICS OF OUR PROPOSED TailorSeg ON SELECTED CLASSES OF THE A-150 [1] DATASET .
+
+Class wall sky floor tree ceiling road bed window-pane grass cabinet 
+
+IoU(ours) 71.8 93.4 54.0 72.8 79.7 78.0 82.4 42.7 63.7 58.5 IoU(baseline) 72.1 93.3 53.6 71.8 79.4 76.4 81.5 42.8 59.8 57.4 Class sidewalk person earth door table mountain plant curtain chair car 
+
+IoU(ours) 52.4 77.4 1.2 34.2 48.8 42.0 51.5 63.4 54.8 76.6 IoU(baseline) 51.3 74.2 0.7 34.2 48.0 43.7 49.8 65.0 51.7 74.0 Class water painting sofa shelf house exterior sea mirror rug field armchair 
+
+IoU(ours) 7.1 60.1 67.2 37.6 25.2 49.5 60.0 19.3 13.5 44.1 IoU(baseline) 6.1 46.8 68.9 38.5 27.3 48.6 59.5 19.6 9.0 36.7 Class seat fence wardrobe lamp railing cushion pedestal refrigerator sign-board chest of drawers 
+
+IoU(ours) 45.5 37.9 26.2 56.2 30.1 26.1 0.2 61.5 20.7 29.2 IoU(baseline) 43.8 34.5 11.9 56.3 23.4 24.5 0.0 55.4 17.9 31.1 Class counter sand sky-scraper fireplace box path runway pillow screen door river 
+
+IoU(ours) 26.1 55.9 28.9 42.0 15.7 12.9 55.8 1.0 43.6 12.3 IoU(baseline) 18.8 53.2 28.7 23.2 18.4 11.8 29.8 1.8 26.6 9.7 Class bookcase window screen coffee table toilet flower bench stove countertop palm tree kitchen island 
+
+IoU(ours) 10.6 6.9 54.8 86.3 35.8 42.6 58.4 25.2 38.1 22.1 IoU(baseline) 7.6 5.6 44.6 84.3 31.3 34.4 36.4 23.6 30.2 16.4 Class computer swivel chair bar arcade machine hovel bus towel light bulb truck television receiver 
+
+IoU(ours) 30.1 2.2 7.1 47.9 25.7 50.8 55.3 30.4 30.8 58.8 IoU(baseline) 24.7 0.0 4.6 20.3 24.2 36.2 52.3 29.6 19.0 52.5 Class awning street-light chandelier booth dirt track apparel land bannister escalator bottle 
+
+IoU(ours) 11.0 10.0 51.5 20.6 0.5 11.0 2.3 10.9 45.2 27.1 IoU(baseline) 9.0 4.4 50.3 15.6 0.4 7.6 0.0 7.3 36.4 29.2 Class buffet stage fountain washer stool barrel basket tent bag minibike 
+
+IoU(ours) 0.2 10.4 24.5 69.8 26.0 21.0 39.8 89.7 22.2 73.1 IoU(baseline) 0.1 5.4 1.3 70.0 22.5 20.0 30.2 87.7 19.4 74.7 Class oven food step tank trade name microwave plant pots lake blanket sculpture 
+
+IoU(ours) 22.2 48.9 0.1 40.5 6.8 80.2 34.4 8.8 3.2 26.3 IoU(baseline) 17.8 44.1 0.0 30.1 0.7 80.1 35.2 3.1 3.2 19.0 Class sconce tray ashcan crt screen plate monitor bulletin board shower radiator clock 
+
+IoU(ours) 15.1 1.4 38.4 0.5 29.3 6.7 15.7 0.8 61.9 26.5 IoU(baseline) 13.2 0.3 29.1 0.5 2.3 5.2 15.3 0.4 52.7 27.3 
+
+from the training split, their empirical frequencies cannot be computed, making frequency-derived temperature estimation infeasible. As theoretically motivated in Sect. III-B of the main text, the MLP predicts higher temperatures for high-frequency classes than for low-frequency classes, validating its ability to suppress head-class overconfidence. Furthermore, Tables XI and XII show that our MLP-based temperature formulation substantially improves performance over the baseline on un-seen classes such as “runway”, “painting”, and “stage”. These robust zero-shot improvements demonstrate the effectiveness of our frequency-aware temperature scaling mechanism. 
+
+I. Details of Different Class Scales 
+
+As shown in Table XIII, the COCO [24] training set exhibits a highly imbalanced pixel-level class distribution. A quantitative analysis reveals a severe scale difference: the cumulative pixel count of the dominant head class surpasses that of the rarest tail class by a staggering factor of 2,667. In 19 
+
+TABLE XIII PIXEL COUNT STATISTICS FOR COCO [24] CLASSES . P IXEL COUNTS ARE REPORTED IN MILLIONS (M). 
+
+Class Pixel Counts Class Pixel Counts Class Pixel Counts Class Pixel Counts Class Pixel Counts person 2933.6 laptop 122.9 banana 86.6 clock 41.4 tennis racket 18.9 dining table 1094.2 refrigerator 121.5 cow 85.3 apple 39.8 remote 18.3 bed 324.2 sandwich 120.9 potted plant 80.2 surfboard 38.1 knife 15.7 pizza 268.1 oven 115.4 book 76.4 handbag 36.2 fork 11.9 bowl 244.2 bench 113.9 donut 69.0 stop sign 35.0 snowboard 11.7 bus 244.1 horse 113.1 broccoli 68.4 fire hydrant 35.0 scissors 11.6 train 241.0 television receiver 111.5 sheep 65.0 cell phone 34.9 spoon 10.5 chair 218.8 teddy bear 105.0 bottle 63.9 backpack 33.4 frisbee 10.0 car 203.3 suitcase 104.0 bear 57.4 wine glass 33.2 skis 9.9 cat 202.5 airplane 103.6 vase 57.0 microwave 29.9 mouse 7.2 truck 200.7 zebra 103.1 sink 55.5 carrot 28.9 baseball glove 6.5 couch 193.4 giraffe 102.7 bird 54.0 tie 26.0 toothbrush 6.0 motorcycle 156.5 toilet 99.5 bicycle 52.7 kite 23.5 sports ball 5.2 elephant 151.9 umbrella 97.1 orange 50.2 parking meter 21.9 baseball bat 4.7 dog 148.7 cup 95.5 hot dog 48.1 traffic light 21.7 toaster 2.0 cake 133.6 boat 88.1 keyboard 45.2 skateboard 20.0 hair drier 1.1 
+
+TABLE XIV SENSITIVITY ANALYSIS TRAINED FOR 20K ITERATIONS ON THE HYPER -PARAMETER β OF THE BOUNDARY -AWARE BIAS . 
+
+> β
+
+A-847 PC-459 A-150 PC-59 PAS-20 0.5 13.2 13.0 32.3 54.7 94.9 1.0 13.3 13.0 31.9 54.9 94.7 1.5 13.5 13.4 32.4 54.9 94.9 
+
+2.0 13.1 13.2 32.1 54.9 94.7 2.5 13.1 13.0 32.2 54.8 94.8 
+
+dense prediction tasks such as OVS, such severe scale imbal-ance inevitably distorts the optimization landscape, allowing majority classes to dominate feature learning and suppress the representations of minority classes. This extreme scale ratio directly highlights the critical scale-related vulnerabilities that our proposed SATS module in Sect. III-C of the main text aims to address. 
+
+J. Analysis of the Sensitivity of Hyper-Parameters 
+
+As shown in Table XIV, we also investigate the sensitivity of the hyper-parameter β that we utilize in scaling the boundary-aware attention bias, as mentioned in Sect. III-D of the main mIoU (%) Batch Size 
+
+Fig. 1. Impact of training batch size on segmentation performance. All variants are trained for 20K iterations. 
+
+text. Compared to the unscaled configuration where β = 1 .0,setting the scaling factor β to 1.5 yields consistent perfor-mance gains across major benchmarks. It is also worth noting that this optimal configuration achieves an improvement of 0.5% in mIoU on the A-150 [1] dataset. However, excessively large scaling factors, such as 2.0 or 2.5, negatively impact the model, leading to a performance drop of 0.4% in mIoU on the 20                                            
+
+> TABLE XV AN EXTENDED COMPONENT -WISE ABLATION STUDY OF THREE INDEPENDENT RUNS ON THE A-150 [1] DATASET .±STD DENOTES THE STANDARD DEVIATION ACROSS THREE RUNS .
+> FATS SATS BAAC mIoU Mean ±Std
+> 33.47 33.71 33.59 33 .59 ±0.12
+> ✓34.92 35.18 34.97 35 .02 ±0.14
+> ✓35.11 34.86 35.06 35 .01 ±0.13
+> ✓34.72 34.95 35.00 34 .89 ±0.15
+> ✓✓35.16 35.46 35.31 35 .31 ±0.15
+> ✓✓35.49 35.23 35.20 35 .31 ±0.16
+> ✓✓35.28 35.39 35.57 35 .41 ±0.15
+> ✓✓✓35.67 35.99 35.76 35.81 ±0.17
+
+A-847 [1] dataset. These results underscore the necessity of appropriate bias scaling. While applying a scaling parameter to the raw attention bias outperforms the unscaled configuration, carefully scaling this hyper-parameter is crucial to prevent subsequent performance degradation. Consequently, we adopt 
+
+β = 1 .5 as the default setting for our proposed TailorSeg .
+
+K. Analysis of the Impact of Various Batch Sizes 
+
+To fully investigate the impact of various training batch sizes on model performance, we conduct a comprehensive analysis on the A-150 [1] dataset. The quantitative results, as detailed in Fig. 1, reveal a positive correlation between batch size and mIoU scores, with larger batch configurations yielding steady performance gains. Notably, when the batch size is set to 8, 
+
+TailorSeg achieves a superior performance of 34.0% in terms of mIoU. This phenomenon can be attributed to the faster convergence rate facilitated by larger training batch sizes. 
+
+L. Statistical Significance Analysis of Component-Wise Abla-tions 
+
+To assess the statistical reliability of the component-wise ablations, we conduct three independent runs on the A-150 [1] dataset and report the mean mIoU along with the standard deviation, as shown in Table XV. The baseline achieves an mIoU of 33 .6±0.12 , indicating limited OVS performance. When FATS, SATS, and BAAC are applied individually, the mean mIoU improves to 35 .0±0.14 , 35 .0±0.13 , and 34 .9±0.15 ,respectively, demonstrating the consistent contribution of each component. Among the two-module combinations, the model equipped with SATS and BAAC achieves the best result of 
+
+35 .4±0.15 , suggesting strong complementarity between these two components. Notably, integrating all three modules yields the highest mIoU of 35 .8±0.17 , improving upon the baseline by 2.2 in mIoU while maintaining low variance. These results indicate that the proposed components provide complementary benefits and consistently improve segmentation performance. 没有明显边界 额外的分割 相似形状 
+
+Annotation Differences (a)  
+
+> RGB Image Ground Truth
+> Baseline
+
+Category Ambiguity (b)      
+
+> RGB Image Ground Truth (chest of dr
+> Baseline TailorSeg (Ours)
+> TailorSeg (Ours)
+> Fig. 2. Failure cases under annotation differences and category ambiguity. (a) Differences in annotation granularity. (b) Category ambiguity among semantically related class names.
+
+IV. A DDITIONAL QUALITATIVE RESULTS 
+
+A. Failure Cases 
+
+Although TailorSeg demonstrates robust generalization across diverse benchmarks, its evaluation can still be affected by benchmark-specific differences in annotation granularity and category ambiguity. Different benchmarks may describe similar visual regions at different semantic levels. When both coarse and fine-grained categories exist, models cannot readily infer the annotation granularity required by a particular benchmark, making it difficult to determine whether a region should be predicted as a complete object or divided into finer-grained semantic regions. As illustrated in Fig. 2(a), the ground truth assigns the entire facade to the coarse category “building”, whereas TailorSeg decomposes it into “house exterior”, “windowpane”, “railing”, and “door”. Although these predictions preserve meaningful object boundaries, their granularity differs from that of the ground truth and they are therefore regarded as incorrect. Beyond annotation gran-21 RGB Image (a) Depth Image (b) (c) (d) 699   
+
+> Fig. 3. Additional qualitative comparisons of prediction probabilities. (a) and (c) denote TailorSeg ’s results, while (b) and (d) stand for results of the baseline model. Red and blue colors correspond to the high and low probabilities of predictions. White dashed boxes highlight areas of notable improvement.
+
+ularity, category ambiguity also arises among semantically related labels, such as “chest of drawers”, “wardrobe”, and “cabinet”. As illustrated in Fig. 2(b), categories such as “field”, “grass”, “plant”, and “hill” exhibit similar appearances. Both the baseline model and TailorSeg assign “grass” to a region annotated as “field” and produce additional fine-grained regions. Because the expected annotation granularity and category definitions are determined by each benchmark rather than by a particular model architecture, this limitation is common to all OVS models, which motivates the research on label calibration methods and evaluation protocols that account for semantically related categories and provide a more 22 -4.0 
+
+RGB Image Depth Image (a) (b) Ground Truth Temperature 
+
+-3.5 -3.0 -2.5 -2.0 -1.5 -1.0 -0.5 
+
+Fig. 4. Additional qualitative comparisons pertaining to semantic segmentation results between our proposed TailorSeg and the baseline model. (a) shows segmentation results produced by TailorSeg (Ours), while (b) denotes the corresponding results generated by the baseline model. We visualize frequency-aware temperatures generated by the FATS module in the third column using the color bar on the right. 
+
+comprehensive assessment of zero-shot generalization. 23 
+
+B. Prediction Probabilities Results 
+
+To further demonstrate the generalization ability of 
+
+TailorSeg in complex scenarios, we provide readers with qualitative visualizations of prediction probabilities. As illus-trated in the second row of Figs. 3(c) and (d), our proposed 
+
+TailorSeg produces accurate prediction probabilities of the unseen target class “streetlight” in the distance, whereas the baseline model fails to produce confident predictions. Due to the weak semantic signals of rare and small-scale objects, contextual features in the baseline are often absorbed into the background, resulting in inaccurate probability distributions. Moreover, TailorSeg yields a more precise probability dis-tribution within the target class, resulting in substantially more accurate boundaries. As shown in the fifth row of Figs. 3(a) and (b), compared with the baseline model, TailorSeg pro-duces more confident predictions for the target class “mirror”, further highlighting the importance of incorporating geometric cues to improve boundary precision. 
+
+C. OVS Prediction Results 
+
+As shown in Fig. 4, we present additional results of open-vocabulary segmentation. The right-side color bar denotes the class-wise frequency-aware temperatures produced by the FATS module. To further confirm the validity of our proposed FATS module, we include predicted frequency-aware temper-atures in the third column. It is evident that TailorSeg consistently outperforms the baseline model, which often struggles to overcome severe class imbalance and boundary ambiguity. This improvement is attributed to the combined utilization of FATS, SATS, and BAAC modules. Benefiting from the integration of semantic cues and geometric cues within the BAAC module in Sect. III-D of the main text, TailorSeg exhibits exceptional capa-bilities in boundary perception, as shown in Figs. 4 (a) and (b). Specifically, TailorSeg produces precise boundaries of the target class “chair” that closely align with the ground truth, whereas the baseline model only generates coarse boundaries. Notably, TailorSeg also achieves highly accurate predic-tions for tail classes, such as “towel” and “pillow”, owing to adaptive calibration of semantic confidence in the FATS module. Moreover, as observed in the first row of Fig. 4, the baseline model only yields coarse boundaries of the target class “painting”, while our model produces sharp boundaries that closely align with the ground truth. These results suggest that TailorSeg not only exhibits ex-ceptional performance in boundary precision, but also demon-strates robust generalization capabilities on tail, small-scale, and unseen classes, which complement our discussions in Sect. IV-D of the main text. V. A DDITIONAL CLARIFICATIONS 
+
+a) Why do MLP temperatures not strictly follow the ob-served class frequencies : The MLP learns a class-dependent mapping from text embeddings to temperatures, supervised by frequency-derived targets from the COCO-Stuff training set. Unlike directly assigning temperatures from empirical frequen-cies, this learned mapping enables temperature prediction for both seen and unseen classes. Its outputs are not constrained to strictly preserve the frequency ordering, particularly on target datasets whose class distributions may differ from the training distribution. Therefore, deviations for individual classes do not necessarily indicate an implementation error or negate the overall benefit of the learned mapping. As shown in Table III of the main text, the MLP-based design outperforms the raw-frequency and selective-frequency alternatives across all three evaluated benchmarks, demonstrating improved overall segmentation performance despite these class-wise deviations. 
+
+b) How does crop size differ from input image reso-lution : The 384 × 384 crop size refers to the spatial extent of each processing window, rather than the resolution of the complete test image. Image resizing and cropping therefore serve different purposes: resizing determines the image scale, whereas cropping determines the region processed within each sliding window. In the input-resolution study discussed in Sect. III-D, we vary the test-image resizing settings while keeping the crop size fixed at 384 × 384 . This experiment evaluates sensitivity to image scale under a fixed crop size. Its results should be distinguished from the main benchmark results obtained under their respective evaluation settings; matching mIoU values do not establish that two experiments use identical input resolutions. VI. B ROADER APPLICATIONS AND FUTURE DIRECTIONS 
+
+Our method advances open-vocabulary segmentation by reducing performance degradation on long-tailed and unseen categories, enabling robust scene parsing in safety-critical applications such as autonomous driving, disaster response, and robotic navigation. By improving the recognition of rare and small-scale objects, TailorSeg promotes more balanced semantic confidence and mitigates confidence collapse in tail classes. These findings provide a foundation for robust and broadly applicable OVS frameworks. Building on this foundation, our future work will explore extending TailorSeg 
+
+from a static image-level calibration framework to a dynamic and adaptive system for open-world scene parsing. Such a system could estimate the reliability of semantic and geometric cues, adapt the calibration strength to each input scene, and incorporate hierarchical calibration for semantically related categories and dynamic geometry calibration, thereby improv-ing robustness across complex scenarios.
