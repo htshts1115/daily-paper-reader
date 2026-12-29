@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-27</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-29</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 5 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 1 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>2</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>3</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-27 23:15:03 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-29 10:11:28 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日共筛出5篇论文并精读2篇，聚焦多模态与分割模型的物理锚定与几何深度估计。最值得关注的是《MulGeCa》（9.0分），它将零散语义表征锚定到物理实体，以及《GeoLayerLast》（8.0分）用几何引导实现单目“最后层”深度估计。普通读者可先读这两篇精读论文，再顺带浏览SAM3高频传输瓶颈与跨模态适配器的三篇速读论文以了解领域走向。</p>
+<p>今天速读 1 篇、精读 0 篇，聚焦动态场景的时序一致深度估计。最值得看的是它用“分段刚性运动平均”处理动态区域、缓解帧间深度抖动，属中等质量（6.0/10）的可借鉴思路。建议普通读者先看摘要与结果图，重点判断其刚性分段假设是否匹配你的实际场景。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">2 篇</strong>
+    <strong class="dpr-home-dashboard-count">0 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="MulGeCa: Anchoring Scattered Semantic Representations to Physical Entities">MulGeCa: Anchoring Scattered Semantic Representations to Physical Entities</span></li><li><span class="dpr-home-dashboard-paper-title" title="GeoLayerLast: Geometry-Guided Monocular Layer-Last Depth Estimation">GeoLayerLast: Geometry-Guided Monocular Layer-Last Depth Estimation</span></li></ul>
+<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span><span class="dpr-home-dashboard-tag">seg <strong>1</strong></span></div>
+
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">3 篇</strong>
+    <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Breaking the High-Frequency Transmission Bottleneck of SAM3 for Complex Scene Segmentation">Breaking the High-Frequency Transmission Bottleneck of SAM3 for Complex Scene Segmentation</span></li><li><span class="dpr-home-dashboard-paper-title" title="CMM-Adapter: Cross-Modal Mixture of Adapters for RGB-X Semantic Segmentation">CMM-Adapter: Cross-Modal Mixture of Adapters for RGB-X Semantic Segmentation</span></li><li><span class="dpr-home-dashboard-paper-title" title="AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3">AwSAM: One-Shot Vocabulary-Free Segmentation of Anything with SAM-3</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Inner PieceS: Temporally Consistent Depth for Dynamic Regions via Piecewise-Rigid Motion Averaging">Inner PieceS: Temporally Consistent Depth for Dynamic Regions via Piecewise-Rigid Motion Averaging</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">seg <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">mono-depth <strong>1</strong></span></div>
 </section>
 </div>
 
