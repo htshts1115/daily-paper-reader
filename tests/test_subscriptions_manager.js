@@ -539,6 +539,18 @@ async function testConferenceRetrievalDispatchesUnifiedConferencePairs() {
   assert.equal(calls[0].options.dispatchInputs.conference_pairs, 'ieee_sp:2026,iclr:2025,neurips:2024');
   assert.equal(calls[0].options.dispatchInputs.profile_tag, 'GENE');
 
+  assert.equal(calls[0].options.dispatchInputs.force_refresh, 'false');
+  const force = { checked: true };
+  global.document.getElementById = id => id === 'conference-force-refresh' ? force : null;
+  global.window.SubscriptionsSmartQuery.getProfilesForRun = () => [
+    { id: 'a', tag: 'a' }, { id: 'b', tag: 'b' }, { id: 'c', tag: 'c' },
+    { id: 'd', tag: 'd', paused: true }, { id: 'e', tag: 'e', temporary: true },
+  ];
+  assert.equal(await runQuickConferenceRetrieval(msgEl), true);
+  assert.equal(calls[1].options.dispatchInputs.profile_tag, 'a,b,c');
+  assert.equal(calls[1].options.dispatchInputs.force_refresh, 'true');
+  assert.equal(force.checked, false);
+  delete global.document.getElementById;
   global.window.DPRWorkflowRunner.runConferenceRetrieval = () => 'queued';
   global.window.DPRWorkflowRunner.getConferenceOffPeakLabel = () => '19:30';
   assert.equal(await runQuickConferenceRetrieval(msgEl), true);

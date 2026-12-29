@@ -76,22 +76,15 @@ class LocalDebugEnvTest(unittest.TestCase):
             self.assertNotIn("DEEPSEEK_API_KEY=old", text)
             self.assertNotIn("PUBLIC_RERANK_API_KEY=old-rerank", text)
 
-    def test_local_conference_command_skips_existing_topic_before_pipeline(self):
+    def test_local_conference_uses_incremental_runner(self):
         cmd = self.mod.build_command(
             "conference-retrieval",
             "conference-paper-retrieval.yml",
             {"conference": "ICML", "years": "2025", "profile_tag": "RL"},
         )
-        script = cmd[-1]
-
-        self.assertIn("export DPR_FILTER_PROFILE_TAG=\"$PROFILE_TAG\"", script)
-        self.assertIn("build_conference_topic_marker", script)
-        self.assertIn("已存在会议词条，跳过重复检索", script)
-        self.assertIn("src/conference_pipeline.py", script)
-        self.assertNotIn("\npython src/conference_sidebar.py", script)
-        self.assertIn(f"\n{self.mod.sys.executable} src/conference_sidebar.py", script)
-        self.assertLess(script.index("TOPIC_MARKER="), script.index("src/conference_pipeline.py"))
-        self.assertLess(script.index("grep -Fq \"$TOPIC_MARKER\""), script.index("src/conference_pipeline.py"))
+        self.assertEqual(cmd[1:3], ["src/conference_batches.py", "--inputs"])
+        self.assertIn('"profile_tag": "RL"', cmd[-1])
+        self.assertNotIn("--publish", cmd)
 
 
 if __name__ == "__main__":

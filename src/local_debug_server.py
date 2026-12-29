@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import subprocess
 import sys
 import threading
@@ -272,87 +271,8 @@ def build_command(workflow_key: str, workflow_file: str, inputs: dict[str, str])
         return cmd
 
     if workflow_file == "conference-paper-retrieval.yml" or workflow_key == "conference-retrieval":
-        run_date = datetime.now(timezone.utc).strftime("%Y%m%d")
-        conference = str(inputs.get("conference") or "ICML")
-        years = str(inputs.get("years") or "2025")
-        conference_pairs = str(inputs.get("conference_pairs") or "")
-        profile_tag = str(inputs.get("profile_tag") or "")
-        pipeline_cmd = [
-            python,
-            "src/conference_pipeline.py",
-            "--conferences",
-            conference,
-            "--years",
-            years,
-            "--top-k",
-            str(inputs.get("top_k") or "50"),
-            "--rrf-top-n",
-            str(inputs.get("rrf_top_n") or "200"),
-            "--output-dir",
-            f"archive/{run_date}/filtered",
-            "--embedding-device",
-            "cpu",
-            "--embedding-batch-size",
-            "8",
-        ]
-        if conference_pairs:
-            pipeline_cmd.extend(["--conference-pairs", conference_pairs])
-        if as_bool(inputs.get("run_rerank"), True) or as_bool(inputs.get("run_llm_refine"), True):
-            pipeline_cmd.extend(["--run-rerank", "--rerank-device", "cpu", "--rerank-batch-size", "4"])
-        if as_bool(inputs.get("run_llm_refine"), True):
-            pipeline_cmd.extend(["--run-llm-refine", "--llm-min-star", str(inputs.get("llm_min_star") or "4"), "--llm-filter-concurrency", "2"])
-        script = "\n".join([
-            "set -euo pipefail",
-            (
-                f"TOKENS=$(CONFERENCE_INPUT={shlex.quote(conference)} "
-                f"YEARS_INPUT={shlex.quote(years)} "
-                f"CONFERENCE_PAIRS_INPUT={shlex.quote(conference_pairs)} "
-                f"{shlex.quote(python)} -c "
-                + shlex.quote(
-                    "import os, sys; "
-                    "sys.path.insert(0, 'src'); "
-                    "from conference_retrieval import build_years_token, parse_conference_pairs, parse_conferences, parse_years; "
-                    "pairs = parse_conference_pairs(os.environ.get('CONFERENCE_PAIRS_INPUT', '')); "
-                    "confs = []; years = []; "
-                    "[confs.append(c) for c, y in pairs if c not in confs]; "
-                    "[years.append(y) for c, y in pairs if y not in years]; "
-                    "confs = confs or parse_conferences(os.environ.get('CONFERENCE_INPUT', '')); "
-                    "years = years or parse_years(os.environ.get('YEARS_INPUT', '')); "
-                    "print('-'.join(confs)); "
-                    "print(build_years_token(years))"
-                )
-                + ")"
-            ),
-            "CONF_TOKEN=$(echo \"$TOKENS\" | sed -n '1p')",
-            "YEAR_TOKEN=$(echo \"$TOKENS\" | sed -n '2p')",
-            f"PROFILE_TAG={shlex.quote(profile_tag)}",
-            "export DPR_FILTER_PROFILE_TAG=\"$PROFILE_TAG\"",
-            (
-                "TOPIC_MARKER=$(CONF_TOKEN=\"$CONF_TOKEN\" YEAR_TOKEN=\"$YEAR_TOKEN\" "
-                "PROFILE_TAG=\"$DPR_FILTER_PROFILE_TAG\" "
-                f"{shlex.quote(python)} - <<'PY'\n"
-                "import os, sys\n"
-                "sys.path.insert(0, 'src')\n"
-                "from conference_sidebar import build_conference_topic_marker, topic_from_profile_tag\n"
-                "kind, label = topic_from_profile_tag(os.environ.get('PROFILE_TAG', ''))\n"
-                "print(build_conference_topic_marker(os.environ['CONF_TOKEN'], os.environ['YEAR_TOKEN'], kind, label))\n"
-                "PY\n"
-                ")"
-            ),
-            (
-                "if [ -f docs/_sidebar.md ] && grep -Fq \"$TOPIC_MARKER\" docs/_sidebar.md; then\n"
-                "  echo \"[INFO] 已存在会议词条，跳过重复检索：conference=${CONF_TOKEN}-${YEAR_TOKEN} profile=${DPR_FILTER_PROFILE_TAG:-General}\"\n"
-                "  exit 0\n"
-                "fi"
-            ),
-            " ".join(shlex.quote(part) for part in pipeline_cmd),
-            f"{shlex.quote(python)} src/conference_sidebar.py "
-            f"--result archive/{run_date}/rank/conference-${{CONF_TOKEN}}-${{YEAR_TOKEN}}.supabase.llm.json "
-            f"--result archive/{run_date}/rank/conference-${{CONF_TOKEN}}-${{YEAR_TOKEN}}.supabase.rerank.json "
-            f"--result archive/{run_date}/filtered/conference-${{CONF_TOKEN}}-${{YEAR_TOKEN}}.supabase.rrf.json "
-            "--sidebar docs/_sidebar.md",
-        ])
-        return ["bash", "-lc", script]
+        request = {"conference": "ICML", "years": "2025", **inputs}
+        return [python, "src/conference_batches.py", "--inputs", json.dumps(request)]
 
     if workflow_file == "reset-content.yml" or workflow_key == "reset-content":
         return [python, "-c", "import shutil, pathlib; root=pathlib.Path('.'); shutil.rmtree(root/'docs', ignore_errors=True); shutil.copytree(root/'docs_init', root/'docs'); print('docs reset from docs_init')"]

@@ -352,6 +352,7 @@ window.SubscriptionsSmartQuery = (function () {
       scope: normalizeText(profile && profile.scope),
       temporary: isConferenceOnlyProfile(profile),
       paused: !!(profile && profile.paused),
+      enabled: profile.enabled !== false,
       selected: selectedProfileKeys.has(getProfileKey(profile)),
     })).filter((profile) => profile.id && profile.tag);
 

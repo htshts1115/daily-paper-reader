@@ -769,6 +769,10 @@ window.SubscriptionsManager = (function () {
       selected: true,
     }));
   };
+  // Conference overrides are local to this panel. Daily quick fetch keeps its own selection.
+  const conferenceOverrides = new Map();
+  const conferenceSelected = p => conferenceOverrides.get(p.id) ?? (!p.paused && !p.temporary && p.enabled !== false);
+  const conferenceTags = () => getProfilesForRun().filter(conferenceSelected).map(p => normalizeText(p.tag)).filter(Boolean);
   const renderProfilePicker = (targetEl, mode) => {
     if (!targetEl) return;
     const profiles = getProfilesForRun();
@@ -782,7 +786,8 @@ window.SubscriptionsManager = (function () {
       return;
     }
     targetEl.innerHTML = filtered.map((profile) => {
-      const selected = mode === 'topic' ? normalizeText(profile.tag) === topicSelectedTag : !!profile.selected;
+      const selected = mode === 'topic' ? normalizeText(profile.tag) === topicSelectedTag
+        : mode === 'conference' ? conferenceSelected(profile) : !!profile.selected;
       const tag = normalizeText(profile.tag);
       const desc = normalizeText(profile.description);
       const shortDesc = truncateDisplayText(desc, 10);
@@ -833,21 +838,12 @@ window.SubscriptionsManager = (function () {
     window.SubscriptionsSmartQuery.setProfileSelection(profileId, selected);
   };
   const selectProfilesByMode = (mode, selected) => {
-    if (!window.SubscriptionsSmartQuery || typeof window.SubscriptionsSmartQuery.selectProfilesForRun !== 'function') {
+    if (mode === 'conference') {
+      getProfilesForRun().forEach(p => conferenceOverrides.set(p.id, selected));
+      refreshQuickRunButtons();
       return;
     }
-    window.SubscriptionsSmartQuery.selectProfilesForRun((profile) => {
-      const isTemporary = !!(
-        profile &&
-        (
-          profile.temporary === true ||
-          profile.conference_only === true ||
-          normalizeText(profile.scope).toLowerCase() === 'conference'
-        )
-      );
-      if (mode === 'daily') return true;
-      return true;
-    }, selected);
+    window.SubscriptionsSmartQuery?.selectProfilesForRun?.(() => true, selected);
   };
   const showWorkflowSuccessEffects = () => {
     if (!document || !document.body || typeof document.createElement !== 'function') return;
@@ -878,11 +874,8 @@ window.SubscriptionsManager = (function () {
   };
 
   const refreshQuickRunButtons = () => {
-    const selectedProfiles = getSelectedProfilesForRun();
-    const selectedProfileCount = selectedProfiles.length;
-    const dailySelectedProfileCount = selectedProfileCount;
-    const MAX_CONFERENCE_PROFILES = 2;
-    const profileOverLimit = selectedProfileCount > MAX_CONFERENCE_PROFILES;
+    const selectedProfileCount = conferenceTags().length;
+    const dailySelectedProfileCount = getSelectedProfilesForRun().length;
     const conferenceStoredTotal = getSelectedConferenceStoredTotal();
     const conferenceTotalOverLimit = conferenceStoredTotal >= MAX_CONFERENCE_STORED_TOTAL;
     const dailyBlocked = hasUnsavedChanges || dailySelectedProfileCount < 1;
@@ -890,7 +883,6 @@ window.SubscriptionsManager = (function () {
       hasUnsavedChanges
       || selectedProfileCount < 1
       || selectedConferenceYearPairs.size < 1
-      || profileOverLimit
       || conferenceTotalOverLimit;
     renderProfilePickers();
     [
@@ -904,11 +896,9 @@ window.SubscriptionsManager = (function () {
       if (blocked) {
         if (hasUnsavedChanges) {
           title = btn === quickRunConferenceBtn ? '请先保存后再检索会议论文。' : '请先保存后再抓取。';
-        } else if (btn === quickRunConferenceBtn && profileOverLimit) {
-          title = `会议检索最多选择 ${MAX_CONFERENCE_PROFILES} 个词条，当前已选 ${selectedProfileCount} 个。`;
         } else if (btn === quickRunConferenceBtn && conferenceTotalOverLimit) {
           title = `会议年份库内总数需小于 ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇，当前已选 ${formatCount(conferenceStoredTotal)} 篇。`;
-        } else if (selectedProfileCount < 1) {
+        } else if ((btn === quickRunConferenceBtn ? selectedProfileCount : dailySelectedProfileCount) < 1) {
           title = '请先在上方选择至少一个词条。';
         } else if (btn === quickRunConferenceBtn && !selectedConferenceYearPairs.size) {
           title = '请先选择至少一个会议年份。';
@@ -926,25 +916,22 @@ window.SubscriptionsManager = (function () {
     if (conferenceHintEl) {
       const confCount = selectedConferenceYearPairs.size;
       const profCount = selectedProfileCount;
-      if (profCount > MAX_CONFERENCE_PROFILES) {
-        conferenceHintEl.textContent = `会议检索最多选择 ${MAX_CONFERENCE_PROFILES} 个词条，当前已选 ${profCount} 个，请取消部分词条。`;
-        conferenceHintEl.style.color = '#c00';
-      } else if (conferenceTotalOverLimit) {
+      if (conferenceTotalOverLimit) {
         conferenceHintEl.textContent = `会议年份库内总数需小于 ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇，当前已选 ${formatCount(conferenceStoredTotal)} 篇，请取消部分会议年份。`;
         conferenceHintEl.style.color = '#c00';
       } else if (confCount > 0 && profCount > 0) {
         const totalTasks = confCount * profCount;
         const estimate = estimateConferenceRetrieval(conferenceStoredTotal, profCount);
-        conferenceHintEl.textContent = `${profCount} 个词条 × ${confCount} 个会议（库内约 ${formatCount(conferenceStoredTotal)} 篇，估算处理 ${formatCount(estimate.estimatedPapers)} 篇）= ${totalTasks} 组任务，预计耗时约 ${formatEstimateMinutes(estimate.minutes)} 分钟，费用约 ¥${estimate.cost.toFixed(2)}`;
+        conferenceHintEl.textContent = `${profCount} 个词条 × ${confCount} 个会议（库内约 ${formatCount(conferenceStoredTotal)} 篇，估算处理 ${formatCount(estimate.estimatedPapers)} 篇）= ${totalTasks} 个组合，去重前预计耗时约 ${formatEstimateMinutes(estimate.minutes)} 分钟，费用约 ¥${estimate.cost.toFixed(2)}`;
         conferenceHintEl.style.color = '';
       } else if (confCount > 0 && profCount === 0) {
-        conferenceHintEl.textContent = '请先在上方勾选词条（最多 2 个）。';
+        conferenceHintEl.textContent = '请先在上方勾选词条。';
         conferenceHintEl.style.color = '';
       } else if (profCount > 0 && confCount === 0) {
         conferenceHintEl.textContent = `请勾选会议年份。库内总数需小于 ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇；每组任务约需 5 分钟，费用约 ¥0.2`;
         conferenceHintEl.style.color = '';
       } else {
-        conferenceHintEl.textContent = `先勾选词条（最多 2 个），再勾选会议年份（库内总数 < ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇）。每组约 5 分钟 / ¥0.2`;
+        conferenceHintEl.textContent = `先勾选词条，再勾选会议年份（库内总数 < ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇）。每组约 5 分钟 / ¥0.2`;
         conferenceHintEl.style.color = '';
       }
       // 元数据可检索不代表全文可读；复用现有说明区，移动端选择后也能看到。
@@ -1134,7 +1121,7 @@ window.SubscriptionsManager = (function () {
       refreshQuickRunButtons();
       return false;
     }
-    const profileTags = getSelectedProfileTagsForRun();
+    const profileTags = conferenceTags();
     if (!profileTags.length) {
       if (msgEl) {
         msgEl.textContent = '请先勾选至少一个词条。';
@@ -1169,10 +1156,12 @@ window.SubscriptionsManager = (function () {
     }
     const selectedPairText = selectedPairSpecs.join(',');
     const selectedYears = getSelectedConferenceYearsForWorkflow();
+    const forceControl = document.getElementById?.('conference-force-refresh');
     const success = await window.DPRWorkflowRunner.runConferenceRetrieval('unified', selectedYears, {
       dispatchInputs: {
         profile_tag: profileTags.join(','),
         conference_pairs: selectedPairText,
+        force_refresh: forceControl?.checked ? 'true' : 'false',
       },
     });
     if (success === false) {
@@ -1182,6 +1171,7 @@ window.SubscriptionsManager = (function () {
       }
       return false;
     }
+    if (forceControl) forceControl.checked = false;
     if (msgEl) {
       const dispatchLabel = typeof window.DPRWorkflowRunner.getConferenceOffPeakLabel === 'function'
         ? window.DPRWorkflowRunner.getConferenceOffPeakLabel()
@@ -1578,6 +1568,9 @@ window.SubscriptionsManager = (function () {
                 </div>
               </div>
 
+              <label style="display:block;font-size:12px;margin:4px 0">
+                <input type="checkbox" id="conference-force-refresh" autocomplete="off"> 强制重新检索已覆盖组合（默认跳过，每批最多 2 个词条）
+              </label>
               <div id="arxiv-admin-conference-profile-picker" class="dpr-profile-picker-row"></div>
 
               <div class="dpr-choice-field">
@@ -1880,6 +1873,11 @@ window.SubscriptionsManager = (function () {
         const profileId = chip.getAttribute('data-profile-id') || '';
         if (mode === 'topic') { setTopicProfileSelection(profileId); return; }
         const selected = chip.getAttribute('aria-pressed') !== 'true';
+        if (mode === 'conference') {
+          conferenceOverrides.set(profileId, selected);
+          refreshQuickRunButtons();
+          return;
+        }
         setProfileSelection(profileId, selected);
       });
     });

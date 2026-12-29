@@ -516,6 +516,8 @@ def build_result_for_queries(
                     schema=str(backend.get("schema") or "public"),
                     extra_payload={"filter_pairs": active_filter_pairs},
                 )
+            if not rows and not msg.startswith("rpc 查询成功"):
+                raise RuntimeError(f"会议 {mode} 召回未成功：{msg}")
             log(
                 f"[Supabase Conference {mode}] query={q_idx}/{len(queries)} "
                 f"tag={query.get('tag') or ''} pairs={','.join(active_filter_pairs)} | {msg}"

@@ -20,10 +20,7 @@ class EmptyArchiveWorkflowTest(unittest.TestCase):
             for s in workflow["jobs"]["retrieve"]["steps"]
             if s.get("name") == "Commit conference retrieval results"
         )
-        staging = (
-            "shopt -s nullglob\n"
-            + step["run"].split("shopt -s nullglob", 1)[1].split("git commit -m", 1)[0]
-        )
+        staging = step["run"].split("<<'BASH'\n", 1)[1].split("git commit -m", 1)[0]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -33,11 +30,14 @@ class EmptyArchiveWorkflowTest(unittest.TestCase):
             (
                 root / "archive/20260909/rank/conference-icml-2025.supabase.llm.json"
             ).write_text("{}")
+            (root / ".github").mkdir()
+            (root / ".github/conference-history.json").write_text("{}")
             result = subprocess.run(
-                ["bash", "-e", "-c", staging],
+                ["bash", "-e", "-c", staging, "test", "archive/20260909/rank/conference-icml-2025.supabase.llm.json", "20260909", "1"],
                 cwd=root,
                 env=dict(
                     os.environ,
+                    GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
                     GITHUB_REPOSITORY_OWNER="test",
                     GITHUB_REPOSITORY="test/example",
                 ),
