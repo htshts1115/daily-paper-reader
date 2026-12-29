@@ -16,6 +16,8 @@ from conference_retrieval import (
 from subscription_plan import _is_conference_only_profile
 
 HISTORY = Path(".github/conference-history.json")
+STATS = Path(__file__).resolve().parents[1] / "app/conference-stats.json"
+MAX_PAPERS = 30000
 
 
 def topics(config, selected):
@@ -27,7 +29,29 @@ def topics(config, selected):
     return [tag for tag, p in profiles.items() if not p.get("paused") and not _is_conference_only_profile(p)]
 
 
-def plan(pairs, tags, history, force=False):
+def inventory():
+    items = json.loads(STATS.read_text(encoding="utf-8"))["items"]
+    return {f"{row['conference_key']}:{row['year']}": int(row["stored_total_count"]) for row in items}
+
+
+def split_inventory(pairs, counts):
+    """First-fit decreasing. A conference/year is the smallest RPC filter."""
+    bins = []
+    for pair in sorted(pairs, key=lambda p: -counts.get(p, 0)):
+        size = counts.get(pair, 0)
+        if not 0 < size < MAX_PAPERS:
+            raise ValueError(f"{pair} 库存缺失、为空或单届达到 {MAX_PAPERS} 篇，无法安全分批")
+        for group in bins:
+            if sum(counts[p] for p in group) + size < MAX_PAPERS:
+                group.append(pair)
+                break
+        else:
+            bins.append([pair])
+    # Keep the original order for stable result names.
+    return [[p for p in pairs if p in group] for group in bins]
+
+
+def plan(pairs, tags, history, counts, force=False):
     covered = set() if force else {(p, t) for event in history
                                   for p in event["pairs"] for t in event["tags"]}
     # Only combine tags with identical missing pairs. Never expand a sparse selection.
@@ -36,8 +60,8 @@ def plan(pairs, tags, history, force=False):
         missing = tuple(p for p in pairs if (p, tag) not in covered)
         if missing:
             groups.setdefault(missing, []).append(tag)
-    return [(list(group), names[i:i+2]) for group, names in groups.items()
-            for i in range(0, len(names), 2)]
+    return [(batch, names[i:i+2]) for group, names in groups.items()
+            for batch in split_inventory(group, counts) for i in range(0, len(names), 2)]
 
 
 def run_batch(inputs, pairs, tags, root):
@@ -90,7 +114,8 @@ def execute(inputs, publish=None, preview=False):
     repo = os.getenv("GITHUB_REPOSITORY") or subprocess.check_output(
         ["git", "remote", "get-url", "origin"], text=True).strip().removesuffix(".git").split("github.com")[-1].lstrip(":/")
     history = ledger.setdefault(repo.lower(), [])
-    batches = plan(pairs, tags, history, str(inputs.get("force_refresh", False)).lower() == "true")
+    counts = inventory()
+    batches = plan(pairs, tags, history, counts, str(inputs.get("force_refresh", False)).lower() == "true")
     total = len(pairs) * len(tags)
     pending = sum(len(p) * len(t) for p, t in batches)
     print(f"共 {total} 个组合，跳过 {total-pending} 个，执行 {pending} 个，分 {len(batches)} 批", flush=True)
@@ -100,7 +125,7 @@ def execute(inputs, publish=None, preview=False):
     if publish and batches and str(inputs.get("run_llm_refine", True)).lower() == "true" and not os.getenv("DEEPSEEK_API_KEY"):
         raise RuntimeError("run_llm_refine=true requires DEEPSEEK_API_KEY")
     for i, (group, names) in enumerate(batches, 1):
-        print(f"[{i}/{len(batches)}] {group} × {names}", flush=True)
+        print(f"[{i}/{len(batches)}] {sum(counts[p] for p in group)} 篇 {group} × {names}", flush=True)
         if preview:
             continue
         with TemporaryDirectory() as tmp:

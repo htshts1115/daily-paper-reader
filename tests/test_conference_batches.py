@@ -17,7 +17,7 @@ def test_sparse_groups_and_force():
     history = [{"pairs": pairs[:1], "tags": ["a", "c"]},
                {"pairs": pairs[1:], "tags": ["b"]}]
     for force in [False, True]:
-        plan = batches.plan(pairs, tags, history, force)
+        plan = batches.plan(pairs, tags, history, dict.fromkeys(pairs, 100), force)
         actual = [(p, t) for group, names in plan for p in group for t in names]
         assert all(1 <= len(names) <= 2 for _, names in plan)
         expected = {(p, t) for p in pairs for t in tags}
@@ -78,3 +78,26 @@ def test_rpc_failure_is_not_zero_hits():
         with pytest.raises(RuntimeError):
             retrieval.build_result_for_queries(mode="bm25", queries=[{"query_text": "x"}],
                 conferences=["cvpr"], years=[2026], config={}, top_k=1, filter_pairs=["cvpr:2026"])
+
+def test_split_after_dedup_including_force():
+    counts = {"a": 20000, "b": 10000, "c": 9999, "d": 1}
+    tags = ["x", "y", "z"]
+    history = [{"pairs": ["a"], "tags": ["x"]}]
+    for force in (False, True):
+        plan = batches.plan(list(counts), tags, history, counts, force)
+        seen = []
+        for group, topics in plan:
+            assert sum(counts[p] for p in group) < 30000
+            assert 1 <= len(topics) <= 2
+            seen.extend((p, t) for p in group for t in topics)
+        expected = {(p, t) for p in counts for t in tags if force or (p, t) != ("a", "x")}
+        assert set(seen) == expected and len(seen) == len(expected)
+    assert len(batches.split_inventory(["a", "b"], counts)) == 2
+    assert len(batches.split_inventory(["a", "c"], counts)) == 1
+
+
+def test_invalid_inventory_is_not_treated_as_zero_cost():
+    for counts in ({}, {"a": 0}, {"a": 30000}):
+        with pytest.raises(ValueError):
+            batches.plan(["a"], ["x"], [], counts)
+        assert batches.plan(["a"], ["x"], [{"pairs": ["a"], "tags": ["x"]}], counts) == []

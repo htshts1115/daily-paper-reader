@@ -139,7 +139,13 @@ window.SubscriptionsManager = (function () {
     'NIPS',
     'NEURIPS',
   ]);
-  const MAX_CONFERENCE_STORED_TOTAL = 30000;
+  const VISION_VENUES = ['CVPR', 'ECCV'];
+  const CONFERENCE_PRESETS = {
+    vision: VISION_VENUES,
+    related: [...VISION_VENUES, 'ICLR', 'ICML', 'NeurIPS', 'AAAI', 'IJCAI'],
+    all: QUICK_RUN_CONFERENCES,
+    clear: [],
+  };
   const CONFERENCE_ESTIMATE_PAPERS_UNIT = 10000;
   const CONFERENCE_ESTIMATE_MINUTES_PER_UNIT = 5;
   const CONFERENCE_ESTIMATE_COST_PER_UNIT = 0.2;
@@ -735,6 +741,23 @@ window.SubscriptionsManager = (function () {
     return '';
   };
 
+  const applyConferencePreset = mode => {
+    const venues = CONFERENCE_PRESETS[mode];
+    const next = [];
+    for (const name of venues) {
+      for (const year of ['2026', '2025']) {
+        if (isConferenceYearSelectable(name, year) && getConferenceYearStoredTotal(name, year) > 0) {
+          next.push(`${name}:${year}`);
+        }
+      }
+    }
+    if (venues.length && !next.length) return false;
+    selectedConferenceYearPairs.clear();
+    next.forEach(pair => selectedConferenceYearPairs.add(pair));
+    renderConferenceChoiceButtons();
+    refreshQuickRunButtons();
+    return true;
+  };
   const renderConferenceChoiceButtons = () => {
     if (!document || typeof document.getElementById !== 'function') return;
     const conferenceWrap = document.getElementById('arxiv-admin-conference-choice-group');
@@ -877,13 +900,11 @@ window.SubscriptionsManager = (function () {
     const selectedProfileCount = conferenceTags().length;
     const dailySelectedProfileCount = getSelectedProfilesForRun().length;
     const conferenceStoredTotal = getSelectedConferenceStoredTotal();
-    const conferenceTotalOverLimit = conferenceStoredTotal >= MAX_CONFERENCE_STORED_TOTAL;
     const dailyBlocked = hasUnsavedChanges || dailySelectedProfileCount < 1;
     const conferenceBlocked =
       hasUnsavedChanges
       || selectedProfileCount < 1
-      || selectedConferenceYearPairs.size < 1
-      || conferenceTotalOverLimit;
+      || selectedConferenceYearPairs.size < 1;
     renderProfilePickers();
     [
       [quickRunStartBtn, dailyBlocked],
@@ -896,8 +917,6 @@ window.SubscriptionsManager = (function () {
       if (blocked) {
         if (hasUnsavedChanges) {
           title = btn === quickRunConferenceBtn ? '请先保存后再检索会议论文。' : '请先保存后再抓取。';
-        } else if (btn === quickRunConferenceBtn && conferenceTotalOverLimit) {
-          title = `会议年份库内总数需小于 ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇，当前已选 ${formatCount(conferenceStoredTotal)} 篇。`;
         } else if ((btn === quickRunConferenceBtn ? selectedProfileCount : dailySelectedProfileCount) < 1) {
           title = '请先在上方选择至少一个词条。';
         } else if (btn === quickRunConferenceBtn && !selectedConferenceYearPairs.size) {
@@ -916,10 +935,7 @@ window.SubscriptionsManager = (function () {
     if (conferenceHintEl) {
       const confCount = selectedConferenceYearPairs.size;
       const profCount = selectedProfileCount;
-      if (conferenceTotalOverLimit) {
-        conferenceHintEl.textContent = `会议年份库内总数需小于 ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇，当前已选 ${formatCount(conferenceStoredTotal)} 篇，请取消部分会议年份。`;
-        conferenceHintEl.style.color = '#c00';
-      } else if (confCount > 0 && profCount > 0) {
+      if (confCount > 0 && profCount > 0) {
         const totalTasks = confCount * profCount;
         const estimate = estimateConferenceRetrieval(conferenceStoredTotal, profCount);
         conferenceHintEl.textContent = `${profCount} 个词条 × ${confCount} 个会议（库内约 ${formatCount(conferenceStoredTotal)} 篇，估算处理 ${formatCount(estimate.estimatedPapers)} 篇）= ${totalTasks} 个组合，去重前预计耗时约 ${formatEstimateMinutes(estimate.minutes)} 分钟，费用约 ¥${estimate.cost.toFixed(2)}`;
@@ -928,10 +944,10 @@ window.SubscriptionsManager = (function () {
         conferenceHintEl.textContent = '请先在上方勾选词条。';
         conferenceHintEl.style.color = '';
       } else if (profCount > 0 && confCount === 0) {
-        conferenceHintEl.textContent = `请勾选会议年份。库内总数需小于 ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇；每组任务约需 5 分钟，费用约 ¥0.2`;
+        conferenceHintEl.textContent = `请选择会议年份。自动去重，每批少于 30,000 篇、最多 2 个词条。`;
         conferenceHintEl.style.color = '';
       } else {
-        conferenceHintEl.textContent = `先勾选词条，再勾选会议年份（库内总数 < ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇）。每组约 5 分钟 / ¥0.2`;
+        conferenceHintEl.textContent = `先勾选词条，再勾选会议年份。`;
         conferenceHintEl.style.color = '';
       }
       // 元数据可检索不代表全文可读；复用现有说明区，移动端选择后也能看到。
@@ -1136,15 +1152,6 @@ window.SubscriptionsManager = (function () {
         msgEl.textContent = '请先选择至少一个会议年份。';
         msgEl.style.color = '#c00';
       }
-      return false;
-    }
-    const selectedStoredTotal = getSelectedConferenceStoredTotal();
-    if (selectedStoredTotal >= MAX_CONFERENCE_STORED_TOTAL) {
-      if (msgEl) {
-        msgEl.textContent = `会议年份库内总数需小于 ${formatCount(MAX_CONFERENCE_STORED_TOTAL)} 篇，当前已选 ${formatCount(selectedStoredTotal)} 篇，请取消部分会议年份。`;
-        msgEl.style.color = '#c00';
-      }
-      refreshQuickRunButtons();
       return false;
     }
     if (!window.DPRWorkflowRunner || typeof window.DPRWorkflowRunner.runConferenceRetrieval !== 'function') {
@@ -1558,7 +1565,7 @@ window.SubscriptionsManager = (function () {
               <div class="dpr-bulk-bar-head">
                 <div class="dpr-title-inline">
                   <div class="chat-quick-run-title">会议论文检索</div>
-                  <div id="arxiv-admin-conference-hint" class="dpr-conference-note">默认全选词条。</div>
+                  <div id="arxiv-admin-conference-hint" class="dpr-conference-note">默认选择日常启用词条。</div>
                 </div>
                 <div class="dpr-bulk-bar-actions">
                   <div class="dpr-task-picker-tools">
@@ -1569,12 +1576,19 @@ window.SubscriptionsManager = (function () {
               </div>
 
               <label style="display:block;font-size:12px;margin:4px 0">
-                <input type="checkbox" id="conference-force-refresh" autocomplete="off"> 强制重新检索已覆盖组合（默认跳过，每批最多 2 个词条）
+                <input type="checkbox" id="conference-force-refresh" autocomplete="off"> 强制重新检索已覆盖组合（每批少于 30,000 篇、最多 2 个词条）
               </label>
               <div id="arxiv-admin-conference-profile-picker" class="dpr-profile-picker-row"></div>
 
               <div class="dpr-choice-field">
-                <div class="chat-quick-run-title">会议年份</div>
+                <div class="dpr-conference-presets" id="conference-presets">
+                  <strong>2025–2026</strong>
+                  <button type="button" class="arxiv-tool-btn" data-preset="vision" title="CVPR、ECCV">视觉会议</button>
+                  <button type="button" class="arxiv-tool-btn" data-preset="related" title="CVPR、ECCV、ICLR、ICML、NeurIPS、AAAI、IJCAI">视觉＋AI</button>
+                  <button type="button" class="arxiv-tool-btn" data-preset="all">全部可用会议</button>
+                  <button type="button" class="arxiv-tool-btn" data-preset="clear">清空会议</button>
+                  <span>★ 表示论文库曾更新，与检索进度无关</span>
+                </div>
                 <div id="arxiv-admin-conference-choice-group" class="dpr-conference-choice-grid"></div>
               </div>
               <button
@@ -1925,6 +1939,20 @@ window.SubscriptionsManager = (function () {
       });
     }
 
+    const presets = document.getElementById('conference-presets');
+    if (presets && !presets._bound) {
+      presets._bound = true;
+      presets.addEventListener('click', async event => {
+        const button = event.target.closest('button[data-preset]');
+        if (!button) return;
+        if (button.dataset.preset !== 'clear' && !conferenceStatsSnapshot.items.length) {
+          await loadConferenceStatsSnapshot();
+        }
+        if (!applyConferencePreset(button.dataset.preset) && conferenceHintEl) {
+          conferenceHintEl.textContent = '未加载到可用会议库存，请刷新后重试。';
+        }
+      });
+    }
     const conferenceChoiceGroup = document.getElementById('arxiv-admin-conference-choice-group');
     if (conferenceChoiceGroup && !conferenceChoiceGroup._bound) {
       conferenceChoiceGroup._bound = true;
@@ -2041,6 +2069,7 @@ window.SubscriptionsManager = (function () {
           if (text) selectedConferenceYearPairs.add(text);
         });
       },
+      applyConferencePreset,
       __initializeConferenceChoices: () => initializeConferenceChoices(),
       __getSelectedConferenceYearPairs: () => Array.from(selectedConferenceYearPairs),
       runQuickConferenceRetrieval,

@@ -434,7 +434,7 @@ function testConferenceRunAllowsMoreThanFiveYearsWhenStoredTotalUnderLimit() {
   delete global.window.SubscriptionsSmartQuery;
 }
 
-function testConferenceRunDisabledWhenSelectedStoredTotalReachesLimit() {
+function testConferenceRunBatchesAtInventoryLimit() {
   const btn = buildMockButton();
   const hintEl = { textContent: '', style: { color: '' } };
   global.window.SubscriptionsSmartQuery = {
@@ -454,15 +454,31 @@ function testConferenceRunDisabledWhenSelectedStoredTotalReachesLimit() {
   __setUnsavedChanges(false);
   refreshQuickRunButtons();
 
-  assert.equal(btn.disabled, true);
-  assert.equal(btn.title, '会议年份库内总数需小于 30,000 篇，当前已选 30,000 篇。');
-  assert.equal(hintEl.textContent, '会议年份库内总数需小于 30,000 篇，当前已选 30,000 篇，请取消部分会议年份。');
-  assert.equal(hintEl.style.color, '#c00');
+  assert.equal(btn.disabled, false);
+  assert.match(hintEl.textContent, /库内约 30,000 篇/);
+  assert.notEqual(hintEl.style.color, '#c00');
 
   __setQuickRunConferenceBtn(null);
   __setConferenceHintEl(null);
   __setRunSelectionState({});
   delete global.window.SubscriptionsSmartQuery;
+}
+
+function testConferencePresetsReplaceSelection() {
+  const { applyConferencePreset } = window.SubscriptionsManager.__test;
+  const items = ['cvpr', 'eccv', 'iclr', 'acl', 'emnlp'].flatMap(conference_key =>
+    [2025, 2026].map(year => ({ conference_key, year,
+      stored_total_count: conference_key === 'emnlp' && year === 2026 ? 0 : 10000 })));
+  __setConferenceStatsSnapshot({ items });
+  __setRunSelectionState({ conferencePairs: ['ICLR:2024'] });
+  applyConferencePreset('all');
+  assert.equal(__getSelectedConferenceYearPairs().length, 8);
+  applyConferencePreset('related');
+  assert.equal(__getSelectedConferenceYearPairs().length, 5);
+  applyConferencePreset('vision');
+  assert.deepEqual(__getSelectedConferenceYearPairs(), ['CVPR:2026', 'CVPR:2025', 'ECCV:2026']);
+  applyConferencePreset('clear');
+  assert.deepEqual(__getSelectedConferenceYearPairs(), []);
 }
 
 async function testQuickFetchIncludesAnySelectedProfile() {
@@ -595,7 +611,8 @@ async function testLongRangeSelectionDispatchesAndCanCancel() {
   testQuickRunUnsavedMessageClearsAfterSave();
   testConferenceRunDisabledWhenUnsaved();
   testConferenceRunAllowsMoreThanFiveYearsWhenStoredTotalUnderLimit();
-  testConferenceRunDisabledWhenSelectedStoredTotalReachesLimit();
+  testConferenceRunBatchesAtInventoryLimit();
+  testConferencePresetsReplaceSelection();
   await testQuickFetchIncludesAnySelectedProfile();
   await testConferenceRetrievalDispatchesUnifiedConferencePairs();
   await testLongRangeSelectionDispatchesAndCanCancel();
