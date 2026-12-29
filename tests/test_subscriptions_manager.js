@@ -160,8 +160,8 @@ async function testRunProfileQuickFetchPassesProfileTagToWorkflow() {
 }
 
 function testConferenceCurrentYearDisabledForPendingSources() {
-  const currentYear = String(new Date().getFullYear());
-  const previousYear = String(new Date().getFullYear() - 1);
+  const currentYear = "2026";
+  const previousYear = "2025";
 
   assert.equal(isConferenceYearSelectable('NeurIPS', '2026'), true);
   assert.equal(isConferenceYearSelectable('NIPS', '2026'), true);
@@ -465,18 +465,34 @@ function testConferenceRunBatchesAtInventoryLimit() {
 }
 
 function testConferencePresetsReplaceSelection() {
-  const { applyConferencePreset } = window.SubscriptionsManager.__test;
+  const { applyConferencePreset, changePresetYears } = window.SubscriptionsManager.__test;
   const items = ['cvpr', 'eccv', 'iclr', 'acl', 'emnlp'].flatMap(conference_key =>
     [2025, 2026].map(year => ({ conference_key, year,
       stored_total_count: conference_key === 'emnlp' && year === 2026 ? 0 : 10000 })));
   __setConferenceStatsSnapshot({ items });
   __setRunSelectionState({ conferencePairs: ['ICLR:2024'] });
   applyConferencePreset('all');
+  assert.equal(__getSelectedConferenceYearPairs().length, 4);
+  assert.ok(__getSelectedConferenceYearPairs().every(key => key.endsWith(':2026')));
+  changePresetYears(['2025']);
+  assert.ok(__getSelectedConferenceYearPairs().every(key => key.endsWith(':2025')));
+  changePresetYears(['2026', '2025']);
   assert.equal(__getSelectedConferenceYearPairs().length, 8);
   applyConferencePreset('related');
   assert.equal(__getSelectedConferenceYearPairs().length, 5);
   applyConferencePreset('vision');
   assert.deepEqual(__getSelectedConferenceYearPairs(), ['CVPR:2026', 'CVPR:2025', 'ECCV:2026']);
+  changePresetYears([]);
+  assert.deepEqual(__getSelectedConferenceYearPairs(), []);
+  assert.equal(isConferenceYearSelectable('CVPR', '2027'), false);
+  __setConferenceStatsSnapshot({ items: [...items,
+    ...['aaai', 'ijcai', 'cvpr', 'neurips'].map(conference_key => ({conference_key, year: 2027, stored_total_count: 10}))] });
+  changePresetYears(['2027']);
+  applyConferencePreset('related');
+  assert.deepEqual(__getSelectedConferenceYearPairs(), ['CVPR:2027', 'NeurIPS:2027']);
+  applyConferencePreset('extended');
+  assert.equal(__getSelectedConferenceYearPairs().length, 4);
+  assert.ok(__buildConferenceChoiceRowsHtml().includes('data-conference-year="2027"'));
   applyConferencePreset('clear');
   assert.deepEqual(__getSelectedConferenceYearPairs(), []);
 }

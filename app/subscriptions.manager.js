@@ -135,14 +135,14 @@ window.SubscriptionsManager = (function () {
   ]);
   // ECCV 是双年会议（偶数年）
   const BIENNIAL_EVEN_CONFERENCES = new Set(['ECCV']);
-  const CONFERENCES_WITH_PENDING_CURRENT_YEAR = new Set([
-    'NIPS',
-    'NEURIPS',
-  ]);
   const VISION_VENUES = ['CVPR', 'ECCV'];
+  const VISION_AI_VENUES = [...VISION_VENUES, 'ICLR', 'ICML', 'NeurIPS'];
+  let presetYears = null;
+  let activePreset = '';
   const CONFERENCE_PRESETS = {
     vision: VISION_VENUES,
-    related: [...VISION_VENUES, 'ICLR', 'ICML', 'NeurIPS', 'AAAI', 'IJCAI'],
+    related: VISION_AI_VENUES,
+    extended: [...VISION_AI_VENUES, 'AAAI', 'IJCAI'],
     all: QUICK_RUN_CONFERENCES,
     clear: [],
   };
@@ -694,8 +694,9 @@ window.SubscriptionsManager = (function () {
   };
 
   const getConferenceYearOptions = () => {
-    const currentYear = new Date().getFullYear();
-    return [currentYear, currentYear - 1, currentYear - 2].map((year) => String(year));
+    const latest = Math.max(new Date().getFullYear(),
+      ...conferenceStatsSnapshot.items.filter(item => item.stored_total_count > 0).map(item => item.year));
+    return [latest, latest - 1, latest - 2].map(String);
   };
 
   const isConferenceYearSelectable = (conference, year) => {
@@ -714,52 +715,60 @@ window.SubscriptionsManager = (function () {
       return `${conf} 为双年会议，仅偶数年举办（如 2024、2026）`;
     }
     if (yearNum === 2026 && CONFERENCE_2026_AVAILABLE.has(conf)) return '';
-    // 2026 年可用性
-    const currentYear = new Date().getFullYear();
-    if (yearNum >= currentYear && !CONFERENCE_2026_AVAILABLE.has(conf)) {
-      const ESTIMATED_DATES = {
-        ICML:    '2026 年 7 月会后',
-        ACL:     '2026 年 7 月会后',
-        EMNLP:   '2026 年 10 月中下旬（以官方论文集开放时间为准）',
-        OSDI:    '2026 年会后论文 PDF 公开后',
-        'IEEE S&P': '2026 年 CSDL 论文 PDF 公开后',
-      };
-      const est = ESTIMATED_DATES[conf];
-      if (est) return `预计 ${est} 纳入`;
-      return `${yearNum} 年暂无数据`;
+    if (yearNum === 2026 && conf === 'EMNLP' && !getConferenceYearStoredTotal(conf, year)) {
+      return '预计 2026 年 10 月中下旬（以官方论文集开放时间为准）纳入';
     }
-    // 原有的"当年待定"逻辑
-    if (
-      CONFERENCES_WITH_PENDING_CURRENT_YEAR.has(conf)
-      && yearNum === currentYear
-    ) {
-      const PENDING_DATES = {
-        ICML:    '预计 2026 年 7 月会后纳入',
-      };
-      return PENDING_DATES[conf] || `${yearNum} 年论文尚未公开`;
-    }
+    if (yearNum >= 2026 && !getConferenceYearStoredTotal(conf, year)) return `${yearNum} 年暂无数据`;
     return '';
   };
 
-  const applyConferencePreset = mode => {
+  const availablePresetYears = () => getConferenceYearOptions().filter(year =>
+    QUICK_RUN_CONFERENCES.some(name => isConferenceYearSelectable(name, year) && getConferenceYearStoredTotal(name, year) > 0));
+  const selectedPresetYears = () => presetYears ?? availablePresetYears().slice(0, 1);
+  const applyConferencePreset = (mode, years = selectedPresetYears()) => {
     const venues = CONFERENCE_PRESETS[mode];
     const next = [];
     for (const name of venues) {
-      for (const year of ['2026', '2025']) {
+      for (const year of years) {
         if (isConferenceYearSelectable(name, year) && getConferenceYearStoredTotal(name, year) > 0) {
           next.push(`${name}:${year}`);
         }
       }
     }
-    if (venues.length && !next.length) return false;
+    activePreset = mode === 'clear' ? '' : mode;
     selectedConferenceYearPairs.clear();
     next.forEach(pair => selectedConferenceYearPairs.add(pair));
+    renderConferenceChoiceButtons();
+    refreshQuickRunButtons();
+    return !venues.length || !!next.length;
+  };
+  const changePresetYears = years => {
+    presetYears = years;
+    if (activePreset) return applyConferencePreset(activePreset);
+    for (const pair of selectedConferenceYearPairs) {
+      if (!years.includes(pair.split(':')[1])) selectedConferenceYearPairs.delete(pair);
+    }
     renderConferenceChoiceButtons();
     refreshQuickRunButtons();
     return true;
   };
   const renderConferenceChoiceButtons = () => {
     if (!document || typeof document.getElementById !== 'function') return;
+    const presets = document.getElementById('conference-presets');
+    if (presets) {
+      const available = availablePresetYears();
+      const selected = selectedPresetYears();
+      const yearPicker = presets.querySelector('[data-year-picker]');
+      if (yearPicker) {
+        yearPicker.innerHTML = getConferenceYearOptions().map(year =>
+          `<label><input type="checkbox" value="${year}" ${selected.includes(year) ? 'checked' : ''} ${available.includes(year) ? '' : 'disabled'}> ${year}</label>`
+        ).join('');
+      }
+      presets.querySelectorAll('button[data-preset]').forEach(btn => {
+        btn.disabled = btn.dataset.preset !== 'clear' && !selected.length;
+        btn.setAttribute('aria-pressed', String(btn.dataset.preset === activePreset));
+      });
+    }
     const conferenceWrap = document.getElementById('arxiv-admin-conference-choice-group');
     if (conferenceWrap) {
       conferenceWrap.innerHTML = buildConferenceChoiceRowsHtml();
@@ -1582,9 +1591,11 @@ window.SubscriptionsManager = (function () {
 
               <div class="dpr-choice-field">
                 <div class="dpr-conference-presets" id="conference-presets">
-                  <strong>2025–2026</strong>
+                  <strong>年份</strong><span data-year-picker></span>
+                  <strong>会议</strong>
                   <button type="button" class="arxiv-tool-btn" data-preset="vision" title="CVPR、ECCV">视觉会议</button>
-                  <button type="button" class="arxiv-tool-btn" data-preset="related" title="CVPR、ECCV、ICLR、ICML、NeurIPS、AAAI、IJCAI">视觉＋AI</button>
+                  <button type="button" class="arxiv-tool-btn" data-preset="related" title="CVPR、ECCV、ICLR、ICML、NeurIPS">视觉＋AI</button>
+                  <button type="button" class="arxiv-tool-btn" data-preset="extended" title="视觉＋AI，再加 AAAI、IJCAI">扩展（含 AAAI、IJCAI）</button>
                   <button type="button" class="arxiv-tool-btn" data-preset="all">全部可用会议</button>
                   <button type="button" class="arxiv-tool-btn" data-preset="clear">清空会议</button>
                   <span>★ 表示论文库曾更新，与检索进度无关</span>
@@ -1942,6 +1953,13 @@ window.SubscriptionsManager = (function () {
     const presets = document.getElementById('conference-presets');
     if (presets && !presets._bound) {
       presets._bound = true;
+      presets.addEventListener('change', event => {
+        if (!event.target.matches('[data-year-picker] input')) return;
+        const years = Array.from(presets.querySelectorAll('[data-year-picker] input:checked'), input => input.value);
+        if (!changePresetYears(years) && conferenceHintEl) {
+          conferenceHintEl.textContent = years.length ? '所选年份暂无匹配会议。' : '请先选择年份。';
+        }
+      });
       presets.addEventListener('click', async event => {
         const button = event.target.closest('button[data-preset]');
         if (!button) return;
@@ -1965,6 +1983,8 @@ window.SubscriptionsManager = (function () {
         const conference = normalizeText(btn.getAttribute('data-conference') || '');
         if (!year || !conference) return;
         if (!isConferenceYearSelectable(conference, year)) return;
+        activePreset = '';
+        presetYears = [...new Set([...selectedPresetYears(), year])];
         const key = `${conference}:${year}`;
         if (selectedConferenceYearPairs.has(key)) {
           selectedConferenceYearPairs.delete(key);
@@ -2069,7 +2089,7 @@ window.SubscriptionsManager = (function () {
           if (text) selectedConferenceYearPairs.add(text);
         });
       },
-      applyConferencePreset,
+      applyConferencePreset, changePresetYears,
       __initializeConferenceChoices: () => initializeConferenceChoices(),
       __getSelectedConferenceYearPairs: () => Array.from(selectedConferenceYearPairs),
       runQuickConferenceRetrieval,
