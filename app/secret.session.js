@@ -325,10 +325,7 @@
     const utils = getLLMUtils();
       const defaults = Array.isArray(utils.DEFAULT_DEEPSEEK_CHAT_MODELS)
         ? utils.DEFAULT_DEEPSEEK_CHAT_MODELS
-        : [
-            'deepseek-v4-flash',
-            'deepseek-v4-pro',
-          ];
+        : ['deepseek-flash'];
     return sanitizeModelList(defaults, 99);
   };
   const RERANKER_PROFILES = [
@@ -1129,7 +1126,7 @@
       }, 100);
     };
 
-    // 初始化向导：第 2 步（仅保留 DeepSeek API）
+    // 初始化向导：第 2 步（DeepSeek 服务配置）
     const renderInitStep2 = (password) => {
       setStep2Modal(true);
       const currentSecret =
@@ -1146,17 +1143,16 @@
       const initialGithubToken = normalizeText(
         currentSecret.github && currentSecret.github.token,
       );
-      const initialApiKey = normalizeText(currentSummaryLLM.apiKey || '');
-      const initialDeepSeekModel =
-        normalizeText(currentSummaryLLM.model || '') || 'deepseek-v4-flash';
-      const deepseekSummaryModels = getDefaultDeepSeekChatModels().map((model) => ({
-        value: model,
-        label: model === 'deepseek-v4-flash'
-          ? 'DeepSeek V4 Flash · 默认推荐'
-          : model === 'deepseek-v4-pro'
-            ? 'DeepSeek V4 Pro · 高性能模型'
-            : model,
-      }));
+      const getPreset = (key) => getLLMUtils().getDeepSeekPreset?.(key);
+      const official = getPreset('deepseek') || {
+        key: 'deepseek', label: 'DeepSeek 官方',
+        baseUrl: getDefaultDeepSeekBaseUrl(), models: getDefaultDeepSeekChatModels(),
+      };
+      const openRouter = getPreset('openrouter');
+      let preset = getPreset(inferProviderType(currentSecret)) || official;
+      // Only restore credentials for the same endpoint, including when scripts are cached.
+      const initialApiKey = currentSummaryLLM.baseUrl === preset.baseUrl
+        ? normalizeText(currentSummaryLLM.apiKey) : '';
 
       modal.innerHTML = `
         <h2 style="margin-top:0;">🛡️ 新配置指引 · 第二步</h2>
@@ -1186,6 +1182,10 @@
 
             <div id="secret-setup-deepseek-section" class="secret-setup-step2-block">
               <div class="secret-setup-step2-title">DeepSeek API（必填）</div>
+              <div style="display:flex; gap:12px; margin-bottom:8px;">
+                <label><input type="radio" name="secret-setup-provider" value="deepseek" checked /> DeepSeek 官方</label>
+                ${openRouter ? '<label><input type="radio" name="secret-setup-provider" value="openrouter" /> OpenRouter</label>' : ''}
+              </div>
               <p class="secret-setup-step2-note">
                 DeepSeek 用于 query enrich、LLM refine、总结与聊天；Reranker 可在右侧单独选择。
               </p>
@@ -1212,7 +1212,7 @@
                 用于工作流总结 / 过滤的大模型
                 <span class="secret-model-tip">!
                   <span class="secret-model-tip-popup">
-                    当前只保留 DeepSeek 官方 API。<br/>
+                    请填写所选服务对应的 API Key。<br/>
                     Reranker API Key 与 DeepSeek 分开配置。
                   </span>
                 </span>
@@ -1257,7 +1257,6 @@
                 </div>
               </div>
               <div id="secret-setup-reranker-status" style="font-size:12px; color:#666; line-height:1.6;"></div>
-              <input type="radio" name="secret-setup-provider" value="deepseek" checked style="display:none;" />
             </div>
 
             <div id="secret-setup-custom-section" style="display:none;">
@@ -1352,19 +1351,20 @@
         return;
       }
 
-      deepseekModelSelect.innerHTML = deepseekSummaryModels
-        .map((item) => `<option value="${item.value}">${item.label}</option>`)
-        .join('');
-
+      const syncProviderFields = () => {
+        deepseekInput.placeholder = preset.label + ' API Key';
+        deepseekModelSelect.replaceChildren(...preset.models.map((model) =>
+          new Option('DeepSeek V4.1 Flash 1214', model),
+        ));
+      };
       githubInput.value = initialGithubToken;
       deepseekInput.value = initialApiKey;
-
       providerInputs.forEach((input) => {
-        input.checked = input.value === 'deepseek';
+        input.checked = input.value === preset.key;
       });
-      deepseekModelSelect.value = initialDeepSeekModel || 'deepseek-v4-flash';
-      if (!deepseekModelSelect.value) {
-        deepseekModelSelect.value = 'deepseek-v4-flash';
+      syncProviderFields();
+      if (preset.models.includes(currentSummaryLLM.model)) {
+        deepseekModelSelect.value = currentSummaryLLM.model;
       }
       rerankerProfileSelect.innerHTML = RERANKER_PROFILES
         .map(
@@ -1380,7 +1380,8 @@
       rerankerBaseUrlInput.value = currentReranker.baseUrl || '';
 
       let githubOk = !!initialGithubToken;
-      let deepseekOk = !!initialApiKey;
+      let deepseekOk = !!initialApiKey && preset.models.includes(currentSummaryLLM.model);
+      let configRevision = 0;
 
       const setErrorText = (text, color) => {
         if (!errorEl) return;
@@ -1432,10 +1433,6 @@
         rerankerBaseUrlInput.setAttribute('data-reranker-profile', profile.value);
         rerankerStatusEl.textContent = `${profile.note} 模型：${profile.model}`;
       };
-      const syncProviderSections = () => {
-        deepseekSection.style.display = 'block';
-      };
-
       const resetGithubStatus = () => {
         githubOk = false;
         githubStatusEl.innerHTML = '需要使用 <code>Classic PAT</code>，并同时具备 <code>repo</code>、<code>workflow</code> 和 <code>gist</code> 权限。';
@@ -1443,6 +1440,7 @@
       };
 
       const resetDeepSeekStatus = () => {
+        configRevision++;
         deepseekOk = false;
         deepseekStatusEl.innerHTML =
           '将通过一次 <code>hello world</code> 请求检查 DeepSeek 配置可用性。';
@@ -1499,18 +1497,18 @@
         const apiKey = normalizeText(deepseekInput.value);
         const model = selectedDeepSeekModel();
         if (!apiKey) {
-          throw new Error('请先输入 DeepSeek API Key。');
+          throw new Error('请先输入所选服务的 API Key。');
         }
         if (!model) {
           throw new Error('请选择用于工作流总结的大模型。');
         }
-        const reranker = buildRerankerDraft(apiKey, getDefaultDeepSeekBaseUrl());
+        const reranker = buildRerankerDraft(apiKey, preset.baseUrl);
         return {
-          providerType: 'deepseek',
+          providerType: preset.key,
           summaryApiKey: apiKey,
-          summaryBaseUrl: getDefaultDeepSeekBaseUrl(),
+          summaryBaseUrl: preset.baseUrl,
           summaryModel: model,
-          chatModels: getDefaultDeepSeekChatModels(),
+          chatModels: preset.models,
           skipRerank: false,
           reranker: {
             ...reranker,
@@ -1522,12 +1520,12 @@
         const apiKey = normalizeText(deepseekInput.value);
         const model = selectedDeepSeekModel();
         if (!apiKey || !model) {
-          throw new Error('请先填写 DeepSeek API Key 并选择模型。');
+          throw new Error('请先填写所选服务的 API Key 并选择模型。');
         }
         return [
           {
             apiKey,
-            baseUrl: getDefaultDeepSeekBaseUrl(),
+            baseUrl: preset.baseUrl,
             model,
           },
         ];
@@ -1546,11 +1544,10 @@
         githubStatusEl.style.color = '#666';
       }
       if (initialApiKey) {
-        deepseekStatusEl.textContent = '已载入当前 DeepSeek 配置；如更换 API Key 或模型，建议点击测试按钮。';
+        deepseekStatusEl.textContent = '已载入 API Key。更换服务或模型后，请先测试再保存。';
         deepseekStatusEl.style.color = '#666';
       }
 
-      syncProviderSections();
       syncRerankerFields();
       resetRerankerTestStatus();
 
@@ -1627,7 +1624,11 @@
       });
       providerInputs.forEach((input) => {
         input.addEventListener('change', () => {
-          syncProviderSections();
+          if (!input.checked) return;
+          preset = getPreset(input.value) || official;
+          deepseekInput.value = '';
+          syncProviderFields();
+          resetDeepSeekStatus();
           setErrorText(
             'DeepSeek 密钥将加密写入 GitHub Secrets（用于 GitHub Actions），并同步生成本地 secret.private 备份。',
             '#999',
@@ -1700,40 +1701,18 @@
         }
       });
 
-      deepseekVerifyBtn.addEventListener('click', async () => {
-        const key = normalizeText(deepseekInput.value);
-        if (!key) {
-          deepseekStatusEl.textContent = '请先输入 DeepSeek API Key。';
-          deepseekStatusEl.style.color = '#c00';
-          deepseekOk = false;
-          return;
-        }
-        deepseekVerifyBtn.disabled = true;
-        deepseekStatusEl.textContent = '正在测试 DeepSeek 配置...';
-        deepseekStatusEl.style.color = '#666';
-        try {
-          const models = await pingChatModels(buildPingEntries(), deepseekStatusEl);
-          deepseekStatusEl.textContent = `✅ 配置可用：${models.join(', ')}`;
-          deepseekStatusEl.style.color = '#28a745';
-          deepseekOk = true;
-        } catch (e) {
-          deepseekStatusEl.textContent = `❌ 验证失败：${e.message || e}`;
-          deepseekStatusEl.style.color = '#c00';
-          deepseekOk = false;
-        } finally {
-          deepseekVerifyBtn.disabled = false;
-        }
-      });
-
-      deepseekTestBtn.addEventListener('click', async () => {
+      const testDeepSeekConfig = async () => {
+        const revision = configRevision;
         deepseekTestBtn.disabled = true;
         deepseekVerifyBtn.disabled = true;
         try {
           const models = await pingChatModels(buildPingEntries(), deepseekStatusEl);
+          if (revision !== configRevision) return;
           deepseekStatusEl.textContent = `✅ 配置可用：${models.join(', ')}`;
           deepseekStatusEl.style.color = '#28a745';
           deepseekOk = true;
         } catch (e) {
+          if (revision !== configRevision) return;
           deepseekStatusEl.textContent = `❌ 测试失败：${e.message || e}`;
           deepseekStatusEl.style.color = '#c00';
           deepseekOk = false;
@@ -1741,7 +1720,9 @@
           deepseekTestBtn.disabled = false;
           deepseekVerifyBtn.disabled = false;
         }
-      });
+      };
+      deepseekVerifyBtn.addEventListener('click', testDeepSeekConfig);
+      deepseekTestBtn.addEventListener('click', testDeepSeekConfig);
 
       genBtn.addEventListener('click', async () => {
         const githubToken = normalizeText(githubInput.value);
@@ -1759,7 +1740,7 @@
           return;
         }
 
-        if (providerDraft.providerType === 'deepseek' && !deepseekOk) {
+        if (!deepseekOk) {
           setErrorText('请先点击“测试当前配置”，确认 DeepSeek 配置可用。', '#c00');
           return;
         }

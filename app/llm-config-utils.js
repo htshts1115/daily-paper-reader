@@ -8,17 +8,20 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
-  const DEFAULT_DEEPSEEK_CHAT_MODELS = [
-    'deepseek-v4-flash',
-    'deepseek-v4-pro',
-  ];
+  const DEFAULT_DEEPSEEK_CHAT_MODELS = Object.freeze(['deepseek-flash']);
   const DEEPSEEK_V4_MAX_OUTPUT_TOKENS = 393216;
   const DEEPSEEK_PRESETS = Object.freeze({
     deepseek: Object.freeze({
       key: 'deepseek',
       label: 'DeepSeek 官方',
       baseUrl: 'https://api.deepseek.com',
-      models: Object.freeze(['deepseek-v4-flash', 'deepseek-v4-pro']),
+      models: DEFAULT_DEEPSEEK_CHAT_MODELS,
+    }),
+    openrouter: Object.freeze({
+      key: 'openrouter',
+      label: 'OpenRouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      models: Object.freeze(['deepseek/deepseek-v4.1-flash-1214']),
     }),
   });
 
@@ -111,10 +114,13 @@
 
   const inferProviderType = (secret) => {
     const safeSecret = secret && typeof secret === 'object' ? secret : {};
+    const summary = resolveSummaryLLM(safeSecret);
+    if (summary) {
+      return summary.baseUrl === DEEPSEEK_PRESETS.openrouter.baseUrl ? 'openrouter' : 'deepseek';
+    }
     const llmProvider = safeSecret.llmProvider || {};
-    const explicit = normalizeText(llmProvider.type || llmProvider.provider || '').toLowerCase();
-    if (explicit === 'deepseek') {
-      return 'deepseek';
+    if (normalizeText(llmProvider.type || llmProvider.provider).toLowerCase() === 'openrouter') {
+      return 'openrouter';
     }
     return 'deepseek';
   };
@@ -137,6 +143,7 @@
     if (/(^|\/\/)(api\.)?deepseek\.com(?:$|\/)/i.test(normalizedBaseUrl)) {
       return 'deepseek';
     }
+    if (normalizedBaseUrl === DEEPSEEK_PRESETS.openrouter.baseUrl) return 'openrouter';
     if (normalizedModel.startsWith('deepseek-')) {
       return 'deepseek';
     }

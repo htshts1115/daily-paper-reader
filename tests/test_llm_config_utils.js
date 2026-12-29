@@ -104,13 +104,28 @@ function testGetDeepSeekPreset() {
       key: 'deepseek',
       label: 'DeepSeek 官方',
       baseUrl: 'https://api.deepseek.com',
-      models: ['deepseek-v4-flash', 'deepseek-v4-pro'],
+      models: ['deepseek-flash'],
     },
   );
   assert.equal(getDeepSeekPreset('other-a'), null);
   assert.equal(getDeepSeekPreset('other-b'), null);
   assert.equal(getDeepSeekPreset('other-c'), null);
   assert.equal(getDeepSeekPreset('other-d'), null);
+}
+
+function testOpenRouterFlash() {
+  const preset = getDeepSeekPreset('openrouter');
+  const model = 'deepseek/deepseek-v4.1-flash-1214';
+  const baseUrl = 'https://openrouter.ai/api/v1';
+  assert.deepEqual(preset.models, [model]);
+  assert.equal(preset.baseUrl, baseUrl);
+  assert.equal(buildChatCompletionsEndpoint(preset.baseUrl), baseUrl + '/chat/completions');
+  const saved = { summarizedLLM: { baseUrl, model, apiKey: 'test-only' } };
+  assert.equal(inferProviderType(saved), 'openrouter');
+  assert.equal(inferChatApiProfile(baseUrl, model), 'openrouter');
+  assert.equal(buildConnectivityTestPayload({ baseUrl, model }).model, model);
+  assert.deepEqual(buildStreamingChatPayload({ baseUrl, model, messages: [] }),
+    { model, messages: [], stream: true });
 }
 
 function testInferChatApiProfile() {
@@ -256,6 +271,7 @@ testSanitizeModelList();
 testResolveChatModelsAndSummary();
 testInferProviderType();
 testGetDeepSeekPreset();
+testOpenRouterFlash();
 testInferChatApiProfile();
 testResolveJsonResponseMode();
 testResolveMaxOutputTokens();
