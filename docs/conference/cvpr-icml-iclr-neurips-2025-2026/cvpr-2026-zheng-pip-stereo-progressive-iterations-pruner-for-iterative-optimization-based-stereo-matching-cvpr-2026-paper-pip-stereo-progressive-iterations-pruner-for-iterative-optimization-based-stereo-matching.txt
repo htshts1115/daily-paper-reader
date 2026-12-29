@@ -1,0 +1,415 @@
+Title: Pip-Stereo: Progressive Iterations Pruner for Iterative Optimization based Stereo Matching
+
+URL Source: https://openaccess.thecvf.com/content/CVPR2026/papers/Zheng_Pip-Stereo_Progressive_Iterations_Pruner_for_Iterative_Optimization_based_Stereo_Matching_CVPR_2026_paper.pdf
+
+Published Time: Sat, 16 May 2026 16:47:06 GMT
+
+Number of Pages: 10
+
+Markdown Content:
+# Pip-Stereo: Progressive Iterations Pruner for Iterative Optimization based Stereo Matching 
+
+## Jintu Zheng * † 
+
+## , Qizhe Liu †
+
+## , HuangXin Xu, Zhuojie Chen ARIDGE, XPENG 
+
+> zhengjt@aridge.com
+
+## Abstract 
+
+While iterative stereo matching achieves high accuracy, its dependence on Recurrent Neural Networks (RNN) hinders edge deployment, a challenge underexplored in existing re-searches. We analyze iterative refinement and reveal that disparity updates are spatially sparse and temporally re-dundant. First, we introduce a progressive iteration prun-ing strategy that suppresses redundant update steps, effec-tively collapsing the recursive computation into a near-single-pass inference. Second, we propose a collabora-tive monocular prior transfer framework that implicitly em-beds depth priors without requiring a dedicated monocu-lar encoder, thereby eliminating its associated computa-tional burden. Third, we develop FlashGRU, a hardware-aware RNN operator leveraging structured sparsity and I/O-conscious design, achieving a 7.28 × speedup, 76.6% memory peak reduction and 80.9% global memory requests reduction over natvie ConvGRUs under 2K resolution. Our PipStereo enables real-time, high-fidelity stereo matching on edge hardware: it processes 320 ×640 frames in just 75ms on an NVIDIA Jetson Orin NX (FP16) and 19ms on RTX 4090, matching the accuracy of large iterative based models, and our generalization ability and accuracy far ex-ceeds that of existing real-time methods. Release refer to: https://github.com/XPENG-Aridge-AI 
+
+## 1. Introduction 
+
+Stereo matching, a cornerstone of computational vision since the dawn of binocular perception, remains pivotal in reconstructing the three dimensional fabric of the world from dual perspectives, its enduring relevance echoing through decades of practical robotic or autonomous driving deployment. Recently, iterative optimization-based stereo matching models, e.g., MonSter [6, 7], DEFOM-Stereo [12], IGEV 
+
+> *Corresponding author and team leader.
+> †Both work on core development, as co-first authors.
+
+[34, 36], CREStereo [13] and Raft-Stereo [15], have con-sistently claimed prominent positions across a multitude of benchmarks, their ascendancy owed in no small part to a potent mechanism of Gate Recurrent Units (GRU), one kind of Recurrent Neural Network (RNN). Yet, in the crucible of real-time deployment, such recurrent paradigms are often eschewed, however alluring their accuracy may be. Drawing upon aggregated practical experience and eval-uation from our large AI-Infra teams, we identify two prin-cipal factors. First, static graphs with iterative loops suf-fer from complex control flow that hinders operator fu-sion makes RNNs highly sensitive to quantization noise. Second, and most critically in the context of high resolu-tion stereo vision, RNNs impose substantially heightened memory bandwidth demands. This memory-intensive be-havior becomes especially pronounced at scale, where the resolution extent of input images amplifies data movement overhead and bottlenecks. In summary, the incorporation of RNN layers significantly hinders the edge device de-ployment, an obstacle that is both profound and insidious. Crucially, this challenge cannot be captured by simplistic, scalar metrics such as model parameter count or FLOPs, which fail to reflect the real-world complexities of infer-ence latency, memory access patterns, and hardware com-patibility introduced by recurrent structures. The prevailing approaches have disproportionately centered on eliminating cost volume computation, while largely neglecting the de-ployment bottlenecks inherently entailed by RNN layers. Most real-time approaches circumvent iterative refine-ment by streamlining costly components, most notably through innovations in feature extraction [33, 35, 37] and regularization architectures tailored to the cost volume [1, 11, 14, 24]. Yet such real-time methods, relying as they do on module redesign, often exhibit a lamentable degradation in accuracy when finetuned for subdomains, falling short of the performance witnessed on public benchmarks. From the experience of engineering, we observe that non-iterative real-time approaches exhibit markedly inferior generaliza-tion and robustness compared to their iterative counterparts, even when both are engineered under comparable latency This CVPR paper is the Open Access version, provided by the Computer Vision Foundation. Except for this watermark, it is identical to the accepted version; the final published version of the proceedings is available on IEEE Xplore. 7503 Iter0                              
+
+> Iter31 Iter31 Iter31 Iter31 Iter31
+> Iter1 Iter2 Iter3 Iter4 Iter5 Iter6 Iter7 Iter8 Iter9
+> 0.19% Updated areas 0.05% 0.014% 0.09% 0.13%
+> Raft-Stereo:
+> IGEV-Stereo:
+> Iter0 Iter1 Iter2 Iter3 Iter4 Iter5 Iter6 Iter7 Iter8 Iter9
+> Updated iterations increased
+> Iter12
+> 𝑑𝑖𝑠𝑝 t=0 = ∆𝑑 0+ 0
+> 𝑑𝑖𝑠𝑝 t=0 = ∆𝑑 0+ disp 𝜆
+> The updated areas are mostly redundant and similar.
+> Iter13
+> Hit ratio of same update flags to previous iteration
+> IGEV RAFT
+> Hit
+> ratio
+
+Figure 1. Iteration update positions and hit ratios on Middlebury [20] test set. Red pixels denote updates; left color bars show consistency with the previous iteration. Refinements are sparse, highly redundant, and affect only a small fraction of the image. 
+
+constraints. This compels us to ponder: is iterative refine-ment truly an indispensable instrument for attaining preci-sion in both the training and inference of stereo matching? We conduct an analysis of how iterative refinement influ-ence disparity estimation to further explore. As illustrated in Fig. 1, we select two representative paradigms: Raft-Stereo [15], which initiates refinement from a null dispar-ity hypothesis, and IGEV [34], which bootstraps its updates from a coarse initial disparity. We analyze the spatial foot-print of iterative updates on the Middlebury [21] test set, and quantifying their update flags hit ratio (i.e., 0 is no up-date, 1 is updated, and obtain the overlap of two flag maps). Both iterative paradigms converge on a strikingly consistent observation: refinement activity is highly sparse and over-whelmingly redundant. As shown in Fig. 1, the hit ratio exhibits a clear upward trajectory across iterations. In the case of IGEV [34], it stabilizes remarkably early, surpassing and sustaining a level above 0.99 from iteration 10 onward. RAFT [15] begins its refinement from a null disparity hy-pothesis, resulting in a more gradual ascent; nevertheless, by around iteration 15, its hit ratio likewise converges to a near-constant plateau exceeding 0.99. This convergence underscores a characteristic: after a brief transient phase, successive updates overwhelmingly revisit the same sparse set of pixels, signaling the onset of diminishing returns in the refinement process. By the time the 32 iterations are reached, the set of updated pixels dwindles to less than 1% of the entire image, revealing a process in which most iter-ations merely echo what has already been settled. Inspired by the aforementioned insights, we introduce three novel designs that thoughtfully reconcile the high ac-curacy and strong generalization inherent to iterative meth-ods with the stringent computational and memory-access constraints imposed by edge deployment. First, we propose a novel pruning algorithm for iterative optimization-based stereo matching. We apply successive halving to prune the total number of iterations and perform progressive feature alignment, aiming to gradually drive the recursive compu-tation graph toward convergence within a single iteration. Under this pruning scheme, existing iterative optimization-based stereo matching methods can eliminate the I/O and computational bottlenecks of RNNs, achieving significantly accelerated inference on edge devices while preserving high accuracy, leaving all existing real-time based methods far behind. Recent studies have compellingly demonstrated that incorporating monocular depth priors significantly en-hances the capacity of stereo matching models to disam-biguate ill-posed regions [6, 7, 12]. However, they in-variably embed a dedicated depth-prediction foundation model (as an independent feature encoder) into the over-all pipeline, thereby imposing a substantial computational burden that impedes deployment on edge devices. To this end, we propose a collaborative learning paradigm that en-ables knowledge transfer of monocular depth priors through re-parameterized encoders block within the student branch. This design effectively offloads the computational overhead of an explicit monocular depth encoder, allowing the stereo and monocular streams to share a unified, lightweight fea-ture extractor. Moreover, we develop a sparse GRU oper-ator, FlashGRU, designed with a hardware-aware philoso-phy that diverges fundamentally from prior real-time ap-proaches [11, 14, 24, 37]. Our design is crafted in ac-cordance with the inherent characteristics of contemporary GPUs and NPUs. By making the RNN parts I/O aware and leveraging structured sparsity, FlashGRU attains a threefold acceleration compared to the native Selective GRU imple-mentation, without significantly sacrificing precision. We validate our three designs through extensive ex-periments, achieving the best accuracy and speed trade-off for iterative stereo matching. Rigorous edge-hardware 7504 benchmarking and performance counter analysis reveal the memory-access bottleneck of high-resolution iterative methods, and confirm our designs inherently reduce both compute and memory demands, yielding a hardware-aware, deployment-friendly architecture. Our contributions can be summarized as follows: • We propose a novel Progressive Iterations Pruning algo-rithm ( Pip-Stereo ), for iterative stereo matching meth-ods, to eliminate the deployment bottleneck of RNN. • We propose a collaborative learning paradigm for monoc-ular depth prior transfer instead of embedding a founda-tional depth network into inference. • We introduce an efficient GRU operator via structured sparsity and I/O aware (FlashGRU), which has advan-tages in overcome memory access wall at high resolution images. 
+
+## 2. Related Work 
+
+Iterative Optimization in Stereo Matching. Early stereo matching networks predominantly relied on cost-volume filtering [4, 5, 9, 10, 16, 23, 38] to recover disparity maps. In contrast, a new generation of methods grounded in itera-tive optimization [7, 12, 13, 15, 29, 34] has recently demon-strated remarkable gains in accuracy. These approaches har-ness recurrent architectures, most notably ConvGRU layers, to progressively refine disparity estimates through multiple update steps. Broadly speaking, they fall into two dominant paradigms: the zero-initialized iterative scheme exemplified by RAFT-Stereo [15], which begins refinement from a null disparity hypothesis, and the regularized initialization strat-egy pioneered by IGEV [34], which bootstraps optimiza-tion from a coarse but structured initial estimate. Build-ing upon these foundations, several powerful variants have emerged. CREStereo [13] introduces a coarse-to-fine dis-parity propagation mechanism that aligns refinement with multi-scale geometry, while Selective-IGEV [29] incorpo-rates importance-aware attention maps to dynamically allo-cate computational focus toward ambiguous or textureless regions. More recently, spurred by the rapid advances in monocular depth foundation models, works such as Mon-Ster [7] and DEFOM-Stereo [12] have leveraged monocu-lar depth priors to accelerate convergence in stereo match-ing—effectively injecting global geometric inductive bias into the iterative process. Nevertheless, these sophisticated designs ill-suited for deployment on edge platforms. The la-tency they incur, e.g., MonSter [7] requiring approximately 7.6 seconds per 384 × 1344 frame on an NVIDIA Orin NX, is prohibitive for real-time applications such as au-tonomous driving or robotic navigation, where tens of mil-lisecond inference is often mandatory. The deployment bot-tleneck of iterative methods mainly arises from two issues: the high cost of building and processing cost volumes, and the poor hardware efficiency of recurrent modules. While cost-volume redundancy has been extensively addressed in prior work, and lies beyond our scope, efficient recurrence remains a critical yet overlooked challenge. 
+
+Efficiency and Accuracy Trade-offs. Current approaches [1, 1, 11, 14, 24, 33, 35, 37] that prioritize efficiency typ-ically dispense entirely with the RNN part, substituting it with bespoke architectural innovations or alternative regres-sion paradigms in an attempt to offset the consequent loss in accuracy. The prevailing focus of these methods lies pre-dominantly in refining the feature extraction stage of the cost volume. For instance, LightStereo [11] introduces a 2D cost aggregation mechanism; CoEx [1] enhances channel-wise features within the cost volume through guided excita-tion; HitNet [24] replaces the RNN with a multi-level cas-caded propagation scheme; AANet [37] incorporates chan-nel attention to recalibrate cost volume representations; and IINET [14] proposes leveraging MLP to refine cost vol-ume computation. Nevertheless, these architectures, often engineered with an overriding emphasis on structural par-simony, exhibit markedly limited adaptability when fine-tuned on data from specialized subdomains. Their robust-ness and generalization capabilities fall significantly short of those achieved by iterative, RNN-based formulations. Concurrently, a parallel line of research has sought to en-hance the efficiency of iterative stereo methods: exempli-fied by approaches such as RAFT-Stereo’s [15] slow-fast scheme, RT-MonSter [6], and RT-IGEV [36]. These meth-ods truncate the number of refinement iterations, reduce GRU levels, or downscale the backbone architecture. While such measures succeed in accelerating inference, they do so at a steep cost in accuracy. The inherent temporal depen-dency of recurrent mechanisms, renders them acutely sen-sitive to architectural simplifications. In this paper, we ad-dress this fundamental trade-off, and propose the principled solutions that reconciles efficiency with performance. 
+
+## 3. Method 
+
+3.1. Overview 
+
+Our goal is to dismantle the deployment bottleneck endemic to iterative optimization–based stereo matching methods, without compromising state-of-the-art accuracy. As de-picted in Fig. 2, our approach departs fundamentally from conventional training paradigms through a two-stage learn-ing strategy: (1) Monocular depth prior transfer learning, which harnesses rich cues from pretrained monocular depth estimators to resolve ambiguities in ill-posed regions; and (2) Pruned finetuning, which distills the iterative refinement process into a single-pass inference while preserving high-fidelity disparity predictions. We introduce the training im-plementation in Sec. 3.2, 3.3, detailing each algorithm ra-tionale and integration. To further broaden applicability, we introduce FlashGRU, an I/O-aware, structurally sparse 7505 Student Encoder  
+
+> Left Image
+> Right Image
+> Monocular
+> Teacher
+> Model
+> 3x3 DW 1x1 DW
+> SE
+> 1x1
+> 1x1
+> 3x3 DW
+> SE
+> 1x1
+> 1x1
+> Inference
+> Fuse
+> Operators
+> Training
+> Re-parameterization Block
+
+…
+
+> Re-param Blocks Sequence
+
+…  
+
+> Multi-level
+> Features
+> Alignment
+> Cost Volume
+> 3D Regularization Features
+> Alignment Recurrent GRU Update Branch (N iters)
+> L
+> Cost Volume
+> L
+
+…
+
+…
+
+…             
+
+> GRU Update Once Branch
+> …
+> Recurrent GRU Update Branch (N iters)
+> Delta Disparity Progressive
+> Alignment
+> Soft Labels Alignment
+> …
+> …
+> Prune Update Iters in Progressive
+> Feature Transfer
+> ∆𝑑 0′
+> ∆𝑑 0∆𝑑 1∆𝑑 2∆𝑑 3
+> ∆𝑑 1
+> ′
+> Copy
+> weights initially ∆𝑑 0′+ ∆𝑑 1′
+> ∆𝑑 0+ ∆𝑑 1+ ∆𝑑 2+ ∆𝑑 3
+> Loss
+> ∆𝑑 0∆𝑑 1∆𝑑 n∆𝑑 2
+> ∆d
+> ∆𝑑 0′
+> Stage1: Monocular Depth Prior Transfer Learning
+> Stage2: Pruned Finetuning
+> An Example of Update Iters Pruning
+> Loss
+> Loss
+> ∆𝑑 0′′
+> Loss
+> First Prune 1/2 iters
+> Next Prune 1/4 iters
+> Frozen Gradient updated
+> ∆𝑑 0′+ ∆𝑑 1′
+> ∆𝑑 0
+> ′∆𝑑 1′
+> SuperNet search
+> Iter pair with hidden states alignment
+
+Figure 2. Overview of two-stage training: (1) depth prior transfer via multi-level and cost volume feature alignment, and (2) pruned finetuning with progressively fewer iterations, training only the ConvGRU modules. 
+
+recurrent operator designed as a lightweight fallback for ar-chitectures resistant to single-iteration compression, such as those relying on zero-disparity initialization. 
+
+3.2. Monocular Depth Prior Transfer Learning 
+
+The objective of first stage is to transfer knowledge from a monocular depth prediction foundation model that is ben-eficial for stereo matching. To this end, we instantiate a teacher-student framework: the teacher network leverages a monocular foundation model (depth-anythingv2-L [40] adopted) with strong generalization capabilities. The gra-dients from monocular depth teacher and student networks are co-updated in tandem. To accelerate the convergence of collaborative learning, we determine the student for adapt-ing the teacher network through early warm-up training. 
+
+3.2.1. Blocks Allocation via Supernet Search 
+
+We adopt the lightweight RepViT [27] block as the student backbone’s basic unit (Fig. 2, bottom left). Unlike standard practice, directly finetuning a pretrained RepViT, we per-form a dedicated architectural search to discover a stereo matching transfer learning specific configuration. In itera-tive frameworks, the multi-scale features produced by the backbone are directly or indirectly leveraged across mul-tiple downstream modules, for instance, fused within the context network to enrich context reasoning. We posit that the significance of features varies across resolution levels: for example, the 4 × downsampled features play a pivotal role in constructing the cost volume. To this end, we per-form a fine-grained supernet search to sample a student net-work, optimizing the capacity of allocateing the feature rep-resentation of each layer, determining precisely how much high-frequency details and how much abstract contextual knowledge should be preserved at every stage of the encod-ing hierarchy. We begin by initializing the student from the M2-3 back-bone of RepViT. From this seed architecture, we clone the existing blocks to serval times, spanning two structural vari-ants, with and without channel squeeze excitation, across four distinct resolutions, thereby expanding into a super-net. This supernet is then subjected to a brief yet effective warmup phase to stabilize its initial representations. Subse-quently, we deploy a genetic algorithm to conduct a struc-tured search over layer-wise configurations. This evolution-ary process is designed to uncover both redundant blocks and those critically sensitive to accuracy, ultimately yield-ing an optimized block arrangement tailored to each resolu-tions. 
+
+3.2.2. Teacher-to-Student Features Alignment 
+
+To impose meaningful feature-level guidance from teacher to student, we enforce alignment of pivotal representa-tions along the inference pipeline, specifically, the multi-resolution contextual features and the cost volume embed-dings produced by the regularization network for disparity regression. This cross-architectural correspondence is su-pervised through the Mean Squared Error (MSE) loss. 
+
+3.3. Progressive Iteration Pruner (PIP) 
+
+We propose a simple yet effective iterative pruning algo-rithm that preserves accuracy while progressively reducing the number of recurrent steps. For convenience, we refer to 7506 the RNN with More Iterations in each pruning process as Mi-RNN and the one with Fewer Iterations as Fi-RNN. As illustrated in the right panel of Fig. 2, we confine finetuning exclusively to the RNN module. The Fi-RNN weights are initialized from the Mi-RNN, and a halving schedule is ap-plied to the number of unrolled iterations. This successive pruning, iteratively collapsing a multi-step inference trajec-tory into a more compact counterpart, guides the architec-ture toward a minimal yet performant recurrent depth, with less sacrificing fidelity to the original output distribution. Formally, let the Mi-RNN define a discrete dynamical system. 
+
+zMi-RNN  
+
+> t+1
+
+= Fθ (zMi-RNN  
+
+> t
+
+), t = 0 , . . . , T − 1, (1) where zt ∈ Rd denotes the hidden state at iteration t, and 
+
+T is the total number of iterations (e.g., T = 24 adopted in experiments). The Mi-RNN executes only S = T /r steps (with compression ratio r = 2 ): 
+
+zFi-RNN  
+
+> s+1
+
+= Gφ(zFi-RNN  
+
+> s
+
+), s = 0 , . . . , S − 1. (2) We enforces skip-step equivalence: the Mi-RNN’s trajec-tory should reproduce the aggregated effect of the Fi-RNN’s full trajectory over coarse time intervals. Specifically, let 
+
+Ψ( ·) denote the output mapping (e.g., disparity update block). We define the Mi-RNN’s block-aggregated output over each r-step window as 
+
+¯dMi-RNN  
+
+> s
+
+= 1
+
+r
+
+> r
+
+∑
+
+> i=1
+
+Ψ(zMi-RNN 
+
+> r(s−1)+ i
+
+), s = 1 , . . . , S, (3) and the Fi-RNN’s per-step output as dFi-RNN  
+
+> s
+
+= Ψ( zFi-RNN  
+
+> s
+
+).The core objective is to align the cumulative outputs up to each coarse step: 
+
+Lcum =
+
+> S
+
+∑
+
+> s=1
+
+∥∥∥∥∥
+
+> s
+
+∑
+
+> k=1
+
+dFi-RNN  
+
+> k
+
+−
+
+> s
+
+∑
+
+> k=1
+
+¯dMi-RNN 
+
+> k
+
+∥∥∥∥∥
+
+> 22
+
+. (4) This encourages the Fi-RNN to match not only instanta-neous predictions but also the evolutionary trend of the Mi-RNN’s refinement process. Additionally, we supervise the final disparity directly: 
+
+Lfinal = ∥∥dFi-RNN  
+
+> S
+
+− Ψ( zMi-RNN  
+
+> T
+
+)∥∥22, (5) and include hidden-state matching over the coarse grid: 
+
+Lhid =
+
+> S
+
+∑
+
+> s=1
+
+∥∥zFi-RNN  
+
+> s
+
+− zMi-RNN 
+
+> rs
+
+∥∥22. (6) The total loss is 
+
+L = Lcum + Lfinal + Lhid . (7) GRU Resolution Levels = 2        
+
+> Input features
+> of L2
+> Input features
+> of L4
+> Resolution coords rulebook
+> (static) Coords
+> of L2
+> Coords of L4
+> lookup
+> Assign fix SRAM
+> buffer for hidden states
+> Less HBM (or LPDDR) write back in unrolling T loops GRU .
+> (Operator fusion optimization based on spatial sparsity)
+> Top 5% confs
+> Attention
+> map Mask 95%
+> GEMM
+> …
+> Sigmoid & tanh kernels
+> fused
+> Gather
+> 3x3
+> Kernel in T0
+> … xT
+> Write back HBM to dense
+> hidden state
+> Scatter
+> example for L2 feats.
+
+Figure 3. Illustrion of the FlashGRU in 2 resolution levels and T loops, with 70% sparisity. 
+
+From a dynamical systems perspective, PIP algorithm learns a coarse-grained operator Gφ that approximates the 
+
+r-fold composition F(r) = F ◦ · · · ◦ F , while preserving the integral characteristics of the original trajectory, ensur-ing that the pruned model retains the Mi-RNN’s refinement effect despite reduced computational steps. In each pruning process, PIP enables a 2 × reduction in iteration count with minimal accuracy drop, and can be recursively applied for further compression (e.g., T → T / 2 → T / 4). 
+
+3.4. FlashGRU 
+
+In paradigms with non-zero initial disparity, aggressively reducing iteration counts leads to sharp accuracy degra-dation. In the update block, frequent updates to the hid-den state cause significant memory-bound stalls when pro-cessing high-resolution images. We observe that these up-dates are temporally coherent but spatially sparse. Lever-aging this property, we develop FlashGRU, a hardware I/O-aware operator that reducing expensive memory write back to compatible acceleration. 
+
+Multi-resolution Rulebook. As illustrated in Fig. 3, we leverage an importance map (predicted by channel-spatial attention module proposed in Selective-IGEV [29]) to se-lect candidate update regions, enforcing sparsity constraints by applying a threshold and retaining only the top-k pixels. We observe that in ConvGRU, different update units handle distinct resolution levels, so during initialization we con-struct a static multi-level bidirectional index mapping table that links pixel coordinates across the multi-resolution hier-archy to enable a more compact parallel computation graph. Based on the target sparsity level, we pre-allocate contigu-ous GPU buffer sizes for the entire computation pipeline. This multi-resolution coordinate mapping allows us to pack sparse pixels from multiple levels as contiguously as possi-ble into GPU buffers, thereby reducing memory fragmenta-tion overhead and facilitating computation within a single GPU context. 7507 Method Iters. Sceneflow [17] ETH3D [22] KITTI 2012 [18] KITTI 2015 [8] 
+
+Latency(s) EPE Bad-1 Bad-1 RMSE Out-2 Out-2 Out-3 Out-3 D1-bg D1-all D1-bg D1-all All Noc All Noc Noc All Noc All Noc Noc All All RaftStereo[15] 32 0.72 2.44 2.60 0.36 1.92 2.42 1.30 1.66 1.44 1.69 1.58 1.82 2.95 IGEV[34] 12 0.49 1.12 1.51 0.34 1.71 2.17 1.12 1.44 1.27 1.49 1.38 1.59 1.29 SelectiveIGEV[29] 12 0.44 1.23 1.56 0.29 1.59 2.05 1.07 1.38 1.22 1.44 1.33 1.55 1.61 DEFOMStereo[12] 32 0.42 0.70 0.78 0.22 1.43 1.79 0.94 1.18 1.25 1.41 1.15 1.33 5.05 FoundaStereo(L)[32] 32 - 0.26 0.48 0.20 - - - - - - - - 14.02 S2M2(XL)[19] 3 - 0.22 0.26 0.20 - - - - 2.51 3.12 2.61 3.23 5.08 MonSter[7] 32 0.37 0.46 0.72 0.20 1.36 1.75 0.84 1.09 1.05 1.33 1.13 1.41 7.63 MonSter++[6] 32 0.37 0.25 0.45 0.18 1.30 1.70 0.79 1.07 1.02 1.29 1.12 1.37 7.63 BGNet+[33] 7 1.17 - - - 2.78 3.35 1.62 2.03 1.66 2.01 1.81 2.19 0.16 AANet[37] 7 0.87 5.01 5.41 0.58 2.30 2.96 1.55 2.04 1.80 2.32 1.99 2.55 0.48 LightStereo(S)[11] 7 0.73 21.82 22.81 8.15 3.28 3.93 1.88 2.34 1.83 2.11 2.00 2.30 0.13 CoEx[1] 7 0.67 19.78 20.15 5.95 2.54 3.09 1.55 1.93 1.62 1.86 1.74 2.02 0.17 FastACVNet+[35] 7 0.59 5.62 6.00 0.63 2.39 2.97 1.45 1.85 1.56 1.85 1.70 2.01 0.27 HITNet(L)[24] 7 0.55 2.79 3.11 0.46 2.00 2.65 1.41 1.89 1.54 1.54 1.74 1.98 0.44 IINet[14] 7 0.54 5.94 6.21 0.57 2.76 3.34 1.81 2.21 1.87 2.07 2.02 2.25 0.29 RT-IGEV++[36] 6 0.52 3.81 4.45 0.66 1.93 2.51 1.29 1.68 1.34 1.64 1.48 1.79 0.39 RT-MonSter++[6] 4 0.76 1.32 1.46 0.29 1.75 2.26 1.07 1.41 1.33 1.52 1.47 1.69 0.79 
+
+PipStereo (Ours) 1 0.45 (-13.5%) 0.35 (-73.4%) 0.67 (-54.1%) 0.19 (-34.4%) 1.60 1.65 0.92 0.94 1.20 1.49 1.33 1.44 0.44 
+
+Table 1. In-domain comparison with PipStereo. Top panel lists high-accuracy iterative approaches, while bottom panel includes real-time methods. PipStereo achieves accuracy competitive with state-of-the-art iterative methods while significantly outperforming all high-accuracy approaches in inference latency, and substantially surpassing existing real-time methods in accuracy. The item and item are the best and second best in each panel. Latencies are tested in 384 × 1344 resolution on Orin NX (25W power mode, FP32 precision). 
+
+Operator Fusion in Loops. We unroll the recurrent com-putation and implement the sequential convolutions in the GRU as a temporally fused kernel, leveraging the index mapping table to minimize the number of memory write-backs. The gain of FlashGRU would be scaled up in high-resolution inputs, and limited to the GPU on-clip memory size (or L2 cache size in edge device) in different devices. 
+
+## 4. Experiment 
+
+4.1. Experiment Setup 
+
+Declarations. We denote the standard version as Pip-Stereo , which incorporates both Monocular Prior Transfer (MPT) and Progressively Iterative Pruning (PIP), reducing the number of refinement iterations from 32 to 1. To assess the impact of PIP, we introduce PipStereo-i32 , a variant that retains all 32 iterations (i.e., without PIP). Intermedi-ate pruning stages are denoted as PipStereo-pk (k=1,2,3,4), where the number of iterations is 32 /2k. FlashGRU is a complementary acceleration strategy compatible with PIP. However, its speedup is marginal when only a single iter-ation remains; thus, we compare it against configurations with more than one iteration. We name those with Flash-GRU are Pk-Flash , e.g., P3-Flash retains 4 iterations. 
+
+Datasets. Follow most approaches [6, 7, 11, 29, 36], we create the Basic Training Set (BTS) following MonSter [7], including Sceneflow [17], CREStereo [13], Tartan Air [28], SintelStereo [3], FallingThings [26] and InStereo2K [2]. For supernet search set, we adopt 10% pairs from Founda-tion Stereo Dataset (FSD) [32]. We evaluate the KITTI2012                                                                                                             
+
+> Method Iter. based Sunny Cloudy Rainy Foggy Avg. Latency(s)
+> ZeroStereo[30] 73.15 2.69 11.71 1.70 4.81 OOM Nerf-Stereo[25] 72.88 2.95 8.47 3.41 4.43 -SMoEStereo[31] 73.51 3.11 6.08 4.77 4.37 -IGEV[34] X5.30 5.48 15.41 5.01 7.80 1.29 Selective-IGEV[29] X5.67 5.35 13.84 4.79 7.41 1.61 DefomStereo[12] X3.39 3.13 12.84 2.57 5.48 5.05 FoundaStereo[32] X3.22 2.81 11.20 2.50 4.93 14.02 MonSter++[6] X2.60 2.12 3.08 2.94 2.69 7.63 HITNet(L)[24] 790.53 90.43 96.40 96.73 93.52 0.44 IINet[14] 717.73 24.26 38.10 30.69 27.70 0.29 CoEx[1] 717.39 22.06 29.28 23.05 22.95 0.17 LightStereo(S)[11] 79.68 11.01 16.80 14.81 13.08 0.13 RT-MonSter++[6] X3.18 2.86 5.90 4.76 4.18 0.79 RT-IGEV++[36] X4.33 5.30 14.25 8.27 8.04 0.39
+> PipStereo (Ours) X(Only 1) 3.27 2.69 7.71 3.76 4.35 0.44
+
+Table 2. Zero-shot generalization performance. Evaluation on DrivingStereo [39] under diverse weather conditions, reported us-ing the D1-All metric. 
+
+[8], KITTI2015 [18], Sceneflow [17] and ETH3D [22] benchmarks. we adopt the DrivingStereo [39] as zero-shot generalization validation following MonSter++ [6]. 
+
+Implementation Details. We develop basic modules of PipStereo based on Selective-IGEV [29]. All models are trained and validated on a cluster of 8 NVIDIA RTX 4090 GPUs (24GB HBM). Whole model efficiency profil-ing is conducted on an NVIDIA Jetson Orin NX (16GB LPDDR5). FlashGRU is implemented using CUDA 11.4 within JetPack 5.3. In Stage 1, we first warm up the su-pernet for 10K steps on the BTS, then freeze its weights and perform supernet search over 10K generations on 10% of the FSD [32] using an early-exit strategy. Subsequently, we train for 200K steps to transfer monocular depth priors, with a learning rate of 2.5e-4, weight decay of 1e-5, and 7508 IGEV  PipStereo Monster++  
+
+> Foggy (Blur details) Sunny (Sharp shadow edge) Rainy (Reflected ground)
+> Foundation
+
+Figure 4. Visual comparison. Leveraging depth prior, PipStereo successfully handles ill-posed regions and produces sharper details and more coherent structures compared to IGEV[34]. 
+
+batch size 24. Task-specific finetuning on ETH3D [22] and KITTI [8, 18] benchmarks follows for 100K steps. In Stage 2, we apply the PIP algorithm and finetune only the update block for 50K steps with a learning rate of 2e-4 and batch size 64. For zero-shot generalization evaluation, both stages are trained on the full BTS as same as MonSter++[6].. 
+
+4.2. Integrated Performance 
+
+In-Domain Comparison. As illustrated in Tab. 1, we com-pare PipStereo with the high-accuracy iterative based ap-proaches and real-time methods. On SceneFlow [17], Pip-Stereo outperforms the second-best method by a substantial margin of 13.5%. On ETH3D [22], it achieves significant gain: 73.4% lower Bad-1 (Noc), 54.1% lower Bad-1 (All), and 34.4% lower RMSE (Noc). PipStereo achieves accu-racy on par with state-of-the-art methods that rely on multi-ple iterative refinements, yet delivers astonishing efficiency on edge platform, its inference is 22 × faster than MonSter [7], 14 × faster than DEFOM-Stereo [12], and a remark-able 41 × faster than FoundationStereo-L [32]. This striking balance of precision and speed underscores its promise for resource-constrained edge deployment. 
+
+Zero-Shot Generalization. Tab. 2 presents a comparison of zero-shot generalization performance across representa-tive approaches. CoEx [1], HITNet [24], LightStereo [11], and IINET [14] are evaluated using models trained solely on SceneFlow; RT-MonSter++ [6] and RT-IGEV++ [36] lever-age mixed-dataset pretraining; all other results are adopted from the reported numbers in Cheng et al. [6]. Notably, as evidenced by rows 1-4 of Tab. 2, non-iterative real-time methods exhibit markedly limited generalization capability. In contrast, even lightweight iterative approaches demon-strate substantially stronger cross-domain robustness. This                                                                                                                       
+
+> ID Method Alias Infer iters. SceneFlow[17] Latency(s)
+> 1Selective-IGEV[29] -12 0.44 1.61 2--32 0.44 3.57 3--10.64 0.60 4+MPT (w./o. search) -32 0.40 3.40 5+MPT PipStereo-i32 10.56 0.44 6+MPT PipStereo-i32 32 0.38 3.40 7+MPT, +PIP PipStereo-p1 16 0.38 1.87 8+MPT, +PIP PipStereo-p2 80.40 1.02 9+MPT, +PIP PipStereo-p3 40.41 0.68 10 +MPT, +PIP PipStereo-p4 20.43 0.51 11 +MPT, +PIP PipStereo 10.45 0.44 12 +MPT, +PIP, +Flash P2-Flash 80.43 0.76 13 +MPT, +PIP, +Flash P3-Flash 40.43 0.55 14 Raft-Stereo[15] -32 0.72 2.95 15 --13.65 0.86 16 --42.22 1.07 17 +PIP Raft-p5 12.16 0.86 18 +PIP Raft-p3 41.43 1.07 19 +PIP, +Flash Raft-p3-Flash 41.47 0.69
+> ID Strategy Alias Infer iters. ETH3D[22] Latency(s)
+> 20 FoundaStereo[32] -32 0.38 14.02 21 --10.94 7.14 22 +PIP Founda-p5 10.70 7.14
+
+Table 3. Integration ablations. MPT substantially boosts per-formance; PIP effectively curbs accuracy degradation from fewer iterations, while FlashGRU provides acceleration for methods that more than one iteration under PIP. 
+
+observation strongly suggests that iterative refinement plays an indispensable role in cultivating a model’s capacity for generalization, acting not merely as a post-hoc refiner but as a core inductive bias during learning. 
+
+4.3. Ablation Study 
+
+Tab. 3 compares 3 baselines (Selective-IGEV [29], Raft-Stereo [15], and FoundaStereo [32]) and their variants on EPE of Sceneflow [17] test set and Bad-1 (Noc) of ETH3D [22]. We use the aliases of variants in Tab. 3 for following content. 
+
+Effect of Monocular Prior Transfering (MPT). Compar-ing rows 1-5, the monocular depth prior transfer learning paradigm yields an overall 13.6% reduction in end-point error (EPE). The architecture obtained after supernetwork search demonstrates a notably improved convergence trend during pretraining and further achieves an additional 5% EPE reduction (see the appendix for detailed configurations of the block sequence and training gain). Comparing the Selective-IGEV baseline (with only a single inference iter-ation, row 3) against PipStereo-i32 (also using a single in-ference iteration, row 5), it is evident that the MPT provides a substantial ability to mitigate accuracy degradation. We il-lustrate a zero-shot visual comparison of DrivingStereo[39] on different challenges in Fig. 4. 
+
+Effect of Progressive Iteration Pruning (PIP). On row 5, we observe that directly applying PipStereo-i32 with a single inference iteration incurs an EPE increase of 0.18 (+32.1%). In contrast, after finetuning with the PIP algo-rithm for 5 times, the EPE is increase to only 0.07 (+15.5%), demonstrating that the PIP algorithm effectively mitigates 7509 Flash. Size RNN Latency Mem. Peak (MiB) Mem. Request                                   
+
+> 7320 ×736 28.8ms 743 2.260 ×e6
+> X320 ×736 14.8ms (×1.94 )561 (↓24.4% )0.947 ×e6(↓58.1% )
+> 7640 ×1472 45.2ms 1431 9.258 ×e6
+> X640 ×1472 15.2ms (×2.97 )715 (↓50.0% )2.189 ×e6(↓76.4% )
+> 71280 ×2944 122.4ms 4105 37.756 ×e6
+> X1280 ×2944 16.8ms (×7.28 )957 (↓76.6% )7.224 ×e6(↓80.9% )
+> Table 4. Efficiency gain of P3-Flash on NVIDIA RTX4090 24GB (Ada Lovelace). Baseline without ”Flash” is the ConvGRU implementation of Selective-IGEV[29], and tested on downsam-pled 4 ×feature map for update block. Red marks the speedup ratio. Green marks the reduction ratio. The ”Request” is the sum of ”ld/st” micro requests to GPU global memory.
+
+accuracy loss caused by reducing the number of iterations. Furthermore, we validate the effectiveness of PIP on both FoundationStereo [32]. As shown in rows 20-22, when FoundationStereo [32] is applied with only a single infer-ence iteration, its Bad-1 error increases by 0.6 (+61.2%). In contrast, after PIP fine-tuning (Founda-p5, row 22), the Bad-1 error rises by only 0.32 (+45.0%), clearly demon-strating PIP’s strong capability in suppressing accuracy degradation caused by reduced iteration counts. 
+
+Accuracy Degradation Study of PIP. Comparing rows 5 through 11 further reveals the gradual accuracy degrada-tion trend during the PIP finetuning process. Specifically, comparing rows 7 and 9 shows that compressing the iter-ation count from 32 to 16 has nearly negligible impact on accuracy, while further reduction leads to progressively in-creasing accuracy degradation. This observation aligns well with the hit-rate behavior of IGEV [34] illustrated in Fig. 1: beyond 10 iterations, the hit rate plateaus, and the degrada-tion pattern of PipStereo-pk closely matches this empirical finding. 
+
+Speedup Compensation for Pruning Less Iterations. The PIP algorithm demonstrates a clear ability to suppress accu-racy degradation for methods that employ regularized ini-tial disparity, e.g., FoundationStereo [32], IGEV [34], and Selective-IGEV [29]. However, rows 14-17 reveal a lim-itation of PIP when applied to methods relying solely on initial disparity: despite some mitigation benefit, the EPE of Raft-p5 remains above 2. As shown in rows 18, Raft-p3 retains a small number of iterations can effectively allevi-ate this accuracy drop, and by incorporating our proposed FlashGRU module, we achieve notable speedup: e.g., with only four iterations, Raft-p3-Flash enables a 1.55 × acceler-ation over RAFT-Stereo [15] with 4 iterations. Moreover, as evidenced in rows 11-13, FlashGRU is compatible with reg-ularized initial disparity paradigm and consistently delivers approximately 1.23 × inference speedup compared to con-ventional implementations at the same iteration count (e.g., P3-Flash and P2-Flash). 
+
+4.4. Efficiency Gain of FlashGRU 
+
+In Tab. 4, we present efficiency metrics for FlashGRU (CUDA 12.1) on the NVIDIA RTX 4090, as reported by Nsight Compute 2024.07. Due to limitations with unified memory on NX Orin, detailed memory access profiling was not feasible. Using P3-Flash, we evaluate three input res-olutions to assess peak GPU memory usage and inference speed at the iteration start and just before 4 × upsampling. 
+
+Speedup of FlashGRU. We demonstrate the remarkable ac-celeration potential of FlashGRU on the Ada Lovelace ar-chitecture. As shown in the third column of the table, the speedup benefit of FlashGRU becomes increasingly pro-nounced as resolution scales up. At 2K resolution (i.e., 1280 ×2944), FlashGRU achieves a latency speedup of up to 7.28 × for RNNs. Even at the standard resolution of 320 ×736, FlashGRU still delivers a 1.94 × speedup. 
+
+Global Memory Access Analysis. Native RNNs suffer from frequent global memory reads and writes of hidden states, which introduce numerous fine-grained bubbles dur-ing a computation graph. This inefficiency is dramatically exacerbated at high-resolution feature maps: as shown in rows 1, 3, and 5 of Tab. 4, both peak memory consump-tion and global memory access requests surge sharply with increasing resolution. FlashGRU’s performance gains stem primarily from aggressive memory-access optimization. As evidenced by rows 2, 4, and 6 of Tab. 4, in stark contrast, FlashGRU’s memory-efficiency advantage scales favorably with resolution, becoming even more pronounced at higher resolutions. At 2K resolution (1280 ×2944), FlashGRU re-duces memory instruction dispatches by an order of mag-nitude, achieving a 76.6% reduction in peak memory usage and an 80.9% decrease in global memory accesses. 
+
+## 5. Conclusion 
+
+While iterative stereo matching delivers high accuracy, its dependence on RNNs poses a significant barrier to deployment on resource-constrained edge devices—a challenge largely overlooked in prior work. We observe that disparity updates during iterative refinement exhibit strong spatial sparsity and temporal redundancy. Lever-aging this insight, we introduce three key innovations: (1) Progressive Iteration Pruning (PIP), which collapses recursive computation into an efficient near-single-pass inference; (2) a collaborative Monocular Prior Transfer (MPT) framework that implicitly integrates depth pri-ors without requiring an additional monocular encoder; and (3) FlashGRU, a hardware-aware RNN operator co-designed with structured sparsity and memory effi-ciency. Together, these components enable real-time stereo matching that matches the accuracy of large iterative models while achieving exceptional efficiency on edge hardware—significantly outperforming existing real-time methods in both accuracy and cross-domain generalization. 7510 References 
+
+[1] Antyanta Bangunharcana, Jae Won Cho, Seokju Lee, In So Kweon, Kyung-Soo Kim, and Soohyun Kim. Correlate-and-excite: Real-time stereo matching via guided cost volume excitation. In 2021 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , pages 3542–3548. IEEE, 2021. 1, 3, 6, 7 [2] Wei Bao, Wei Wang, Yuhua Xu, Yulan Guo, Siyu Hong, and Xiaohu Zhang. Instereo2k: a large real dataset for stereo matching in indoor scenes. Science China Information Sci-ences , 63:1–11, 2020. 6 [3] Daniel J Butler, Jonas Wulff, Garrett B Stanley, and Michael J Black. A naturalistic open source movie for opti-cal flow evaluation. In Computer Vision–ECCV 2012: 12th European Conference on Computer Vision, Florence, Italy, October 7-13, 2012, Proceedings, Part VI 12 , pages 611– 625. Springer, 2012. 6 [4] Junda Cheng, Xin Yang, Yuechuan Pu, and Peng Guo. Re-gion separable stereo matching. IEEE Transactions on Mul-timedia , 25:4880–4893, 2022. 3 [5] Junda Cheng, Gangwei Xu, Peng Guo, and Xin Yang. Coa-trsnet: Fully exploiting convolution and attention for stereo matching by region separation. International Journal of Computer Vision , 132(1):56–73, 2024. 3 [6] Junda Cheng, Wenjing Liao, Zhipeng Cai, Longliang Liu, Gangwei Xu, Xianqi Wang, Yuzhou Wang, Zikang Yuan, Yong Deng, Jinliang Zang, Yangyang Shi, Jinhui Tang, and Xin Yang. Monster++: Unified stereo matching, multi-view stereo, and real-time stereo with monodepth priors, 2025. 1, 2, 3, 6, 7 [7] Junda Cheng, Longliang Liu, Gangwei Xu, Xianqi Wang, Zhaoxing Zhang, Yong Deng, Jinliang Zang, Yurui Chen, Zhipeng Cai, and Xin Yang. Monster: Marry monodepth to stereo unleashes power. In CVPR , pages 6273–6282, 2025. 1, 2, 3, 6, 7 [8] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we ready for autonomous driving? the kitti vision benchmark suite. In CVPR , pages 3354–3361. IEEE, 2012. 6, 7 [9] Xiaodong Gu, Zhiwen Fan, Siyu Zhu, Zuozhuo Dai, Feitong Tan, and Ping Tan. Cascade cost volume for high-resolution multi-view stereo and stereo matching. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 2495–2504, 2020. 3 [10] Xiaoyang Guo, Kai Yang, Wukui Yang, Xiaogang Wang, and Hongsheng Li. Group-wise correlation stereo network. In 
+
+Proceedings of the IEEE/CVF conference on computer vi-sion and pattern recognition , pages 3273–3282, 2019. 3 [11] Xianda Guo, Chenming Zhang, Youmin Zhang, Wenzhao Zheng, Dujun Nie, Matteo Poggi, and Long Chen. Light-stereo: Channel boost is all you need for efficient 2d cost aggregation. In 2025 IEEE International Conference on Robotics and Automation (ICRA) , pages 8738–8744. IEEE, 2025. 1, 2, 3, 6, 7 [12] Hualie Jiang, Zhiqiang Lou, Laiyan Ding, Rui Xu, Minglang Tan, Wenjie Jiang, and Rui Huang. Defom-stereo: Depth foundation model based stereo matching. In CVPR , pages 21857–21867, 2025. 1, 2, 3, 6, 7 [13] Jiankun Li, Peisen Wang, Pengfei Xiong, Tao Cai, Ziwei Yan, Lei Yang, Jiangyu Liu, Haoqiang Fan, and Shuaicheng Liu. Practical stereo matching via cascaded recurrent net-work with adaptive correlation. In CVPR , pages 16263– 16272, 2022. 1, 3, 6 [14] Ximeng Li, Chen Zhang, Wanjuan Su, and Wenbing Tao. Iinet: Implicit intra-inter information fusion for real-time stereo matching. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 3225–3233, 2024. 1, 2, 3, 6, 7 [15] Lahav Lipson, Zachary Teed, and Jia Deng. Raft-stereo: Multilevel recurrent field transforms for stereo matching. In 
+
+2021 International Conference on 3D Vision (3DV) , pages 218–227. IEEE, 2021. 1, 2, 3, 6, 7, 8 [16] Nikolaus Mayer, Eddy Ilg, Philip Hausser, Philipp Fischer, Daniel Cremers, Alexey Dosovitskiy, and Thomas Brox. A large dataset to train convolutional networks for disparity, optical flow, and scene flow estimation. In Proceedings of the IEEE conference on computer vision and pattern recog-nition , pages 4040–4048, 2016. 3 [17] N. Mayer, E. Ilg, P. H¨ ausser, P. Fischer, D. Cremers, A. Dosovitskiy, and T. Brox. A large dataset to train con-volutional networks for disparity, optical flow, and scene flow estimation. In IEEE International Conference on Computer Vision and Pattern Recognition (CVPR) , 2016. arXiv:1512.02134. 6, 7 [18] Moritz Menze and Andreas Geiger. Object scene flow for autonomous vehicles. In CVPR , pages 3061–3070, 2015. 6, 7[19] Junhong Min, Youngpil Jeon, Jimin Kim, and Minyong Choi. S2M2: Scalable stereo matching model for reliable depth estimation. In Proceedings of the IEEE/CVF Interna-tional Conference on Computer Vision (ICCV) , 2025. 6 [20] Daniel Scharstein, Heiko Hirschm¨ uller, York Kitajima, Greg Krathwohl, Nera Neˇ si´ c, Xi Wang, and Porter West-ling. High-resolution stereo datasets with subpixel-accurate ground truth. In GCPR , pages 31–42. Springer, 2014. 2 [21] Daniel Scharstein, Heiko Hirschm¨ uller, York Kitajima, Greg Krathwohl, Nera Neˇ si´ c, Xi Wang, and Porter West-ling. High-resolution stereo datasets with subpixel-accurate ground truth. In German conference on pattern recognition ,pages 31–42. Springer, 2014. 2 [22] Thomas Schops, Johannes L Schonberger, Silvano Galliani, Torsten Sattler, Konrad Schindler, Marc Pollefeys, and An-dreas Geiger. A multi-view stereo benchmark with high-resolution images and multi-camera videos. In CVPR , pages 3260–3269, 2017. 6, 7 [23] Zhelun Shen, Yuchao Dai, and Zhibo Rao. Cfnet: Cascade and fused cost volume for robust stereo matching. In Pro-ceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 13906–13915, 2021. 3 [24] Vladimir Tankovich, Christian Hane, Yinda Zhang, Adarsh Kowdle, Sean Fanello, and Sofien Bouaziz. Hitnet: Hierar-chical iterative tile refinement network for real-time stereo matching. In CVPR , pages 14362–14372, 2021. 1, 2, 3, 6, 7 [25] Fabio Tosi, Alessio Tonioni, Daniele De Gregorio, and Mat-teo Poggi. Nerf-supervised deep stereo. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 855–866, 2023. 6 7511 [26] Jonathan Tremblay, Thang To, and Stan Birchfield. Falling things: A synthetic dataset for 3d object detection and pose estimation. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition Workshops , pages 2038–2041, 2018. 6 [27] Ao Wang, Hui Chen, Zijia Lin, Jungong Han, and Guiguang Ding. Repvit: Revisiting mobile cnn from vit perspective. In Proceedings of the IEEE/CVF conference on computer vi-sion and pattern recognition , pages 15909–15920, 2024. 4 [28] Wenshan Wang, Delong Zhu, Xiangwei Wang, Yaoyu Hu, Yuheng Qiu, Chen Wang, Yafei Hu, Ashish Kapoor, and Se-bastian Scherer. Tartanair: A dataset to push the limits of visual slam. In 2020 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , pages 4909–4916. IEEE, 2020. 6 [29] Xianqi Wang, Gangwei Xu, Hao Jia, and Xin Yang. Selective-stereo: Adaptive frequency information selection for stereo matching. In CVPR , pages 19701–19710, 2024. 3, 5, 6, 7, 8 [30] Xianqi Wang, Hao Yang, Gangwei Xu, Junda Cheng, Min Lin, Yong Deng, Jinliang Zang, Yurui Chen, and Xin Yang. Zerostereo: Zero-shot stereo matching from single images. 
+
+arXiv preprint arXiv:2501.08654 , 2025. 6 [31] Yun Wang, Longguang Wang, Chenghao Zhang, Yongjian Zhang, Zhanjie Zhang, Ao Ma, Chenyou Fan, Tin Lun Lam, and Junjie Hu. Learning robust stereo matching in the wild with selective mixture-of-experts. arXiv preprint arXiv:2507.04631 , 2025. 6 [32] Bowen Wen, Matthew Trepte, Joseph Aribido, Jan Kautz, Orazio Gallo, and Stan Birchfield. Foundationstereo: Zero-shot stereo matching. In CVPR , pages 5249–5260, 2025. 6, 7, 8 [33] Bin Xu, Yuhua Xu, Xiaoli Yang, Wei Jia, and Yulan Guo. Bi-lateral grid learning for stereo matching networks. In CVPR ,pages 12497–12506, 2021. 1, 3, 6 [34] Gangwei Xu, Xianqi Wang, Xiaohuan Ding, and Xin Yang. Iterative geometry encoding volume for stereo matching. In 
+
+CVPR , pages 21919–21928, 2023. 1, 2, 3, 6, 7, 8 [35] Gangwei Xu, Yun Wang, Junda Cheng, Jinhui Tang, and Xin Yang. Accurate and efficient stereo matching via atten-tion concatenation volume. IEEE TPAMI , 46(4):2461–2474, 2023. 1, 3, 6 [36] Gangwei Xu, Xianqi Wang, Zhaoxing Zhang, Junda Cheng, Chunyuan Liao, and Xin Yang. Igev++: Iterative multi-range geometry encoding volumes for stereo matching. IEEE TPAMI , 2025. 1, 3, 6, 7 [37] Haofei Xu and Juyong Zhang. Aanet: Adaptive aggregation network for efficient stereo matching. In CVPR , pages 1959– 1968, 2020. 1, 2, 3, 6 [38] Haofei Xu, Jing Zhang, Jianfei Cai, Hamid Rezatofighi, Fisher Yu, Dacheng Tao, and Andreas Geiger. Unifying flow, stereo and depth estimation. IEEE Transactions on Pattern Analysis and Machine Intelligence , 45(11):13941– 13958, 2023. 3 [39] Guorun Yang, Xiao Song, Chaoqin Huang, Zhidong Deng, Jianping Shi, and Bolei Zhou. Drivingstereo: A large-scale dataset for stereo matching in autonomous driving scenarios. In IEEE Conference on Computer Vision and Pattern Recog-nition (CVPR) , 2019. 6, 7 [40] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth any-thing v2. arXiv preprint arXiv:2406.09414 , 2024. 4 7512

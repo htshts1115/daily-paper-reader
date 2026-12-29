@@ -1,0 +1,483 @@
+Title: DAGE: Dual-Stream Architecture for Efficient and Fine-Grained Geometry Estimation
+
+URL Source: https://openaccess.thecvf.com/content/CVPR2026/papers/Ngo_DAGE_Dual-Stream_Architecture_for_Efficient_and_Fine-Grained_Geometry_Estimation_CVPR_2026_paper.pdf
+
+Published Time: Sat, 16 May 2026 16:49:41 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+# DAGE: Dual-Stream Architecture for Efficient and Fine-Grained Geometry Estimation 
+
+# Tuan Duc Ngo 1,† Jiahui Huang 2 Seoung Wug Oh 2 Kevin Blackburn-Matzen 2
+
+# Evangelos Kalogerakis 1,3 Chuang Gan 1 Joon-Young Lee 21 UMass Amherst 2 Adobe Research 3 TU Crete github.com/dage-site Ours Pi3 Global metric pointmaps & camera poses High-resolution video Dense multi-view images 100 frames 1000 frames Global metric pointmaps & camera poses  
+
+> 17.2m 10.8m
+> 2K reso. 2K reso. 540p reso.
+
+Figure 1. DAGE produces high-resolution, fine-grained, metric-scale and cross-view consistent 3D geometry together with accurate camera poses from visual inputs. It runs substantially faster than prior models [74, 79] and scales to long sequences (up to 1000 frames). 
+
+# Abstract 
+
+Estimating accurate, view-consistent geometry and camera poses from uncalibrated multi-view/video inputs remains challenging—especially at high spatial resolutions and over long sequences. We present DAGE , a dual-stream trans-former whose main novelty is to disentangle global co-herence from fine detail. A low-resolution stream oper-ates on aggressively downsampled frames with alternat-ing frame/global attention to build a view-consistent rep-resentation and estimate cameras efficiently, while a high-resolution stream processes the original images per-frame to preserve sharp boundaries and small structures. Alightweight adapter fuses these streams via cross-attention,  
+
+> †work done during internship at Adobe Research.
+
+injecting global context without disturbing the pretrained single-frame pathway. This design scales resolution and clip length independently , supports inputs up to 2K, and maintains practical inference cost. DAGE delivers sharp depth/pointmaps, strong cross-view consistency, and ac-curate poses, establishing new state-of-the-art results for video geometry estimation and multi-view reconstruction. 
+
+# 1. Introduction 
+
+Estimating 3D geometry and camera poses from multi-view images is a fundamental problem in computer vision. We target the demanding regime of uncalibrated, high-resolution inputs with potentially thousands of frames . This task is particularly challenging, as the model must simul-taneously (i) enforce global consistency across views, (ii) This CVPR paper is the Open Access version, provided by the Computer Vision Foundation. Except for this watermark, it is identical to the accepted version; the final published version of the proceedings is available on IEEE Xplore. 21701 preserve fine-grained details at high resolution, and (iii) re-main tractable in runtime and memory for long sequences. On one hand, feed-forward visual geometry net-works [37, 68, 74, 75, 79, 85, 93] have achieved remarkable progress in globally consistent multi-view geometry estima-tion, setting new state-of-the-art results on various bench-marks [14, 67], including video depth estimation, 3D recon-struction, and camera pose prediction. However, their typ-ically heavy network architectures limit training and infer-ence to modest image resolutions (e.g., long side ≤ 518px) and a small number of input views, which leads to blurred thin structures and poorly defined object boundaries. Sev-eral works have adopted post-training acceleration strate-gies [22, 62, 73] to reduce computational cost and support more views during inference, yet they do not address the loss of high-frequency details or the tendency toward over-smoothed surfaces near edges and small objects. On the other hand, single-view geometry estimators [6, 76, 77, 86, 87] operate flexibly at high resolution and produce sharp, detail-rich depth/pointmaps from single im-ages, yet they lack temporal and multi-view consistency by design. Attempts to adapt these models to handle videos [12, 35, 38, 41, 45, 84] introduce heavy pipelines, and typ-ically do not recover accurate camera poses. As a result, they fail to assemble a globally consistent 3D scene geom-etry directly from the feed-forward predictions. Based on this observation, we present DAGE, a Dual-stream Architecture for efficient and fine-grained Geometry 
+
+Estimation that meets the above criteria. It comprises two parallel streams and a lightweight fusion adapter. The Low-Resolution (LR) Stream focuses on extracting globally consistent features and predicting camera poses. It is com-posed of a ViT backbone followed by a global transformer with alternating frame-global attention [74, 79], which pro-cesses the entire sequence at a lower spatial resolution. Al-though the global transformer is computationally intensive, operating at low resolution keeps it tractable while preserv-ing global context. The High-Resolution (HR) Stream is designed to capture high-frequency details and fine-grained features. It employs a ViT [18] that processes each image independently at its native resolution. Finally, our proposed 
+
+Lightweight Adapter synchronizes and fuses LR and HR tokens before the dense heads, yielding geometry that is both globally consistent and richly detailed. This decoupled design grants two critical advantages. 
+
+First, it achieves global consistency and tractability. By re-stricting the computationally-heavy global attention to the LR stream, we alleviate the quadratic scaling bottleneck of global transformers [74, 79]. This significantly reduces run-time, by 2× and 28 × at 540p and 2K resolutions, respec-tively, enabling our model to process thousands of frames. 
+
+Second, it preserves high-fidelity detail. The HR stream op-erates per-frame, allowing it to scale to any resolution (e.g., up to 2K) and leverage priors from state-of-the-art single-image models for sharp detail and strong real-world gener-alization. In contrast to standard pipelines [74, 79, 85, 93] that couple image resolution with sequence length, DAGE decouples the two, enabling independent control over spa-tial detail and multi-view coherence, with a tractable run-time (see Fig. 1). We validate our method and design choices through ex-tensive experiments. DAGE achieves state-of-the-art per-formance on video geometry and depth-sharpness bench-marks, and is competitive on 3D reconstruction and cam-era pose estimation—while offering higher throughput and a lower GPU memory footprint. In summary, our technical contributions are twofold: • A dual-stream transformer that couples a per-frame, high-resolution detail path with a multi-view, low-resolution global-attention path. • A lightweight Adapter that fuses the two streams to pro-duce sharp yet globally consistent geometry. 
+
+# 2. Related Work 
+
+Single-view Geometry Estimation aims to recover 3D scene geometry from a single image. Early approaches relied on handcrafted features and probabilistic models [32, 34, 59, 60]. With deep networks, numerous architec-tures were proposed [3, 19, 23, 42, 72], yet their generaliza-tion remained limited. The introduction of relative-depth [57] enabled training on large, mixed datasets, leading to strong zero-shot performance [4, 6, 29, 33, 55, 86, 87, 91]. However, many such methods require camera intrinsics and metric scale to recover absolute 3D geometry. Recent work addresses this by jointly estimating depth and intrinsics [6, 55, 90]. A complementary line of research regresses dense 3D pointmaps directly [76, 77], from which depths and intrinsics can be recovered. Despite impressive single-image results, these methods typically exhibit temporal jit-ter and inconsistent scale when applied to videos. 
+
+Fine-Grained Geometry Estimation targets predicting sharper depth/pointmaps with high-frequency detail. Patch-wise fusion methods [46, 50] enhance local detail by com-bining per-patch estimates, but often introduce stitching ar-tifacts at patch boundaries. Another line of work lever-ages powerful generative priors [56, 58] to produce highly detailed depth [24, 25, 30, 36, 54]. Depth Anything V2 [87] improves detail via large-scale, high-quality synthetic data, while DepthPro [6] employs a multi-patch ViT de-sign [18] to better capture fine structures. MoGe2 [77] combines synthetic and refined real-world annotations with a coarse-to-fine loss [76], achieving strong metric accu-racy and sharp predictions. Concurrently , [83] integrates foundation-model geometry priors [74, 87] with a cascaded DiT [53], yielding pixel-perfect depth . Nonetheless, these 21702 Frame N 
+
+> Frame 2
+> Downsample
+
+Adapter 
+
+> Per-frame
+> extract
+> High-resolution input
+
+ViT  
+
+> Low-resolution input
+> process N frames
+> independently
+> Conv
+> Frame 1 Local pointmap
+> Camera poses
+> MLP
+> MLP
+> Globally
+> extract
+> Metric scale factor
+
+Global 
+
+Transformer 
+
+> High-resolution stream
+> Low-resolution stream
+> Global metric-scale 3D pointmap
+> 0.58m 1.35m
+
+Figure 2. Overview of DAGE. Given a set of unposed RGB images, the model predicts per-frame pointmaps and camera poses, plus a scene-wise metric scale. The architecture has two parallel streams: (i) a low-resolution stream (lower part) that processes downsampled inputs to aggregate global context and regress poses/scene scale; and (ii) a high-resolution stream (upper part) that processes frames independently at native resolution to preserve fine detail. A lightweight Adapter fuses LR and HR tokens before the dense geometry head. 
+
+methods are predominantly per-image and fail to ensure temporal consistency in video setting. 
+
+Video-based Geometry Estimation mitigates temporal jit-ter and scale inconsistency by stabilizing per-frame pre-dictions with test-time procedures or using video architec-tures. Several works regularize single-image depth across time using geometric consistency or online refinement [39, 40, 48, 69], or optimize scale/shift to co-align frames [35]. [9, 13, 41] add temporal heads or video transformers on top of pretrained single-view models, and diffusion-based pipelines [5, 31, 88] leverage strong video priors for tem-porally consistent depth. Despite impressive performance, diffusion-based methods are compute-intensive and typi-cally do not recover camera poses. 
+
+Visual Geometry Estimation regresses both camera poses and the 3D scene structure from uncalibrated images or videos. Classical SfM/MVS pipelines [1, 61, 64, 81], are robust but require multi-stage optimization. [10, 51, 89] inject motion priors (e.g. optical flow, point tracking) and then perform bundle adjustment, which reduces manual engineering but requires per-video optimization. Dust3R [78] introduced a learning-based alternative that predicts pointmaps for image pairs in a shared coordinate frame and stitches multi-view input via a global alignment step. Sub-sequent work improves metric-scale recovery [43], extends to dynamic scenes [11, 21, 47, 92], and scales multi-view processing [20, 37, 68, 74, 75, 79, 82, 85, 93, 94]. Among these, VGGT [74] and Pi3 [79] demonstrate state-of-the-art performance with alternating global-frame attention trans-formers. However, the quadratic cost of global attention imposes tight token budgets, limiting input resolution and the number of frames; thus, predicted depth often appears blurred and fine structures are smoothed. In contrast, our dual-stream approach performs feed-forward global aggregation on LR inputs for efficiency while preserving HR detail via a per-frame stream, with a lightweight adapter to fuse these two. 
+
+# 3. Method 
+
+3.1. Problem Definition 
+
+Given an uncalibrated set of N RGB images I = {Ii}Ni=1 
+
+of a scene, where each Ii ∈ RH×W ×3, our model aims to reconstruct the 3D scene geometry by predicting three components: (1) per-frame pointmaps P = {Pi}Ni=1 , where 
+
+Pi ∈ RH×W ×3 represents the 3D coordinates of each pixel in the local camera coordinate system; (2) camera poses 
+
+G = {Gi}Ni=1 , where Gi ∈ SE(3) encodes each camera’s rotation and translation; and (3) a single global metric scale factor s ∈ R+.State-of-the-art feed-forward approaches [74, 79] are constrained by the high computational cost of global atten-tion. This typically limits their inputs to modest resolutions (e.g., 518px on the long side) and short sequences (e.g., 
+
+N < 200 ). We address this limitation with a dual-stream architecture designed to produce high-quality, fine-grained 3D geometry and accurate camera poses while supporting flexible spatial resolutions and long sequences. Fig. 2 illustrates the overall architecture of our model. It consists of a low-resolution (LR) stream (Sec.3.2) and a high-resolution (HR) stream (Sec.3.3), which operate in parallel and are synchronized through a lightweight adapter (Sec.3.4), followed by dense prediction heads (Sec.3.5). The LR stream extracts globally consistent features and es-timates camera poses, while the HR stream predicts per-frame pointmaps at the native input resolution. The global features produced by the LR stream are injected into the HR stream via the adapter to enhance geometric consistency across views. Training details are described in Sec.3.6. 
+
+3.2. Low-Resolution Stream 
+
+The low-resolution stream is responsible for enforcing global consistency and estimating camera poses. It pro-21703 Pi3  Proj 
+
+> (a) Global Transformer
+> DINO
+> CrossAttn
+> SelfAttn
+> CrossAttn
+> SelfAttn
+> (b) Per-frame Adapter
+> FrameAttn
+> GlobalAttn
+> FrameAttn
+> GlobalAttn
+> Training only
+
+Figure 3. The Global transformer (left) operates on low-resolution inputs with alternating global and frame-wise atten-tion; during training, feature distillation compensates for aggres-sive downsampling. The Adapter (right) stacks cross and self-attention blocks to fuse multi-view–consistent LR tokens into the HR stream. 
+
+cesses the entire sequence {Ii} at a fixed low resolution (long side ≤ 252 px), Ilr . These images are passed through a global transformer to output LR feature tokens Flr ∈
+
+RN ×hlr ×wlr ×C . This global transformer (Fig. 3a) con-sists of a DINOv2 [52] tokenizer, and alternating blocks of frame-wise and global self-attention ( [FrameAttn →
+
+GlobalAttn] ) [74, 79], which is effective for capturing scene-level structure. We do not use dedicated camera to-kens, preserving permutation equivariance [79]. While low-resolution processing ensures tractability, training the LR stream from scratch often leads to de-graded camera pose accuracy. To address this, we lever-age the rich global representations of a pre-trained teacher model, Pi3 [79], through knowledge distillation. Specifi-cally, the teacher processes a higher-resolution input Itea 
+
+(capped at 518px to match [74, 79]) and produces features 
+
+Ftea ∈ RN ×htea ×wtea ×C . These features are then used to supervise the LR stream via a feature distillation loss: 
+
+Ldis = 1 − sim (pϕ(Flr ), Ftea ) (1) where sim (·, ·) is the cosine similarity function, and pϕ
+
+is a projection network mapping student features to the teacher’s representation space and spatial dimension. 
+
+3.3. High-Resolution Stream 
+
+The high-resolution stream processes each frame of the in-put sequence {Ii} independently at its original resolution. To preserve fine-grained detail and strong zero-shot gen-eralization capabilities, we adopt MoGe2 [77] as the HR backbone. This model uses a 24-layer ViT encoder [18] to extract the HR feature tokens Fhr ∈ RN ×hhr ×whr ×Chr .
+
+3.4. Adapter 
+
+The adapter (Fig. 3b) is designed to inject global context from the LR stream into the per-frame HR stream. A naive solution—such as upsampling LR features via interpolation and concatenating them with HR features—often introduces artifacts and fails to capture meaningful cross-view rela-tions. Alternative approaches, including pixel-shuffle up-sampling [15, 83] or CNN-based upsampling [66], alleviate such artifacts but rely on a fixed scale factor, which is too restrictive for inputs that may vary up to 2K resolution. To overcome these limitations, we adopt a more flexi-ble cross-attention mechanism that accommodates arbitrary token counts from both streams. This fusion is followed by HR self-attention to restore per-frame spatial coherence. Concretely, for each i-th frame, the fused feature Ffuse  
+
+> i
+
+is computed as: 
+
+Ffuse  
+
+> i
+
+= CrossAttn  Q = Fhr  
+
+> i
+
+; K, V = Flr 
+
+> i
+
+ (2) 
+
+Ffuse  
+
+> i
+
+= Fhr  
+
+> i
+
++ MLP  SelfAttn( Ffuse  
+
+> i
+
+) (3) Positional encodings are applied before attention to align HR patch coordinates with their LR counterparts, sta-bilizing the cross-scale fusion. We stack five such 
+
+[CrossAttn → SelfAttn] blocks. We employ Rotary Positional Encodings (RoPE) for all attention layers, but with different strategies for self-attention and cross-attention to handle varying resolutions. 
+
+Self-Attention: Standard RoPE does not extrapolate well to spatial dimensions larger than those seen during training, which can cause distortion on high-resolution inputs [74, 75, 79]. Thus, we adopt the interpolated RoPE [8] tech-nique. We define a fixed maximum patch length, lmax . At both training and inference, we rescale the angular frequen-cies of the positional encoding to this fixed context size, which keeps the positional spectrum stable even at very high resolutions. Cross-Attention: A challenge is the large spa-tial mismatch between the LR and HR streams (e.g., 252px vs. 2K). To align them, we “snap” each HR token to its nearest grid cell in the LR feature map. The HR token then uses the positional encoding from that corresponding LR cell. This simple strategy effectively matches patches across scales and avoids extrapolation, as the LR stream’s spatial dimensions are always fixed and within the trained bounds. Concretely, let R(f , m) be the RoPE function applied to to-ken f at 2D position m. The modified RoPE functions are: 
+
+Rself 
+
+ f hr , mhr  = R f hr , mhr · lmax /l hr  , (4) 
+
+Rcross 
+
+ f hr , mhr  = R
+
+
+
+f hr , sampling 
+
+
+
+mhr , grid lr  
+
+(5) where lhr is the side length of the HR grid. 
+
+Adapter Design Discussion. We investigated various strategies for fusing the LR and HR tokens, focusing on 
+
+where and how to inject the global information. For where 
+
+to insert, one approach is to inject intermediate LR features into each ViT layer of the HR stream. This mitigates scale drift but fails to enforce cross-view global consistency (see Sec. 4.6). For how to fuse, we considered alternatives like concatenation and addition with learnable interpolation. We find that the best trade-off is a lightweight adapter after the HR ViT encoder, comprising cross-attention to inject global context and self-attention to re-calibrate intra-frame coher-ence (see Sec. 4.6). This strategy preserves the HR stream’s original feature space at the start of training, allowing the model to gradually learn to incorporate the multi-view con-sistent constraints to refine the final geometry. 21704 3.5. Prediction Heads 
+
+Dense Geometry. We employ a feature pyramid of con-volutional layers [77] to gradually upsample the per-patch features Ffuse into dense feature maps at the original image resolution to regress the pointmaps P. This convolutional-style head yields smoother predictions, avoiding the grid-like artifacts observed in [79] (see Fig. 5). 
+
+Camera Pose. We regress the per-frame camera parameters using the LR features Flr . This is done for efficiency, as camera poses do not require fine-grained features. Follow-ing [17, 79], we use average pooling and an MLP to regress the translation and rotation in a 9D representation [44]. 
+
+Metric Scale. We add a metric scale token in the video transformer, followed by an MLP to predict a single metric scale factor for each scene. 
+
+3.6. Training Details 
+
+3.6.1. Training loss 
+
+We train the model with a combination of pointmap, cam-era, scale, normal, gradient, and distillation losses. 
+
+Pointmap loss. We predict a per-pixel 3D point ˆpi,j up to a scene-wide scale. Let norm( ·) denote a scene normal-ization (distance-to-origin) applied to both prediction and ground truth. We compute a single alignment scale s∗ using the ROE solver [76] and supervise with an ℓ1 loss: 
+
+Lpm = 1
+
+N HW 
+
+> N
+
+X
+
+> i=1
+> H×W
+
+X
+
+> j=1
+
+s∗ ˆpi,j 
+
+norm( ˆP) − pi,j 
+
+norm( P) 1
+
+. (6) Unlike uncertainty-weighted objectives used in [74, 78], we do not attenuate errors with confidences, as we found this can suppress hard structures and reduce sharpness. 
+
+Camera loss. Following [79], we supervise relative camera poses to avoid fixing a global coordinate frame. Let ˆguv 
+
+and guv denote predicted and ground-truth pairwise poses between frames u-th and v-th, the camera loss is defined as: 
+
+Lcamera = 1
+
+N (N − 1) 
+
+> N
+
+X
+
+> u,v =1
+> u̸=v
+
+Lcam 
+
+ ˆguv , guv 
+
+, (7) where Lcam comprises Lrot that minimizes the geodesic dis-tance of the rotation part, and Ltrans is the ℓ1 loss of the translation part. 
+
+Scale loss. For datasets with metric supervision, we addi-tionally supervise the predicted metric scale ˆs:
+
+Lscale = log ˆ s − log s∗ norm( P)norm( ˆP)
+
+!
+
+> 2
+
+. (8) 
+
+Normal loss. To encourage locally smooth but faithful sur-faces, we supervise normals computed on-the-fly from the pointmap via cross products [76]: 
+
+Lnormal = 1
+
+N HW 
+
+> N
+
+X
+
+> i=1
+> H×W
+
+X
+
+> j=1
+
+∠ ˆni,j , ni,j 
+
+, (9) where ∠(·, ·) is the angular difference. 
+
+Gradient loss. To improve local geometry, MoGe [76] ap-plies a multi-scale affine-invariant pointmap loss by sub-sampling local regions at several scales and aligning each region to ground truth independently. While this improves single-image sharpness, we found that per-region indepen-dent alignments introduce patch-wise degrees of freedom that break cross-view consistency, leading to seams and drift—undesirable in our multi-view setting (see Tab. 6b). Instead, we preserve a single global alignment and encour-age detail by supervising image gradients of the canonical inverse depth [6] at multiple scales: 
+
+Lgradient = 1
+
+N HW 
+
+> N
+
+X
+
+> i=1
+> H×W
+
+X
+
+> j=1
+
+∇ ˆdi,j − ∇ di,j 1
+
+, (10) where ˆd and d denote ground-truth and predicted canonical inverse depth, respectively, and ∇ is the Scharr and Laplace gradient filters. Due to the sparsity of real-world depth annotations, we only apply the normal and gradient loss on synthetic data. 
+
+3.6.2. Implementation details 
+
+The HR stream uses a frozen 24-layer ViT from MoGe2 [77]. Since our training corpus is relatively small, we initialize the LR stream from Pi3 [79] instead of train-ing from scratch. The adapter comprises five blocks, each containing a cross-attention and self-attention layer. We train DAGE on 18 publicly available datasets spanning indoor /outdoor, static /dynamic scenes. The complete list of datasets and implementation details are provided in the supplementary. 
+
+# 4. Experiments 
+
+This section compares our method to state-of-the-art ap-proaches across four tasks to show its effectiveness. 
+
+4.1. Video Geometry Estimation 
+
+We evaluate on eight datasets spanning diverse condi-tions—GMU Kitchens [27], ScanNet [16] (indoor RGB-D), KITTI [26] (outdoor driving with LiDAR), Sintel [7] and Monkaa [49] (synthetic with precise depth and challeng-ing dynamics), and the high-resolution UrbanSyn [28], Un-real4K [70], and Diode [71]-and resolutions from ∼640p to 2K. Following [76, 84], we report relative point error Rel p ↓ and inlier ratio δp ↑ at a 0.25 threshold, and eval-uate affine-invariant pointmaps by aligning predictions to ground truth with a single, shared scale and shift per video. We compare against single-image methods [6, 76, 77], video diffusion-based model [84], and set-based visual-geometry models [74, 75, 79]. For methods that do not 21705 Table 1. Video pointmap evaluation . Results are aligned with the ground truth by optimizing a shared scale and shift factor across the entire video. “MV/HR/PO” indicate multi-view support, high-resolution input support, and whether the method predicts camera poses. We mark best and second-best . Method MV HR PO 
+
+GMU [27] Monkaa [49] Sintel [7] ScanNet [16] KITTI [26] UrbanSyn [28] Unreal4K [70] Diode [71] 
+
+Rank ↓(960 × 512 ) ( 960 × 512 ) ( 896 × 448 ) ( 640 × 512 ) ( 768 × 384 ) ( 2048 × 1024 ) ( 1920 × 1080 ) ( 1024 × 768 )
+
+Rel p ↓ δp ↑ Rel p ↓ δp ↑ Rel p ↓ δp ↑ Rel p ↓ δp ↑ Rel p ↓ δp ↑ Rel p ↓ δp ↑ Rel p ↓ δp ↑ Rel p ↓ δp ↑
+
+DepthPro [6] ✓ 9.5 93.9 25.1 58.4 40.8 44.7 9.3 94.9 10.0 94.9 48.9 40.1 74.7 12.0 32.4 59.2 7.9 MoGe [76] ✓ 20.3 71.2 22.9 61.3 29.4 59.8 13.4 88.0 8.0 95.8 14.9 87.0 38.3 51.5 31.8 52.9 7.4 MoGe2 [77] ✓ 19.6 72.4 25.0 57.0 29.8 58.4 12.4 89.4 9.0 97.2 13.4 90.0 32.9 59.1 31.0 54.2 6.8 MoGe2 [77] † △ ✓ 7.1 94.6 21.4 67.6 28.2 62.8 7.8 97.5 10.5 98.4 7.2 97.1 12.6 86.7 15.8 84.1 4.1 CUT3R [75] ✓ ✓ 8.0 93.7 31.8 47.5 35.8 47.5 5.9 97.9 14.5 87.5 21.6 68.6 16.8 79.6 17.9 78.3 6.8 VGGT [74] ✓ ✓ 5.4 93.8 13.6 84.4 23.7 73.1 2.9 99.0 7.5 97.4 14.5 87.3 8.6 96.1 13.3 85.9 3.4 Pi3 [79] ✓ ✓ 5.2 94.2 11.6 90.0 22.0 72.9 2.2 99.4 6.3 97.3 16.8 77.5 19.5 75.3 9.2 95.2 3.3 GeoCrafter [84] ✓ △ 8.3 94.8 15.7 83.4 25.0 69.3 8.3 96.9 5.6 98.8 12.5 91.9 21.6 74.5 12.5 93.0 3.9 
+
+DAGE (ours) ✓ ✓ ✓ 4.9 94.2 10.1 91.0 21.5 75.6 2.1 99.5 5.9 99.0 8.8 96.0 11.9 89.1 9.7 94.4 1.6   
+
+> △:partial support. †: obtained by multiplying per-frame pointmap by predicted metric scale factor.
+
+Pi3 Ours VGGT Input video GeometryCrafter 
+
+Figure 4. Visual comparison of video depth on in-the-wild scenes. We convert the depth map to a disparity map for better visualization, and zoom-in (red bounding boxes) to emphasize details. DAGE preserves sharp boundaries and fine-grained detail—especially for thin structures and small or distant objects, outperforming a diffusion-based baseline [84]. 
+
+support high-resolution inference [74, 75, 79, 84], inputs are downsampled to the model’s native resolution and out-puts are upsampled to the original size to avoid degenerate predictions. In Tab. 1, DAGE delivers consistently strong performance across datasets—achieving state-of-the-art av-erage rank on Rel p and δp—with pronounced gains on high-resolution scenarios. We visualize the disparity map of our approach and other baselines in Fig. 4. Detailed evaluations (including scale-invariant , affine-invariant and video depth estimation) are provided in the supplementary. 
+
+4.2. Sharp Depth Estimation 
+
+We assess depth–boundary sharpness on four syn-thetic datasets with high-quality depth annotations —Monkaa [49], Sintel [7], UrbanSyn [28], and Un-real4K [70]. Following [6], we report the scale-invariant 21706 VGGT Ours Input video 
+
+> Can model preserve the building’s address and banner?
+> Input images
+> Pi3
+
+Figure 5. Visual comparison of 3D reconstruction on in-the-wild scenes. Compared to VGGT [74] and Pi3 [79], DAGE achieves comparable multi-view consistency while preserving markedly finer detail (green boxes). 
+
+boundary F1 ↑, which compares occlusion contours induced by neighboring-pixel depth ratios in prediction versus ground truth. Because F1 does not reflect temporal sta-bility, we also measure the pseudo depth boundary error (CPDBE ↓) [54], defined as the Chamfer distance between prediction and ground-truth at canny-detected edges. For a fair comparison of sharpness detail, we evaluate methods at each dataset’s native resolution; models that run out of memory (e.g., [74, 84]) are downsampled to the largest feasible resolution. Results in Tab. 2 show that, among methods producing temporally consistent video depth [74, 75, 79, 84], DAGE achieves the highest F1 and the lowest PDBE. While DepthPro [6] attains a higher F1 on some datasets, DAGE yields lower CPDBE —indicating more temporally consistent boundaries in the video setting. 
+
+4.3. Multi-view Reconstruction 
+
+Following [75, 79], we evaluate reconstructed multi-view 
+
+pointmaps on 7-Scenes [63] and NRGBD [2] under sparse 
+
+and dense settings. Predictions are first aligned to ground truth via Umeyama  Sim(3) , then refined with ICP. We re-port accuracy Acc. ↓, completeness Comp. ↓, and normal consistency NC ↑ in Tab. 3. Comparisons include recent feed-forward visual-geometry methods [37, 74, 75, 79, 85, 93]. We also assess metric-scale reconstruction by aligning with rigid transformation  SE(3) , comparing against metric-pointmap methods [37, 75]. Across sparse and dense set-tings, DAGE matches state-of-the-art performance [74, 79] while recovering metric-accurate geometry. Fig. 5 shows that our model produces globally consistent pointmaps while preserving fine-grained details. 
+
+4.4. Camera Pose Estimation 
+
+We evaluate on the synthetic Sintel [7] and two real-world datasets, TUM-Dynamics [65] and ScanNet [16]. We re-
+
+Table 2. Sharpness depth evaluation .                                                                           
+
+> Method Monkaa [49] Sintel [7] UrbanSyn [28] Unreal4K [70] F1 ↑CPDBE ↓F1 ↑CPDBE ↓F1 ↑CPDBE ↓F1 ↑CPDBE ↓
+> DepthPro [6] 0.19 21.3 0.41 17.0 0.14 12.5 0.07 116.4 MoGe2 [77] 0.27 11.6 0.27 10.1 0.09 19.1 0.10 35.2 GeoCrafter [84] 0.19 8.86 0.28 8.1 0.08 ⋆33.2 ⋆0.06 ⋆41.4 ⋆
+> CUT3R [75] 0.08 20.3 0.11 16.5 0.01 44.0 0.01 63.1 VGGT [74] 0.14 11.1 0.20 9.6 0.02 ⋆42.0 ⋆0.03 ⋆38.1 ⋆
+> Pi3 [79] 0.14 12.7 0.20 8.1 0.01 27.9 0.03 46.9
+> DAGE (ours) 0.29 10.1 0.34 7.8 0.09 17.8 0.14 33.1
+> ⋆:Input resolution downscaled to prevent out-of-memory (OOM) .
+
+port Absolute Trajectory Error (ATE) and Relative Pose Er-ror for translation/rotation (RPE T /RPE R). Predicted cam-era trajectories are registered to ground truth with a  Sim(3) 
+
+alignment. We summarize the performance in Tab. 4. No-tably, we run the LR stream at 252px (long side) to estimate poses efficiently. Competing methods [74, 75, 79] typically require 518px to achieve accurate predictions. Despite using lower resolution inputs, DAGE matches their per-formance at their high-res settings—and outperform them when evaluated at the same low-res setting. 
+
+4.5. Runtime Comparison 
+
+Tab. 5 reports the FPS and GPU memory consumption av-eraged over ten 100-frame videos on a single A100 GPU. DAGE sustains 65.4 FPS at 540p, which is 2× faster than Pi3, and remains tractable at 5.6 FPS on 2K, where global-attention baselines [74, 79] often run out of mem-ory ( OOM ). It is consistently faster than multi-view meth-ods [74, 75, 84] and adds only marginal overhead over the single-view MoGe2 [77]—thanks to the decoupled LR/HR design that confines heavy global attention to the LR path, keeping runtime largely insensitive to HR input size. 21707 Table 3. Multi-view reconstruction evaluation. We report the 
+
+median values on 3 settings, including sparse , dense , and metric .
+
+Method Setting 7-Scenes [63] NRGBD [2] Acc. ↓ Comp. ↓ NC ↑ Acc. ↓ Comp. ↓ NC ↑
+
+Fast3R [85] 
+
+> sparse
+
+0.065 0.089 0.759 0.091 0.104 0.877 CUT3R [75] 0.049 0.051 0.805 0.041 0.031 0.968 FLARE [93] 0.057 0.107 0.780 0.024 0.025 0.988 VGGT [74] 0.025 0.033 0.845 0.029 0.038 0.981 Pi3 [79] 0.029 0.049 0.841 0.015 0.014 0.992 MapAny [37] 0.053 0.064 0.83 0.064 0.058 0.946 
+
+DAGE (ours) 0.027 0.042 0.846 0.018 0.016 0.992 Fast3R [85] 
+
+> dense
+
+0.017 0.018 0.725 0.030 0.016 0.934 CUT3R [75] 0.010 0.008 0.764 0.037 0.017 0.953 FLARE [93] 0.007 0.013 0.785 0.011 0.008 0.986 VGGT [74] 0.008 0.012 0.760 0.010 0.005 0.988 Pi3 [79] 0.007 0.011 0.792 0.008 0.005 0.987 MapAny [37] 0.008 0.008 0.780 0.018 0.010 0.970 
+
+DAGE (ours) 0.007 0.009 0.793 0.009 0.006 0.985 CUT3R [75] 
+
+> metric
+
+0.189 0.186 0.582 0.307 0.253 0.606 MapAny [37] 0.339 0.109 0.639 0.156 0.108 0.910 
+
+DAGE (ours) 0.034 0.041 0.847 0.085 0.101 0.923 
+
+Table 4. Camera pose evaluation                                                                                         
+
+> Method Sintel [7] TUM-dynamics [65] ScanNet [16] ATE ↓RPE T↓RPE R↓ATE ↓RPE T↓RPE R↓ATE ↓RPE T↓RPE R↓
+> Fast3R [85] 0.371 0.298 13.75 0.090 0.101 1.425 0.155 0.123 3.491 CUT3R [75] 0.217 0.070 0.636 0.047 0.015 0.451 0.094 0.022 0.629 FLARE [93] 0.207 0.090 3.015 0.026 0.013 0.475 0.064 0.023 0.971 VGGT [74] 0.167 0.062 0.491 0.012 0.010 0.311 0.035 0.015 0.382 Pi3 [79] 0.074 0.040 0.282 0.014 0.009 0.312 0.031 0.013 0.347 VGGT (252px) 0.228 0.095 1.03 0.053 0.028 0.652 0.109 0.039 1.357 Pi3 (252px) 0.153 0.088 0.684 0.025 0.019 0.370 0.045 0.017 0.438
+> DAGE (ours) 0.132 0.051 0.406 0.014 0.010 0.323 0.031 0.014 0.389
+
+Table 5. Throughput comparison. FPS ↑ / GPU memory ↓ (GB) measured on 100-frame clips per resolution.                                
+
+> Resolution MoGe2 †GeoCrafter CUT3R VGGT Pi3 DAGE
+> FPS Mem. FPS Mem. FPS Mem. FPS Mem. FPS Mem. FPS Mem. 540 ×360 79.4 8.1 3.1 17.3 27.2 16.5 30.1 17.3 36.3 17.2 65.4 10.1 960 ×512 30.0 15.3 1.7 24.1 20.3 19.0 2.1 26.9 3.1 23.1 28.9 18.3 2048 ×1024 6.1 22.1 OOM 4.5 33.2 OOM 0.2 66.7 5.6 27.9
+> †: Methods that do not produce temporally consistent geometry.
+
+4.6. Ablation Study 
+
+Ablation on Adapter. We investigate strategies to fuse 
+
+multi-view–consistent LR tokens into high-resolution, fine-grained HR tokens (Tab. 6a). Setting A (post-align): per-frame MoGe2 [77] with post hoc alignment to a multi-view–consistent pointmap from a visual-geometry model (e.g., [79]), termed aligned MoGe2; this improves detail but leaves layering/stitching artifacts (see Supp.). Setting B (interp+SA): LR tokens interpolated to the HR grid, concatenated with HR tokens, then fused via several HR self-attention layers. Setting C (all-CA): adapter blocks use cross-attention only, with HR queries attending to LR keys/values at every block. Setting D (Alter-Adapter): across/self-attention module inserted after each of the last 5 ViT blocks in the HR stream. Overall, the proposed 
+
+CrossAttn − SelfAttn  adapter, inserted after the HR-stream ViT, consistently outperforms these variants, reducing arti-
+
+Table 6. Ablation studies (a) different adapter design, (b) effect of each component on the depth sharpness            
+
+> Variant Acc. ↓Comp. ↓
+> A: Aligned MoGe2 0.031 0.028 B: Interp+SA 0.030 0.024 C: All-CA 0.021 0.018 D: Alter-Adapter 0.023 0.018
+> Ours 0.018 0.016
+
+(a) Adapter design (NRGBD [2])                       
+
+> Variant F1 ↑Rel p↓δp↑
+> Pi3 [79]+AnyUp [80] 0.09 24.5 67.8
+> Ours 0.34 21.5 75.6
+> −W/o mono. prior 0.27 22.6 73.5
+> −W/o gradient loss 0.31 21.4 75.5
+> +With local loss 0.30 20.9 75.1
+
+(b) Depth sharpness (Sintel [7]) 
+
+Table 7. Ablation study on the LR stream resolution Reso. Sintel [7] (pose) Sintel [7] (depth) NRGBD [2] FPS ↑                                         
+
+> ATE ↓RPE T↓RPE R↓Rel p↓δp↑F1 ↑Acc. ↓Comp. ↓
+> 252px (default) 0.132 0.051 0.406 21.5 75.5 0.34 0.018 0.016 65.4 252px (no distill) 0.111 0.057 0.584 22.9 73.0 0.35 0.019 0.017 65.4 336px 0.130 0.042 0.307 20.4 76.9 0.35 0.018 0.016 46.6 518px 0.117 0.039 0.258 19.7 77.7 0.36 0.016 0.016 22.5
+
+Pi3 W/o mono. prior Ours Input 
+
+Figure 6. Comparison on disparity quality on Pi3, our variant with-out monocular prior, and our full model. 
+
+facts and improving cross-view coherence. 
+
+Ablation on sharpness depth. Tab. 6b ablates the contribu-tion of the monocular prior [77] and the gradient loss; Fig. 6 shows qualitative results with and without the prior. 
+
+Ablation on LR-stream resolution. We vary the LR stream resolution in Tab. 7. In general, increasing LR res-olution slightly improves performance but significantly re-duces the FPS. 
+
+# 5. Conclusion 
+
+We introduced DAGE, a dual-stream visual geometry trans-former. A low-resolution stream efficiently estimates cam-eras and enforces cross-view consistency, while a high-resolution stream preserves sharp details; a lightweight adapter fuses them. This decouples resolution from se-quence length, supporting 2K inputs and long videos at practical costs. Empirically, DAGE yields sharper pointmaps and outperforms prior video geometry methods. It matches the 3D reconstruction and pose accuracy of state-of-the-art models [74, 79] while running significantly faster. 
+
+Limitations. Performance can drop under extremely low overlap or rapid non-rigid motion; the HR path is memory-intensive at very high resolutions; and the current method does not recover dynamic motion. 
+
+Acknowledgements Evangelos Kalogerakis has received funding from the European Research Council (ERC) un-der the Horizon research and innovation programme (Grant agreement No. 101124742). 21708 References 
+
+[1] Sameer Agarwal, Yasutaka Furukawa, Noah Snavely, Ian Si-mon, Brian Curless, Steven M Seitz, and Richard Szeliski. Building rome in a day. Communications of the ACM , 54 (10):105–112, 2011. 3 [2] Dejan Azinovi´ c, Ricardo Martin-Brualla, Dan B Goldman, Matthias Nießner, and Justus Thies. Neural rgb-d surface reconstruction. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 6290– 6301, 2022. 7, 8 [3] Shariq Farooq Bhat, Ibraheem Alhashim, and Peter Wonka. Adabins: Depth estimation using adaptive bins. In Proceed-ings of the IEEE/CVF conference on computer vision and pattern recognition , pages 4009–4018, 2021. 2 [4] Shariq Farooq Bhat, Reiner Birkl, Diana Wofk, Peter Wonka, and Matthias Muller. Zoedepth: Zero-shot transfer by com-bining relative and metric depth. ArXiv , abs/2302.12288, 2023. 2 [5] Andreas Blattmann, Tim Dockhorn, Sumith Kulal, Daniel Mendelevitch, Maciej Kilian, Dominik Lorenz, Yam Levi, Zion English, Vikram Voleti, Adam Letts, et al. Stable video diffusion: Scaling latent video diffusion models to large datasets. arXiv preprint arXiv:2311.15127 , 2023. 3 [6] Aleksei Bochkovskii, Ama ˜ AcGl Delaunoy, Hugo Germain, Marcel Santos, Yichao Zhou, Stephan R Richter, and Vladlen Koltun. Depth pro: Sharp monocular metric depth in less than a second. arXiv preprint arXiv:2410.02073 , 2024. 2, 5, 6, 7 [7] Daniel J. Butler, Jonas Wulff, Garrett B. Stanley, and Michael J. Black. A naturalistic open source movie for op-tical flow evaluation. In European Conference on Computer Vision , 2012. 5, 6, 7, 8 [8] Shouyuan Chen, Sherman Wong, Liangjian Chen, and Yuan-dong Tian. Extending context window of large language models via positional interpolation. ArXiv , abs/2306.15595, 2023. 4 [9] Sili Chen, Hengkai Guo, Shengnan Zhu, Feihu Zhang, Zi-long Huang, Jiashi Feng, and Bingyi Kang. Video depth any-thing: Consistent depth estimation for super-long videos. In 
+
+Proceedings of the Computer Vision and Pattern Recognition Conference , pages 22831–22840, 2025. 3 [10] Weirong Chen, Le Chen, Rui Wang, and Marc Pollefeys. Leap-vo: Long-term effective any point tracking for visual odometry. 2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 19844–19853, 2024. 3[11] Xingyu Chen, Yue Chen, Yuliang Xiu, Andreas Geiger, and Anpei Chen. Easi3r: Estimating disentangled motion from dust3r without training. arXiv preprint arXiv:2503.24391 ,2025. 3 [12] Seokju Cho, Jiahui Huang, Seungryong Kim, and Joon-Young Lee. Seurat: From moving points to depth. 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 7211–7221, 2025. 2 [13] Gene Chou, Wenqi Xian, Guandao Yang, Mohamed Ab-delfattah, Bharath Hariharan, Noah Snavely, Ning Yu, and Paul Debevec. Flashdepth: Real-time streaming video depth estimation at 2k resolution. arXiv preprint arXiv:2504.07093 , 2025. 3 [14] Wenyan Cong, Yiqing Liang, Yancheng Zhang, Ziyi Yang, Yan Wang, Boris Ivanovic, Marco Pavone, Chen Chen, Zhangyang Wang, and Zhiwen Fan. E3d-bench: A bench-mark for end-to-end 3d geometric foundation models. arXiv preprint arXiv:2506.01933 , 2025. 2 [15] Katherine Crowson, Stefan Andreas Baumann, Alex Birch, Tanishq Mathew Abraham, Daniel Z Kaplan, and Enrico Shippole. Scalable high-resolution pixel-space image syn-thesis with hourglass diffusion transformers. In Forty-first International Conference on Machine Learning , 2024. 4 [16] Angela Dai, Angel X. Chang, Manolis Savva, Maciej Hal-ber, Thomas A. Funkhouser, and Matthias Nießner. Scannet: Richly-annotated 3d reconstructions of indoor scenes. 2017 IEEE Conference on Computer Vision and Pattern Recogni-tion (CVPR) , pages 2432–2443, 2017. 5, 6, 7, 8 [17] Siyan Dong, Shuzhe Wang, Shaohui Liu, Lulu Cai, Qingnan Fan, Juho Kannala, and Yanchao Yang. Reloc3r: Large-scale training of relative camera pose regression for generaliz-able, fast, and accurate visual localization. 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 16739–16752, 2024. 5 [18] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at scale. ArXiv , abs/2010.11929, 2020. 2, 4 [19] David Eigen, Christian Puhrsch, and Rob Fergus. Depth map prediction from a single image using a multi-scale deep net-work. Advances in neural information processing systems ,27, 2014. 2 [20] Xianze Fang, Jingnan Gao, Zhe Wang, Zhuo Chen, Xingyu Ren, Jiangjing Lyu, Qiaomu Ren, Zhonglei Yang, Xiaokang Yang, Yichao Yan, and Chengfei Lyu. Dens3r: A foundation model for 3d geometry prediction. ArXiv , abs/2507.16290, 2025. 3 [21] Haiwen Feng, Junyi Zhang, Qianqian Wang, Yufei Ye, Pengcheng Yu, Michael J Black, Trevor Darrell, and Angjoo Kanazawa. St4rtrack: Simultaneous 4d reconstruction and tracking in the world. arXiv preprint arXiv:2504.13152 ,2025. 3 [22] Weilun Feng, Haotong Qin, Mingqiang Wu, Chuanguang Yang, Yuqi Li, Xiangqi Li, Zhulin An, Libo Huang, Yu-lun Zhang, Michele Magno, et al. Quantized visual geome-try grounded transformer. arXiv preprint arXiv:2509.21302 ,2025. 2 [23] Huan Fu, Mingming Gong, Chaohui Wang, Kayhan Bat-manghelich, and Dacheng Tao. Deep ordinal regression net-work for monocular depth estimation. In Proceedings of the IEEE conference on computer vision and pattern recogni-tion , pages 2002–2011, 2018. 2 [24] Xiao Fu, Wei Yin, Mu Hu, Kaixuan Wang, Yuexin Ma, Ping Tan, Shaojie Shen, Dahua Lin, and Xiaoxiao Long. Geowiz-ard: Unleashing the diffusion priors for 3d geometry esti-mation from a single image. In European Conference on Computer Vision , pages 241–258. Springer, 2024. 2 21709 [25] Gonzalo Martin Garcia, Karim Abou Zeid, Christian Schmidt, Daan De Geus, Alexander Hermans, and Bastian Leibe. Fine-tuning image-conditional diffusion models is easier than you think. In 2025 IEEE/CVF Winter Conference on Applications of Computer Vision (WACV) , pages 753– 762. IEEE, 2025. 2 [26] Andreas Geiger, Philip Lenz, Christoph Stiller, and Raquel Urtasun. Vision meets robotics: The kitti dataset. The In-ternational Journal of Robotics Research , 32:1231 – 1237, 2013. 5, 6 [27] Georgios Georgakis, Md. Alimoor Reza, Arsalan Mousa-vian, Phi Hung Le, and Jana Kosecka. Multiview rgb-d dataset for object instance detection. 2016 Fourth Inter-national Conference on 3D Vision (3DV) , pages 426–434, 2016. 5, 6 [28] Jos’e L. G’omez, Manuel Silva, Antonio Seoane, Agnes Borr’as, Mario Noriega, Germ’an Ros, Jose A. Iglesias-Guitian, and Antonio M. L’opez. All for one, and one for all: Urbansyn dataset, the third musketeer of synthetic driv-ing scenes. ArXiv , abs/2312.12176, 2023. 5, 6, 7 [29] Vitor Campanholo Guizilini, Igor Vasiljevic, Di Chen, Rares Ambrus, and Adrien Gaidon. Towards zero-shot scale-aware monocular depth estimation. 2023 IEEE/CVF International Conference on Computer Vision (ICCV) , pages 9199–9209, 2023. 2 [30] Jing He, Haodong Li, Wei Yin, Yixun Liang, Leheng Li, Kaiqiang Zhou, Hongbo Zhang, Bingbing Liu, and Ying-Cong Chen. Lotus: Diffusion-based visual foundation model for high-quality dense prediction. arXiv preprint arXiv:2409.18124 , 2024. 2 [31] Jonathan Ho, William Chan, Chitwan Saharia, Jay Whang, Ruiqi Gao, Alexey Gritsenko, Diederik P Kingma, Ben Poole, Mohammad Norouzi, David J Fleet, et al. Imagen video: High definition video generation with diffusion mod-els. arXiv preprint arXiv:2210.02303 , 2022. 3 [32] Derek Hoiem, Alexei A Efros, and Martial Hebert. Recov-ering surface layout from an image. International Journal of Computer Vision , 75(1):151–172, 2007. 2 [33] Mu Hu, Wei Yin, China. Xiaoyan Zhang, Zhipeng Cai, Xi-aoxiao Long, Hao Chen, Kaixuan Wang, Gang Yu, Chunhua Shen, and Shaojie Shen. Metric3d v2: A versatile monocular geometric foundation model for zero-shot metric depth and surface normal estimation. IEEE Transactions on Pattern Analysis and Machine Intelligence , 46:10579–10596, 2024. 2[34] Kevin Karsch, Ce Liu, and Sing Bing Kang. Depth Transfer: Depth Extraction from Video Using Non-Parametric Sam-pling . IEEE Transactions on Pattern Analysis & Machine Intelligence , 36(11):2144–2158, 2014. 2 [35] Bingxin Ke, Dominik Narnhofer, Shengyu Huang, Lei Ke, Torben Peters, Katerina Fragkiadaki, Anton Obukhov, and Konrad Schindler. Video depth without video models. 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 7233–7243, 2024. 2, 3 [36] Bingxin Ke, Anton Obukhov, Shengyu Huang, Nando Met-zger, Rodrigo Caye Daudt, and Konrad Schindler. Repurpos-ing diffusion-based image generators for monocular depth estimation. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 9492–9502, 2024. 2 [37] Nikhil Keetha, Norman M¨ uller, Johannes Sch¨ onberger, Lorenzo Porzi, Yuchen Zhang, Tobias Fischer, Arno Knapitsch, Duncan Zauss, Ethan Weber, Nelson Antunes, Jonathon Luiten, Manuel L´ opez-Antequera, Samuel Rota Bul` o, Christian Richardt, Deva Ramanan, Sebastian Scherer, and Peter Kontschieder. Mapanything: Universal feed-forward metric 3d reconstruction. ArXiv , abs/2509.13414, 2025. 2, 3, 7, 8 [38] Numair Khan, Eric Penner, Douglas Lanman, and Lei Xiao. Temporally consistent online depth estimation using point-based fusion. 2023 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 9119–9129, 2023. 2 [39] Johannes Kopf, Xuejian Rong, and Jia-Bin Huang. Ro-bust consistent video depth estimation. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 1611–1621, 2021. 3 [40] Wei-Sheng Lai, Jia-Bin Huang, Oliver Wang, Eli Shechtman, Ersin Yumer, and Ming-Hsuan Yang. Learning blind video temporal consistency. In Proceedings of the European con-ference on computer vision (ECCV) , pages 170–185, 2018. 3[41] Zihang Lai and Andrea Vedaldi. Tracktention: Leverag-ing point tracking to attend videos faster and better. 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 22809–22819, 2025. 2, 3 [42] Jin Han Lee, Myung-Kyu Han, Dong Wook Ko, and Il Hong Suh. From big to small: Multi-scale local planar guidance for monocular depth estimation. arXiv preprint arXiv:1907.10326 , 2019. 2 [43] Vincent Leroy, Yohann Cabon, and J´ erˆ ome Revaud. Ground-ing image matching in 3d with mast3r. In European Confer-ence on Computer Vision , 2024. 3 [44] Jake Levinson, Carlos Esteves, Kefan Chen, Noah Snavely, Angjoo Kanazawa, Afshin Rostamizadeh, and Ameesh Makadia. An analysis of svd for deep rotation estimation. 
+
+ArXiv , abs/2006.14616, 2020. 5 [45] Haodong Li, Chen Wang, Jiahui Lei, Kostas Daniilidis, and Lingjie Liu. Stereodiff: Stereo-diffusion synergy for video depth estimation. arXiv preprint arXiv:2506.20756 , 2025. 2 [46] Zhenyu Li, Shariq Farooq Bhat, and Peter Wonka. Patch-fusion: An end-to-end tile-based framework for high-resolution monocular metric depth estimation. In Proceed-ings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 10016–10025, 2024. 2 [47] Jiahao Lu, Tianyu Huang, Peng Li, Zhiyang Dou, Cheng Lin, Zhiming Cui, Zhen Dong, Sai-Kit Yeung, Wenping Wang, and Yuan Liu. Align3r: Aligned monocular depth estimation for dynamic videos. In Proceedings of the Computer Vision and Pattern Recognition Conference , pages 22820–22830, 2025. 3 [48] Xuan Luo, Jia-Bin Huang, Richard Szeliski, Kevin Matzen, and Johannes Kopf. Consistent video depth estimation. ACM Transactions on Graphics (ToG) , 39(4):71–1, 2020. 3 21710 [49] Nikolaus Mayer, Eddy Ilg, Philip H¨ ausser, Philipp Fischer, Daniel Cremers, Alexey Dosovitskiy, and Thomas Brox. A large dataset to train convolutional networks for disparity, optical flow, and scene flow estimation. 2016 IEEE Confer-ence on Computer Vision and Pattern Recognition (CVPR) ,pages 4040–4048, 2015. 5, 6, 7 [50] S Mahdi H Miangoleh, Sebastian Dille, Long Mai, Sylvain Paris, and Yagiz Aksoy. Boosting monocular depth estima-tion models to high-resolution via content-adaptive multi-resolution merging. In Proceedings of the IEEE/CVF Con-ference on Computer Vision and Pattern Recognition , pages 9685–9694, 2021. 2 [51] T.D. Ngo, Peiye Zhuang, Chuang Gan, Evangelos Kaloger-akis, Sergey Tulyakov, Hsin-Ying Lee, and Chaoyang Wang. Delta: Dense efficient long-range 3d tracking for any video. 
+
+ArXiv , abs/2410.24211, 2024. 3 [52] Maxime Oquab, Timoth´ ee Darcet, Th´ eo Moutakanni, Huy Q. Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernan-dez, Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mahmoud Assran, Nicolas Ballas, Wojciech Galuba, Russ Howes, Po-Yao (Bernie) Huang, Shang-Wen Li, Ishan Misra, Michael G. Rabbat, Vasu Sharma, Gabriel Synnaeve, Huijiao Xu, Herv´ e J´ egou, Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr Bojanowski. Dinov2: Learning robust vi-sual features without supervision. ArXiv , abs/2304.07193, 2023. 4 [53] William Peebles and Saining Xie. Scalable diffusion models with transformers. In Proceedings of the IEEE/CVF inter-national conference on computer vision , pages 4195–4205, 2023. 2 [54] Duc-Hai Pham, Tung Do, Phong Nguyen, Binh-Son Hua, Khoi Nguyen, and Rang Nguyen. Sharpdepth: Sharpen-ing metric depth predictions using diffusion distillation. In 
+
+Proceedings of the Computer Vision and Pattern Recognition Conference , pages 17060–17069, 2025. 2, 7 [55] Luigi Piccinelli, Yung-Hsu Yang, Christos Sakaridis, Mat-tia Segu, Siyuan Li, Luc van Gool, and Fisher Yu. Unidepth: Universal monocular metric depth estimation. 
+
+2024 IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) , pages 10106–10116, 2024. 2 [56] Dustin Podell, Zion English, Kyle Lacey, Andreas Blattmann, Tim Dockhorn, Jonas M¨ uller, Joe Penna, and Robin Rombach. Sdxl: Improving latent diffusion mod-els for high-resolution image synthesis. arXiv preprint arXiv:2307.01952 , 2023. 2 [57] Ren´ e Ranftl, Katrin Lasinger, David Hafner, Konrad Schindler, and Vladlen Koltun. Towards robust monocular depth estimation: Mixing datasets for zero-shot cross-dataset transfer. IEEE transactions on pattern analysis and machine intelligence , 44(3):1623–1637, 2020. 2 [58] Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bj¨ orn Ommer. High-resolution image syn-thesis with latent diffusion models, 2021. 2 [59] Ashutosh Saxena, Sung Chung, and Andrew Ng. Learning depth from single monocular images. Advances in neural information processing systems , 18, 2005. 2 [60] Ashutosh Saxena, Min Sun, and Andrew Y Ng. Make3d: Learning 3d scene structure from a single still image. IEEE transactions on pattern analysis and machine intelligence ,31(5):824–840, 2008. 2 [61] Johannes L Schonberger and Jan-Michael Frahm. Structure-from-motion revisited. In Proceedings of the IEEE con-ference on computer vision and pattern recognition , pages 4104–4113, 2016. 3 [62] You Shen, Zhipeng Zhang, Yansong Qu, and Liujuan Cao. Fastvggt: Training-free acceleration of visual geometry transformer. arXiv preprint arXiv:2509.02560 , 2025. 2 [63] Jamie Shotton, Ben Glocker, Christopher Zach, Shahram Izadi, Antonio Criminisi, and Andrew Fitzgibbon. Scene co-ordinate regression forests for camera relocalization in rgb-d images. In Proceedings of the IEEE conference on computer vision and pattern recognition , pages 2930–2937, 2013. 7, 8 [64] Noah Snavely, Steven M Seitz, and Richard Szeliski. Photo tourism: exploring photo collections in 3d. In ACM siggraph 2006 papers , pages 835–846. 2006. 3 [65] J¨ urgen Sturm, Nikolas Engelhard, Felix Endres, Wolfram Burgard, and Daniel Cremers. A benchmark for the eval-uation of rgb-d slam systems. 2012 IEEE/RSJ International Conference on Intelligent Robots and Systems , pages 573– 580, 2012. 7, 8 [66] Saksham Suri, Matthew Walmer, Kamal Gupta, and Abhinav Shrivastava. Lift: A surprisingly simple lightweight feature transform for dense vit descriptors. In European Conference on Computer Vision , 2024. 4 [67] Jeff Tan, Nikhil Varma Keetha, Yifei Liu, Shubham Tulsiani, and Deva Ramanan. Benchmarking stereo geometry estima-tion in the wild. 2025. 2 [68] Zhenggang Tang, Yuchen Fan, Dilin Wang, Hongyu Xu, Rakesh Ranjan, Alexander Schwing, and Zhicheng Yan. Mv-dust3r+: Single-stage scene reconstruction from sparse views in 2 seconds. In Proceedings of the Computer Vi-sion and Pattern Recognition Conference , pages 5283–5293, 2025. 2, 3 [69] Zachary Teed and Jia Deng. Droid-slam: Deep visual slam for monocular, stereo, and rgb-d cameras. Advances in neu-ral information processing systems , 34:16558–16569, 2021. 3[70] Fabio Tosi, Yiyi Liao, Carolin Schmitt, and Andreas Geiger. Smd-nets: Stereo mixture density networks. 2021 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 8938–8948, 2021. 5, 6, 7 [71] Igor Vasiljevic, Nicholas I. Kolkin, Shanyi Zhang, Ruotian Luo, Haochen Wang, Falcon Z. Dai, Andrea F. Daniele, Mo-hammadreza Mostajabi, Steven Basart, Matthew R. Walter, and Gregory Shakhnarovich. Diode: A dense indoor and outdoor depth dataset. ArXiv , abs/1908.00463, 2019. 5, 6 [72] Chaoyang Wang, Jos´ e Miguel Buenaposada, Rui Zhu, and Simon Lucey. Learning depth from monocular videos using direct methods. In Proceedings of the IEEE conference on computer vision and pattern recognition , pages 2022–2030, 2018. 2 [73] Chung-Shien Brian Wang, Christian Schmidt, Jens Pieken-brinck, and Bastian Leibe. Faster vggt with block-sparse global attention. arXiv preprint arXiv:2509.07120 , 2025. 2 21711 [74] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea Vedaldi, Christian Rupprecht, and David Novotny. Vggt: Vi-sual geometry grounded transformer. In Proceedings of the Computer Vision and Pattern Recognition Conference , pages 5294–5306, 2025. 1, 2, 3, 4, 5, 6, 7, 8 [75] Qianqian Wang, Yifei Zhang, Aleksander Holynski, Alexei A Efros, and Angjoo Kanazawa. Continuous 3d per-ception model with persistent state. In Proceedings of the Computer Vision and Pattern Recognition Conference , pages 10510–10522, 2025. 2, 3, 4, 5, 6, 7, 8 [76] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang, Yu Deng, Xin Tong, and Jiaolong Yang. Moge: Unlocking accurate monocular geometry estimation for open-domain images with optimal training supervision. In Proceedings of the Computer Vision and Pattern Recognition Conference ,pages 5261–5271, 2025. 2, 5, 6 [77] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong Yang. Moge-2: Accurate monocular geometry with metric scale and sharp details. arXiv preprint arXiv:2507.02546 ,2025. 2, 4, 5, 6, 7, 8 [78] Shuzhe Wang, Vincent Leroy, Yohann Cabon, Boris Chidlovskii, and Jerome Revaud. Dust3r: Geometric 3d vi-sion made easy. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 20697– 20709, 2024. 3, 5 [79] Yifan Wang, Jianjun Zhou, Haoyi Zhu, Wenzheng Chang, Yang Zhou, Zizun Li, Junyi Chen, Jiangmiao Pang, Chunhua Shen, and Tong He. Scalable permutation-equivariant visual geometry learning. arXiv preprint arXiv:2507.13347 , 2025. 1, 2, 3, 4, 5, 6, 7, 8 [80] Thomas Wimmer, Prune Truong, Marie-Julie Rakotosaona, Michael Oechsle, Federico Tombari, Bernt Schiele, and Jan Eric Lenssen. Anyup: Universal feature upsampling. 2025. 8 [81] Changchang Wu. Towards linear-time incremental struc-ture from motion. In 2013 International Conference on 3D Vision-3DV 2013 , pages 127–134. IEEE, 2013. 3 [82] Yuqi Wu, Wenzhao Zheng, Jie Zhou, and Jiwen Lu. Point3r: Streaming 3d reconstruction with explicit spatial pointer memory. arXiv preprint arXiv:2507.02863 , 2025. 3 [83] Gangwei Xu, Haotong Lin, Hongcheng Luo, Xianqi Wang, Jingfeng Yao, Lianghui Zhu, Yuechuan Pu, Cheng Chi, Haiyang Sun, Bing Wang, et al. Pixel-perfect depth with semantics-prompted diffusion transformers. arXiv preprint arXiv:2510.07316 , 2025. 2, 4 [84] Tian-Xing Xu, Xiangjun Gao, Wenbo Hu, Xiaoyu Li, Song-Hai Zhang, and Ying Shan. Geometrycrafter: Consistent ge-ometry estimation for open-world videos with diffusion pri-ors. arXiv preprint arXiv:2504.01016 , 2025. 2, 5, 6, 7 [85] Jianing Yang, Alexander Sax, Kevin J Liang, Mikael Henaff, Hao Tang, Ang Cao, Joyce Chai, Franziska Meier, and Matt Feiszli. Fast3r: Towards 3d reconstruction of 1000+ images in one forward pass. In Proceedings of the Computer Vision and Pattern Recognition Conference , pages 21924–21935, 2025. 2, 3, 7, 8 [86] Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi Feng, and Hengshuang Zhao. Depth anything: Unleashing the power of large-scale unlabeled data. In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , pages 10371–10381, 2024. 2 [87] Lihe Yang, Bingyi Kang, Zilong Huang, Zhen Zhao, Xiao-gang Xu, Jiashi Feng, and Hengshuang Zhao. Depth any-thing v2. Advances in Neural Information Processing Sys-tems , 37:21875–21911, 2024. 2 [88] Zhuoyi Yang, Jiayan Teng, Wendi Zheng, Ming Ding, Shiyu Huang, Jiazheng Xu, Yuanming Yang, Wenyi Hong, Xiao-han Zhang, Guanyu Feng, et al. Cogvideox: Text-to-video diffusion models with an expert transformer. arXiv preprint arXiv:2408.06072 , 2024. 3 [89] David Yifan Yao, Albert J. Zhai, and Shenlong Wang. Uni4d: Unifying visual foundation models for 4d modeling from a single video. 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 1116–1126, 2025. 3 [90] Wei Yin, Jianming Zhang, Oliver Wang, Simon Niklaus, Long Mai, Simon Chen, and Chunhua Shen. Learning to re-cover 3d scene shape from a single image. 2021 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 204–213, 2020. 2 [91] Wei Yin, Chi Zhang, Hao Chen, Zhipeng Cai, Gang Yu, Kaixuan Wang, Xiaozhi Chen, and Chunhua Shen. Metric3d: Towards zero-shot metric 3d prediction from a single image. 
+
+2023 IEEE/CVF International Conference on Computer Vi-sion (ICCV) , pages 9009–9019, 2023. 2 [92] Junyi Zhang, Charles Herrmann, Junhwa Hur, Varun Jam-pani, Trevor Darrell, Forrester Cole, Deqing Sun, and Ming-Hsuan Yang. Monst3r: A simple approach for estimat-ing geometry in the presence of motion. arXiv preprint arXiv:2410.03825 , 2024. 3 [93] Shangzhan Zhang, Jianyuan Wang, Yinghao Xu, Nan Xue, Christian Rupprecht, Xiaowei Zhou, Yujun Shen, and Gor-don Wetzstein. Flare: Feed-forward geometry, appearance and camera estimation from uncalibrated sparse views. In 
+
+Proceedings of the Computer Vision and Pattern Recognition Conference , pages 21936–21947, 2025. 2, 3, 7, 8 [94] Dong Zhuo, Wenzhao Zheng, Jiahe Guo, Yuqi Wu, Jie Zhou, and Jiwen Lu. Streaming 4d visual geometry transformer. 
+
+ArXiv , abs/2507.11539, 2025. 3 21712
