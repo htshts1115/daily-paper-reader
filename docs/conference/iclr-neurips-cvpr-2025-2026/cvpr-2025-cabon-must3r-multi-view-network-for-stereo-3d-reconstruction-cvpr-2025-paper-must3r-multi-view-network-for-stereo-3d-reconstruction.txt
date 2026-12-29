@@ -1,0 +1,458 @@
+Title: MUSt3R: Multi-view Network for Stereo 3D Reconstruction
+
+URL Source: https://openaccess.thecvf.com/content/CVPR2025/papers/Cabon_MUSt3R_Multi-view_Network_for_Stereo_3D_Reconstruction_CVPR_2025_paper.pdf
+
+Published Time: Sun, 18 May 2025 21:07:02 GMT
+
+Number of Pages: 11
+
+Markdown Content:
+# MUSt3R: Multi-view Network for Stereo 3D Reconstruction 
+
+## Yohann Cabon ∗ Lucas Stoffl † Leonid Antsfeld ∗ Gabriela Csurka ∗
+
+## Boris Chidlovskii ∗ Jerome Revaud ∗ Vincent Leroy ∗∗Naver Labs Europe †EPFL  
+
+> firstname.lastname@naverlabs.com lucas.stoffl@epfl.ch
+
+## Abstract 
+
+DUSt3R introduced a novel paradigm in geometric com-puter vision by proposing a model that can provide dense and unconstrained Stereo 3D Reconstruction of arbitrary image collections with no prior information about camera calibration nor viewpoint poses. Under the hood, however, DUSt3R processes image pairs, regressing local 3D recon-structions that need to be aligned in a global coordinate system. The number of pairs, growing quadratically, is an inherent limitation that becomes especially concerning for robust and fast optimization in the case of large image col-lections. In this paper, we propose an extension of DUSt3R from pairs to multiple views, that addresses all aforemen-tioned concerns. Indeed, we propose a Multi-view Network for Stereo 3D Reconstruction, or MUSt3R, that modifies the DUSt3R architecture by making it symmetric and extending it to directly predict 3D structure for all views in a com-mon coordinate frame. Second, we entail the model with a multi-layer memory mechanism which allows to reduce the computational complexity and to scale the reconstruction to large collections, inferring thousands of 3D pointmaps at high frame-rates with limited added complexity. The frame-work is designed to perform 3D reconstruction both offline and online, and hence can be seamlessly applied to SfM and visual SLAM scenarios showing state-of-the-art perfor-mance on various 3D downstream tasks, including uncali-brated Visual Odometry, relative camera pose, scale and focal estimation, 3D reconstruction and multi-view depth estimation. 
+
+## 1. Introduction 
+
+Recently, DUSt3R [69] introduced a novel paradigm in geometric computer vision. In a nutshell, it can provide dense and unconstrained Stereo 3D Reconstruction of ar-bitrary image collections, i.e . without any prior informa-tion about camera calibration nor viewpoint poses. By cast-ing the pairwise reconstruction problem as a regression of pairs of pointmaps , where a pointmap is defined as a dense    
+
+> Figure 1. Qualitative example of MUSt3R reconstructions of Aachen Day-Night [82] nexus4 sequence 5 (offline, top ) and TUM-RGBD [56] Freiburg1-room sequence (online, bottom ). More qualitative examples can be found in the Supplementary.
+
+mapping between pixels and 3D points, it effectively re-laxes the hard constraints of usual projective camera mod-els. The pointmap representation, now used in subsequent works [18, 30], encompasses both 3D geometry and the camera parameters, and allows to unify and jointly solve various 3D vision tasks such as depth, camera pose and focal length estimation, dense 3D reconstruction and pixel correspondences. Trained from millions of image pairs with ground-truth annotations for depth and camera parameters, DUSt3R shows unprecedented performance and generaliza-tion across various real-world scenarios with different cam-era sensors in zero-shot settings. Such architecture works seamlessly in monocular and binocular cases, yet when feeding many images, the pair-This CVPR paper is the Open Access version, provided by the Computer Vision Foundation. Except for this watermark, it is identical to the accepted version; the final published version of the proceedings is available on IEEE Xplore. 1050 RGB frame                  
+
+> Latent memory [0, i-1]
+> Latent memory [0, i]
+> Global Prediction
+> Local Prediction
+> Focal
+> Depth
+> Dense 3D points
+> MUSt3R
+> Enc Dec
+> Ri, t i
+> Xi ,i
+> Xi , 1
+> Mi−10Mi−11Mi−12
+> Mi
+> 0Mi
+> 1Mi
+> 2
+> Ii
+
+Figure 2. (Left) Overview of our uncalibrated reconstruction framework: an input RGB, MUSt3R architecture and the memory state. The network predicts both local Xi,i and global Xi, 1 pointmaps, from which camera focal, depth map, pose and dense 3D can efficiently be recovered, as seen in the global reconstruction. The memory is optionally updated according to simple heuristics depending on the scenario. (Right) Qualitative example of uncalibrated Visual Odometry on the ETH3D “boxes” sequence in the online setting. 
+
+wise nature of the approach becomes a drawback rather than a strength. Since the predicted pointmaps are ex-pressed in a local coordinate system defined by the first image of each pair, all predictions live in different coor-dinate systems. This design hence requires a global post-processing step to align all predictions into one global coor-dinate frame, which quickly becomes intractable for large collections when done naively. This raises the following questions: How to tackle the quadratic complexity of a pair-wise approach? How can we robustly and quickly opti-mize such problem? What if we need real-time predictions? 
+
+While these legitimate concerns are partially addressed in Mast3R-SfM [18], we take here a different stance and de-sign a new architecture that is scalable to large image col-lections of arbitrary scale, and that can infer the correspond-ing pointmaps in the same coordinate system at high frame-rates. To achieve these, our Multi-view network for Stereo 3D Reconstruction (MUSt3R), extends the DUSt3R archi-tecture through several crucial modifications – i.e . making it symmetric and adding a working memory mechanism – with limited added complexity. The model, beyond han-dling offline reconstruction of unordered image collections in a Structure-from-Motion (SfM) scenario, can also tackle the task of dense Visual Odometry (VO) and SLAM, which aims to predict online the camera pose and 3D structure of a video stream recorded by a moving camera. We present the first approach, to the best of our knowledge, that can seam-lessly leverage the memory mechanism to cover both sce-narios such that no architecture change is required and the same network can operate either task in an agnostic manner. Our contributions are threefold: • we revisit the DUSt3R architecture by making it symmet-ric and enabling N-view predictions in metric space, • we entail it with a memory mechanism that allows to de-crease the computational complexity for both offline and online reconstructions, and • we achieve state-of-the-art performance in both uncon-strained reconstruction scenarios in terms of estimating field-of-view, camera pose, 3D reconstruction and abso-lute scale without sacrificing any inference speed. 
+
+## 2. Related work 
+
+Direct RGB-to-3D. In contrast to traditional handcrafted approaches for Structure-from-Motion (SfM) [10, 11, 23, 25, 48], recent learning approaches aim at directly pre-dicting 3D and cameras from one or several RGB images. These methods leverage neural networks to learn strong 3D priors from large datasets such as object-centric pri-ors [35, 39–41] or arbitrary scenes [54, 58, 64, 68, 83] via differentiable SfM trained end-to-end. DUSt3R [69] takes a different stance by casting the pairwise reconstruction task as a regression of a pair of pointmaps. This model was ex-tended in [30] to improve its pairwise matching capabilities and by [79] adapting it to dynamic scenes. In both cases however, the network only handles pairs, meaning that a Global Alignment (GA) needs to be introduced when more images are available. This comes with an additional com-plexity, a computational burden and technical challenges. To avoid global alignment and increase inference speed, Spann3R [65], a concurrent work in the DUSt3R framework proposes to use a spatial memory to keep track of previ-ous observations. This allows to directly predict per-image pointmaps expressed in a global coordinate system, alleviat-ing the need for GA. Spann3R retains the pairwise architec-ture of DUSt3R processing pairs sequentially. Apart from the first and last one, all images go through the model twice successively. For each image, position-augmented features are obtained in the first pass, then enhanced by querying the spatial memory through an attention operation that in-volves an additional encoder. The second pass updates the memory and predicts the pointmap. In this work, we di-vert from the pairwise paradigm and evolve DUSt3R from pairwise to N -view by integrating the memory as an essen-tial element of the architecture. Interestingly, other works like ACE-0 [6] also explored incremental pointmaps pre-diction in the form of scene coordinate reconstruction. The idea is to track image-to-scene correspondences and repre-1051 sents the scene implicitly as a neural network. Instead, our method represents scenes explicitly as pointmaps and de-ploys attention operations on memory for image-to-images correspondences. 
+
+Calibrated Visual Odometry (VO). SLAM methods us-ing only RGB cameras are less explored than their RGB-D counterparts, since the lack of geometric priors can cause scale and depth ambiguities. We refer the interested reader to a recent survey on SLAM in general [63] and we re-strict ourselves to the VO framework in the following. The common denominator of all VO methods [38, 59, 77] is a heavy reliance on handcrafted heuristics and projective camera geometry for joint camera pose and scene optimiza-tion, even when leveraging the most recent neural advance-ments [9, 31, 46, 87]. Most interesting to us are the works in the direction of prior-driven VO by including priors in the form of monocular depth [84, 87], monocular regulariza-tion [15] or learned optical flow [60]. Likewise, our method leverages fully data-driven priors to operate online or of-fline indifferently. However, and in contrast to all existing VO methods, it can handle uncalibrated VO and can also seamlessly estimate a dense 3D scene, the camera parame-ters and scene scale at high inference speed. 
+
+Uncalibrated Regime. Dense VO without camera calibra-tion is appealing for its scalability, versatility and ease of deployment. The problem has often been tackled in com-bination with other sensors, e.g . multi-camera setups with IMU sensors [24], or camera with LiDARs [43] and prov-ably allows for efficient self-calibration. RGB-only cali-bration [21, 33], however, typically relies on CNNs trained with large amounts of synthetic data [88] and they are not often used in practice. An exciting option has been pro-posed with a fully uncalibrated solution to the navigation problem [27] but require a tedious preliminary exploration of a static environment. MUSt3R, akin to DUSt3R operates regardless of the camera parameters as long as it respects the camera models used for training. Interestingly, our dual pointmap prediction head enables efficient recovery of focal length to achieve high frame rates. 
+
+## 3. Method 
+
+We first briefly recall the main components of the DUSt3R framework in Sec. 3.1. Then, we describe the proposed MUSt3R in Sec. 3.2 and how it simplifies DUSt3R to make it applicable to the N-view scenario. Our formulation en-ables the introduction of a memory mechanism, described in Sec. 3.3, that can be iteratively updated to handle an un-limited number of views. A major novelty of this approach lies in its ability to seamlessly tackle both offline recon-struction and sequential causal applications, such as dense Visual Odometry, at a high framerate. We describe how a single network can solve both scenarios in Sec. 3.4. 
+
+3.1. DUSt3R: a binocular architecture 
+
+DUSt3R [69] is designed to jointly infer dense 3D recon-struction and camera parameters from pairs of images, by mapping a pair of images to 3D pointmaps that live in a common coordinate system. A transformer-based network predicts a 3D reconstruction given two input images, in the form of two dense 3D pointmaps {Xi, 1} ∈ RH×W ×3, i ∈{1, 2} i.e . a 2D-to-3D mapping between each pixel p of the images {Ii} and the 3D point it observes Xi, 1[p] ∈ R3 ex-pressed in the coordinate system of the first camera. Formally, given a pair of images {Ii}, they are first split into regular patches, or tokens , that are encoded by a 
+
+Siamese ViT [17] encoder, yielding two latent representa-tions Ei. These are projected linearly to D0 
+
+> i
+
+= LIN (Ei)
+
+which is the input to a set of L intertwined layers of de-coders blocks {DEC l
+
+> 1
+
+, DEC l
+
+> 2
+
+}Ll=1 similar to the [71] archi-tecture. These blocks process the two images jointly, ex-changing information via cross-attention at each layer to ‘understand’ the spatial relationship between viewpoints and the global 3D geometry of the scene. Finally, two pre-diction heads {HEAD 3D  
+
+> i
+
+} regress the final pointmaps Xi, 1
+
+and their associated confidences Ci from the output of the last layers DLi , and optionally Ei, typically leveraged in combination with DPT prediction heads [44]: 
+
+Xi, 1, Ci = HEAD 3D  
+
+> i
+
+(Ei, DLi ) (1) DUSt3R is trained in a fully-supervised manner using a simple pixel-wise regression loss 
+
+ℓregr (i, j ) = X
+
+> p∈Ii
+
+1
+
+z Xi,j [p] − 1ˆz bXi,j [p] , (2) where j=1 represent the reference view and p is a pixel for which the ground-truth 3D point bXi,j [p] ∈ R3 is defined. In the original formulation [69], normalizing factors z, ˆz are introduced to make the reconstruction scale-invariant. They are defined as the mean distance of all valid 3D points to the origin. In this work we instead follow MASt3R [30] and regress metric predictions when possible i.e . we set z := ˆ z
+
+whenever ground-truth is metric. Following DUSt3R [69], we also wrap this loss with a confidence aware loss Lconf .
+
+3.2. MUSt3R: a Multi-view Architecture 
+
+Our first contribution is to extend DUSt3R to an arbitrary number N of views. As detailed before, its binocular archi-tecture features 2 distinct decoders. Naively extending to N
+
+views would not scale, as it would practically require a set of N distinct decoders. We propose instead to reformulate and simplify the previous framework by making the archi-tecture symmetric with a single Siamese decoder that shares weights between views. This architecture naturally scales to 
+
+N views while halving the number of trainable parameters 1052 in the decoder compared to that of DUSt3R. Finally, we ex-tend DUSt3R to predict an additional pointmap that will be leveraged for efficient camera parameters estimation. We now detail each modification below. 
+
+Simplifying the DUSt3R architecture. First, we make the DUSt3R architecture symmetric. Our hypothesis is that the duplicated decoders and heads are highly redundant. We thus replace them by a Siamese decoder and a Siamese head with shared weights, denoted as D EC and H EAD 3D respec-tively, dropping the subscript notation. To identify the ref-erence image I1, which defines the common coordinate sys-tem, we add a learnable embedding B to D02 at the begin-ning of the shared decoder, 
+
+D02 = LIN (E2) + B. (3) We also note that using Rotary Position Embedding (RoPE) [57] in the cross attention is not necessary and can be safely removed. Please refer to the Supplementary for detailed ablations on these changes. 
+
+Scaling-up to multi-view. Our framework naturally ex-tends to handle three or more images. This can be simply done by changing the behavior of the cross-attention in each decoder block D EC l. They are all residual and include self-attention (intra-view), followed by cross-attention (inter-view), and a final MLP. Therefore, we can trivially let the cross-attention operate between tokens of image Ii and to-kens of all other j̸ =i images. In more details, let C AT N
+
+denote the concatenation of image tokens in the sequence dimension and Mln = CAT N(Dl
+
+> 1
+
+, . . . , Dln) the concatena-tion of tokens from n images at each layer l. Similarly, 
+
+Mln, −i = CAT N(Dl
+
+> 1
+
+, . . . , Dli−1, Dli+1 , . . . , Dln) denotes the concatenation of tokens for all but the ith image. In this notation, our model applies, at each layer l, cross-attention between tokens of image Ii and tokens of all other images: 
+
+Dli = DEC l(Dl−1 
+
+> i
+
+, Ml−1
+
+> n, −i
+
+). (4) 
+
+Fast relative pose regression. In DUSt3R, X1,1 is used to estimate the intrinsics of I1, and a second forward with the symmetric pair (I2, I 1) allows to predict X2,2 in order to estimate the intrinsics of I2. We want to build a multi-view model that preserves this ability with a low computational cost. For this purpose we change the prediction head to output an additional Xi,i pointmap: 
+
+(Xi, 1, Xi,i , Ci) = HEAD 3D (DLi ), i ∈ { 1...n }. (5) With such a change, we can easily recover the relative pose between I1 and Ii by estimating the transformation between 
+
+Xi,i and Xi, 1 via Procrustes analysis, which is simpler and faster than PnP, as demonstrated empirically. Interestingly, we do so regardless of the focal length, in contrast to a more traditional PnP [23] approach. CAT N   
+
+> CAT N
+> CAT N
+> LIN
+> DEC 1
+> LIN
+> Initialization
+> Head 3D
+> DEC 1
+> Head 3D
+> DEC 2DEC 2
+> DEC 3DEC 3
+> 𝐸 1
+> 𝐷 10
+> 𝐵
+> 𝑋 1,1 , 𝑋 1,1 , 𝐶 1𝑋 2,1 , 𝑋 2,2 , 𝐶 2
+> 𝑀 2
+> 0
+> 𝐸 2
+> 𝑀 21
+> 𝑀 22
+> 𝐷 11
+> 𝐷 12
+> 𝐷 13
+> 𝐷 20
+> 𝐷 21
+> 𝐷 22
+> 𝐷 23𝑀 𝑖−1
+> 0
+> 𝑀 𝑖−1 1
+> 𝑀 𝑖−1 2
+> Update
+> LIN
+> DEC 1
+> Head 3D
+> DEC 2
+> DEC 3
+> 𝐵
+> 𝑋 𝑖,1 , 𝑋 𝑖,𝑖 , 𝐶 𝑖
+> 𝑀 𝑖
+> 0
+> 𝐸 𝑖
+> 𝑀 𝑖 1
+> 𝑀 𝑖 2
+> 𝐷 𝑖 0
+> 𝐷 𝑖 1
+> 𝐷 𝑖 2
+> 𝐷 𝑖 3
+> CAT N
+> CAT N
+> CAT N
+
+Figure 3. Overview of the proposed architecture for a decoder of depth L = 3 , a Linear H EAD 3D and without the I NJ 3D mod-ule. The left side shows initialization with two images. The right side shows how the memory is used and updated given a new im-age/frame. CAT N
+
+CAT N
+
+𝐷 𝑖 1̶
+
+𝑀 𝑖−1 2
+
+𝑀 𝑖−1 1
+
+𝑀 𝑖−1 0
+
+𝑀 𝑖 2
+
+𝑀 𝑖 1
+
+𝑀 𝑖 0
+
+𝐷 𝑖 2
+
+𝐷 𝑖 0
+
+𝐷 𝑖 
+
+> 2
+
+𝐷 𝑖 1
+
+𝐷 𝑖 0̶̶
+
+CAT N
+
+F2
+
+> i
+> INJ3D
+
+Figure 4. The 3D feedback module for a decoder of depth L = 3 .
+
+3.3. Introducing Causality in MUSt3R 
+
+Our second contribution is to make MUSt3R iterative. Based on the architecture described in Sec. 3.2, we i) endow the model with an iteratively updated memory which allows to efficiently process any number of images, offline or on-line, ii) inject 3D feedback to earlier layers through an extra MLP. The overall decoder architecture is shown in Fig. 3, the injection schema is shown in Fig. 4. 
+
+Iterative memory update. In Sec. 3.2, we described how to extend DUSt3R to process multiple images. Yet in prac-tice N may be very large, making cross-attention on very large token sequences computationally intractable. Further-more, in some scenarios the images might arrive sequen-tially, for instance in visual odometry. In order to handle a large number of images we propose to leverage our model in an iterative manner, with the usage of a memory, reminis-cent of Spann3R [65]. Contrary to Spann3R, however, this memory simply contains in our case the previously com-puted Mln of every layer. As shown in Fig. 3, when a new image In+1 comes, it cross-attends with these saved tokens, 
+
+i.e . for each layer we have: 
+
+Dln+1 = DEC l(Dl−1
+
+> n+1
+
+, Ml−1 
+
+> n
+
+). (6) Features Dln+1 of the new image can simply be added to 1053 the memory by concatenating them to the current memory 
+
+Mln, thus expanding the memory to Mln+1 . Interestingly, we can draw a parallel with KV cache in causal transformer inference [42]. By caching the previously computed Dli at every layer, we make MUSt3R causal: every new image attends to previously seen images, but these are not updated. With this architecture, it is possible to process an image without appending new tokens to the memory. We call this process rendering . It can be used to break the causality of the model, i.e . by re-computing pointmaps given tokens of future frames. We typically perform rendering at the end of a video sequence, when all images are in the memory. We can process frames one by one (denoted as sequentially) or 
+
+n by n (n > 1), although sequential predictions usually perform better as shown in Supplementary. 
+
+Global 3D Feedback. So far, the proposed method lacks any feedback mechanism between the memory tokens Mln
+
+of terminal layers towards those of earlier layers Mkn, k < l .In particular, M0 
+
+> i
+
+is just the concatenation of projected en-coder features D0 
+
+> i
+
+and naturally lacks any knowledge of the other frames. One reasonable assumption is that the token representations at the terminal layer contain more global 3D information than those at earlier layers. We thus pro-pose to simply augment all memory tokens with informa-tion from the last layer l = L − 1 in order to propagate global 3D knowledge to every layer. This is feasible in the iterative framework described above since the last layers of the past frames already contain this information. Formally, let us denote the set of previous and new images by P and 
+
+N , respectively. To inject such information from the ter-minal layer into the earlier layers, we augment Mln with 
+
+Mln = CAT N( ¯Dl
+
+> 0
+
+, . . . , ¯Dln) where 
+
+¯Dli =
+
+(
+
+Dli + INJ 3D (DL−1 
+
+> i
+
+), ∀l < L − 1 and i ∈ P 
+
+Dli, l = L − 1 or i ∈ N , (7) where I NJ 3D consists of a Layer Norm followed by a two-layer MLP (see Fig. 4). We refer to empirical evidence in the Supplementary that show the significant impact of this feedback mechanism. 
+
+3.4. Memory Management 
+
+As the memory grows linearly with the number of images, this can become an computational issue for large image col-lections. To mitigate this, we resort to a heuristic selection of memory tokens. In fact, carefully selecting which images are added to the memory is crucial. We distinguish between two scenarios: online, where frames of a video stream come one by one, and offline, where we want to reconstruct an un-ordered collection of images. In all cases, we use the same network at test time without bells-and-whistles. 
+
+Online. In the video case, we leverage a running mem-ory and 3D scene of current observations which are updated on-the-fly. The memory and the scene are initialized from the predictions of the first image. Then, we forward every incoming frame through MUSt3R, attending to the current memory. This leads to a prediction of both dense visible ge-ometry and camera parameters. We decide whether to keep the current prediction based on the spatial discovery rate 
+
+between the predicted pointmap Xi, 1 and the current scene, keeping only a frame when it observes a significantly new part of the scene, or from a different enough viewpoint. To this aim, we store the scene as a set of KDTrees [5]. When building or querying the trees, each 3D point is asso-ciated to a tree by index based on the viewing direction of the observation. This is done by splitting the sphere of view-ing directions into regular octants. We discretize the view direction of each pixel in spherical coordinates, to map it to the index of the relevant octant. Each pixel is thus mapped to a specific tree, then used to recover the nearest distance to the current scene. This distance is normalized by the depth at this pixel. The discovery rate of a frame is simply the p-th percentile of the normalized distances. We decide to add the frame to the memory and the 3D points and view direc-tions to the current 3D scene if the discovery rate is above a given threshold τd, i.e . the incoming frame observes enough new regions of the scene. An example of kept memory frames are shown in green in Fig. 2 (right). We refer to the Supplementary for the de-tailed algorithm. Note that this approach is purely causal since each view only sees the past frames, still we can break the causality by rendering again all images, as described in Sec. 3.3. 
+
+Offline. Inspired by MASt3R-SfM [18], we use the ASMK (Aggregated Selective Match Kernels) image re-trieval method [61] using the encoder features Ei of all im-ages Ii. Our key insight is to leverage the encoded images with minimal computational overhead. We follow their far-thest point sampling [19] method to select a fixed number of keyframes. The problem is then to find a good ordering of the images such as to observe the ones that maximize the overlap first, for more stability in the predictions. There-fore, we reorder them with the following strategy: we start with the keyframe which is the most connected to the oth-ers, then a greedy loop iteratively adds the other images by order of highest similarity to the current view set. These keyframes are sequentially passed through the network to build a latent representation of the whole scene. We then 
+
+render all the images from this memory. Note that it is pos-sible to forward all images in an iterative manner like in ACE-0 [6], but this would dramatically increase the num-ber of decoder passes needed, thus adding computational burden. 1054 4. Training 
+
+Pre-training MUSt3R with pairs. Similar to DUSt3R, we train MUSt3R in multiple steps. First, we start by training the simplified architecture described in Sec. 3.2 for metric predictions. In our scenario, we aim to predict points that could be far apart in a large scene. For a better conver-gence and performance on distant points, we compute it in log space (see the ablation study of the loss choices in the Supplementary) : 
+
+f : x −→ x
+
+∥x∥ log (1 + ∥x∥), (8) 
+
+X′ 
+
+> i,j
+
+[p] = f ( 1
+
+z Xi,j [p]) , bX′ 
+
+> i,j
+
+[p] = f ( 1ˆz bXi,j [p]) , (9) 
+
+ℓregr (i, j ) = X
+
+> p∈Ii
+
+X′ 
+
+> i,j
+
+[p] − bX′ 
+
+> i,j
+
+[p] . (10) We start training the model with a linear head initialized from CroCo v2 [72] (decoder depth L = 12 ) on 224 reso-lution images. Then, we finetune for 512 resolution (with varying aspect ratios). The model is trained on a mixture of 14 datasets: Habitat [47], ARKitScenes [14], Blended MVS [75], MegaDepth [32], Static Scenes 3D [37], Scan-Net++ [76], CO3D-v2 [45], Map-free [3], WildRGB-D [73], Virtual KITTI [7], Unreal4K [62], DL3DV [34], TartanAir [70] and an internal dataset. 
+
+Training MUSt3R. Then, we train MUSt3R with multiple views, starting from the above trained symmetric DUSt3R as initialization. In our experiments we use a total num-ber of N = 10 images per scene 1. To be able to handle such sequences of images, we freeze the encoder and use xformers [29] to compute attention efficiently. We train this model on 12 datasets, that are mentioned above, but remov-ing Virtual KITTI and Static Scenes 3D as they are unsuit-able to our setup. During training, the memory is initialized from two images, then updated from individual images, as shown in Fig. 3. We split the training loss in two steps: 1) we predict the pointmaps of a randomly chosen number 
+
+n, 2 ≤ n ≤ N of views, and use the latent embeddings to populate the memory, and 2) we render all views, includ-ing the n memory frames from this memory, meaning we obtain in the end n + N predictions that correspond to the concatenation of the n and N views. The loss to minimize is thus : 
+
+L =
+
+> n+N
+
+X
+
+> i∈1
+
+ℓregr (i, 1) + ℓregr (i, i ). (11) To increase robustness and favor redundancy, we aug-ment the training with a token dropout. The memory tokens from the first image I1 are protected as it plays a particu-lar role for the 3D points are represented in the coordinates 
+
+> 1
+
+For object centric datasets, the N views are randomly selected, while for the others, we start from an overlapping image pair and add images one by one, ensuring that it overlaps with at least one already selected image.                                                                                                                                                                                        
+
+> fr1 fr2 fr3 Speed 360 desk desk2 plant room rpy teddy xyz xyz desk long Avg (FPS) SORB-SLAM3 [8] X2.0 X11.8 X5.6 X1.0 0.5 1.3 1.7 X-DSO [20] X27.2 66.0 6.0 58.6 XX3.8 0.3 2.2 9.9 X-DPVO [60] 13.1 9.4 6.5 3.0 39.8 3.5 6.2 1.3 0.5 3.5 5.5 8.4 -DTANDEM [28] X4.3 33.7 XX4.9 43.1 2.4 0.3 2.0 8.3 X-MonoGS [36] 14.2 6.3 74.0 9.3 64.9 3.4 35.6 1.6 4.5 133.1 3.3 31.8 -DeepFactors [12] 17.9 15.9 20.2 31.9 38.3 3.8 56.0 5.9 8.4 26.3 49.0 24.9 -DepthCov [16] 12.8 5.6 4.8 26.1 25.7 5.2 47.5 5.6 1.2 15.9 68.8 19.9 -DROID-VO [59] 15.7 5.2 11.1 6.0 33.4 3.2 19.1 5.6 10.7 7.9 7.3 11.4 -COMO-NC [15] 16.1 4.2 10.9 19.3 28.6 5.2 68.7 4.1 0.7 8.8 46.8 19.4 -COMO [15] 12.9 4.9 9.5 13.8 27.0 4.8 24.5 4.0 0.7 6.3 10.5 10.8 -GlORIE-VO* [78] 13.1 4.0 8.6 4.1 32.7 2.9 14.5 1.2 0.2 13.4 4.8 9.3 -Spann3R [65] 20.7 16.1 28.3 57.4 84.8 6.1 92.4 2.1 4.4 15.3 193.9 47.4 4.8 U MUSt3R-C 8.9 5.1 7.1 5.4 13.4 5.2 6.9 2.7 1.7 4.1 5.9 6.0 11.1
+> MUSt3R 7.8 4.0 4.6 4.0 9.9 4.3 4.2 1.3 1.2 3.4 4.3 4.5 8.4
+
+Table 1. VO: ATE RMSE [cm] on TUM RGB. Sparse (S) versus dense (D) versus dense unconstrained (U) methods on TUM-RGB SLAM benchmark. (*) model re-run without Loop Closure and global bundle adjustment. 
+
+of the first camera, similar to DUSt3R. Token dropping is made for each incoming frame on the current memory and is consistent across layers, such that if a token is removed, it should not appear in any layer. We use a dropout probability of 0.05 (0.15) for 224 (512) resolutions respectively. 
+
+## 5. Experimental validation 
+
+We demonstrate the usability and performance of the pre-sented system in many unconstrained scenarios, namely un-calibrated Visual Odometry (VO), relative pose estimation, 3D reconstruction and multi-view depth estimation. In all scenarios we achieve state-of-the-art performance without access to the camera calibration, yet with a pipeline of a striking versatility and simplicity. Our evaluations are com-paring MUSt3R to the existing state of the art on many downstream tasks (Sec. 5.2, Sec. 5.3, Sec. 5.4, but we put a particular focus on DUSt3R and Spann3R, which are the closest to our work. We ablate the components and design choices of the MUSt3R architecture in the Supplementary. 
+
+5.1. Uncalibrated Visual Odometry 
+
+We evaluate our online MUSt3R model on the real images datasets TUM RGBD [56] and ETH3D SLAM [50, 51]. We cannot compare on Replica [55] since it is contained in our training set. Note that contrary to the entirety of the com-pared methods, MUSt3R and Spann3R operate in the un-constrained scenario, meaning the calibration of the camera system is considered unknown. Our results are obtained with the same hyperparameters for all datasets τd = 5% 
+
+and pd = 85% (see Sec. 3.4). We denote MUSt3R-C the causal variant, without rendering , while MUSt3R with ren-dering is followed by a minimal Laplacian smoothing. We compare to Spann3R by running their code on the SLAM benchmarks, with minimal modification to recover camera poses via PnP on the predictions, leveraging the focal length 1055 Test Handheld Robot Structure Dynamic 3D Objects Avg Spann3R [65] 4.1(4.0) 60.1(28.3) 122.8(115.6) 32.7(6.8) 88.3(76.6) 80.9(61.2) 64.8(48.7) MUSt3R-C 3.9( 3.8 ) 7.2(7.1) 37.4(32.6) 5.2(5.0) 39.1(12.7) 32.0(7.1) 20.8(11.4) MUSt3R 3.8 (3.8 ) 6.2(5.8) 20.6(14.6) 3.9(3.6) 29.1(10.8) 22.7(5.6) 14.4(7.4) 
+
+Table 2. TUM RGBD [56] Tracking Accuracy ATE RMSE [cm]. Dense unconstrained methods on the whole TUM RGBD dataset split into six categories: mean (median) RMSE values are reported per category.                           
+
+> freiburg1 freiburg2 freiburg3 360 desk desk2 plant room rpy teddy xyz xyz desk long office Mean Median Spann3R 12.13 12.77 12.16 12.68 12.12 11.64 12.81 12.36 11.79 12.74 9.49 12.06 12.16 MUSt3R 6.42 2.64 3.36 6.56 4.32 4.04 5.65 0.11 5.06 6.28 3.04 4.32 4.32
+
+Table 3. Comparison of diagonal FoV errors in degrees for Spann3R and MUSt3R across TUM RGBD scenes. 
+
+estimated by the first view. We are interested in the RMSE Average Trajectory Error (ATE) after alignment to the ground-truth (GT) as a mea-surement of camera trajectory quality. For unconstrained methods, we also look at the frame-rate, absolute verti-cal Field-of-View (FoV) error in degrees, as well as met-ric scale estimation quality in % of the ground-truth scale. Following prior art [15, 60], for fair comparison, all SLAM methods run in visual odometry (VO) mode, i.e . without global bundle adjustment. Qualitative results of the tra-jectory and reconstructions for both datasets are showed in Figs. 1 and 2 and in Supplementary. 
+
+TUM RGBD [56] is a well established benchmark that presents challenges for monocular VO and SLAM due to significant motion blur, exposure changes, large rotations and trajectories, dynamic scenes and rolling shutter ar-tifacts. We compare our method against state-of-the-art methods on 11 RGB-only sequences (Tab. 1) and we report all sequences in the Supplementary. MUSt3R and Spann3R [65] form a new group of dense unconstrained methods (U). As the table shows, Spann3R is penalized by high error on four long sequences. In-stead, MUSt3R-C performs well on both short and long se-quences. Adding rendering further reduces the error and achieves the best performance on average at the cost of a slightly decreased frame rate ( 8.4 FPS). For these three methods, table reports the average speed (FPS) on NVIDIA V100 GPU. For the (U) category, we can evaluate the accu-racy of the focal estimates in terms of absolute FoV error. Tab. 3 compares these values for MUSt3R and Spann3R on the same subset of 8 trajectories, with a clear advantage of the former, achieving an average error of 4◦ only. Tab. 4 shows that MUSt3R-C and MUSt3R estimate scale with a comparable accuracy, with a median scale error of 5.5% and 
+
+4.6% respectively. Tab. 1 contains the 11 sequences commonly used for evaluating in the VO setting [15, 59, 78]. We complete the evaluation by running both Spann3R and MUSt3R on                              
+
+> freiburg1 freiburg2 freiburg3 360 desk desk2 plant room rpy teddy xyz xyz desk long office Mean Median MUSt3R-C 26.9 3.3 9.8 1.0 7.9 85.9 14.1 3.7 1.2 2.4 5.5 14.7 5.5 MUSt3R 21.1 2.1 9.3 2.9 7.7 86.3 15.2 0.2 1.7 1.7 4.6 13.9 4.6
+
+Table 4. Scale estimation error (in % of the ground-truth scale) across TUM-RGBD scenes.                               
+
+> cables1 camshake1 einstein1 plant1 plant2 sofa1 table3 table7 Avg FPS Spann3R [65] 33.2 5.1 30.9 4.1 5.7 17.1 19.3 18.9 16.8 6.1 MUSt3R-C 20.7 5.6 15.4 2.3 2.7 15.8 17.6 9.5 11.2 11.8
+> MUSt3R 20.7 5.3 11.2 1.8 2.7 15.5 17.3 5.5 10.0 8.7
+
+Table 5. ETH3D SLAM [51] Tracking Accuracy ATE RMSE [cm] on ETH3D benchmark. Dense unconstrained methods for 8 selected trajectories. 
+
+the full set of 46 test scenes. We point out that many of these scenes represent a real challenge for current state-of-the-art methods. We find that MUSt3R compares favorably (Tab. 2) on all six categories as defined by the challenge: Testing, Handheld, Robotic, Structure vs Texture, Dynamic Objects and 3D Objects Recognition. 
+
+ETH3D SLAM [50] includes a large number of trajectories recorded in a motion capturing system. MUSt3R is 50% 
+
+more accurate on average than Spann3R (Tab. 5; see Sup-plementary for the full set of results) with again an average RMSE of 10 .0 cm, obtained at around 10 FPS. 
+
+5.2. Relative pose estimation 
+
+We tested MUSt3R and Spann3R on the CO3D [45] and RealEstate10k [85] datasets, which are indoor/outdoor datasets where camera poses were obtained via COLMAP or SLAM with bundle adjustment on the full image se-quences. As [67], we evaluate the methods on the 1.8K video clips from the test set. Each sequence is 10 frames long and we evaluate relative camera poses between all pos-sible 45 pairs. As defined in [2, 80, 81], reported metrics are Relative Rotation Accuracy below 15 ◦ (RRA@15), Rel-ative Translation direction Accuracy below 15 ◦ (RTA@15) and mean Average Accuracy below 30 ◦ (mAA@30) defined as the area under the curve min (RRA@ τ , RTA@ τ ) at a threshold τ , integrated over [1 , 30] .In Tab. 7, we compare MUSt3R to previous works based on pointmap regression. If not specified otherwise, the fo-cal length is estimated from the predictions, and later used with PnP [23] to recover the camera poses. In the case of DUSt3R, all pairs have to be processed twice through the decoder. The Global Alignment (GA) adds another layer of computational complexity to align all pairwise predictions in the same reference frame. In contrast, Spann3R leverages a memory mechanism similar in spirit to ours, decreasing the computational complexity and increasing the FPS at the cost of accuracy. MUSt3R, which also leverages a working memory expressing all views in the same coordinate sys-tem, yields better performance than all baselines. For fair-1056 Methods 7-Scenes NRGBD DTU Acc ↓ Comp ↓ NC ↑ Acc ↓ Comp ↓ NC ↑ Acc ↓ Comp ↓ NC ↑ FPS Mem Mean Med. Mean Med. Mean Med. Mean Med. Mean Med. Mean Med. Mean Med. Mean Med. Mean Med. F-Recon [74] 0.124 0.076 0.055 0.023 0.619 0.688 0.285 0.206 0.151 0.063 0.655 0.758 - - - - - - (≤ 1)DUSt3R-224 [69] 0.029 0.012 0.028 0.009 0.668 0.768 0.054 0.025 0.032 0.010 0.802 0.953 2.296 1.297 2.158 1.002 0.747 0.848 0.74 (0.78) 38.1G Spann3R [65] 0.034 0.015 0.024 0.009 0.664 0.763 0.069 0.032 0.029 0.011 0.778 0.937 4.785 2.268 2.743 1.295 0.721 0.823 27.38 (65.49) 5.0G MUSt3R-224 0.028 0.012 0.027 0.010 0.665 0.758 0.062 0.025 0.031 0.012 0.788 0.930 3.256 1.863 2.193 0.995 0.715 0.815 40.41 4.1G 
+
+MUSt3R-512 0.026 0.009 0.027 0.009 0.617 0.682 0.048 0.022 0.020 0.008 0.768 0.911 3.261 1.681 1.965 0.765 0.661 0.741 12.10 8.1G 
+
+Table 6. Comparison with Spann3R . FPS numbers in parenthesis are from [65]. Ours were obtained on a A100 GPU. We limit the maximum batch size when rendering to 10 for MUSt3R-224 and 5 for MUSt3R-512. For DUSt3R-224, our FPS and GPU memory numbers were obtained with a complete graph.                                    
+
+> Method Co3Dv2 ↑RealEstate10K ↑Speed RRA@15 RTA@15 mAA(30) mAA(30) (FPS) DUSt3R-512 [69] 94.3 88.4 77.2 61.2 3.2 DUSt3R-512-GA [69] 96.2 86.8 76.7 67.7 0.1 Spann3R [65] 89.1 83.6 70.4 60.8 7.4 MUSt3R-224 95.1 90.8 80.7 74.7 11.7 MUSt3R-512 97.0 92.7 84.1 75.1 4.1 MUSt3R-512 (Pro) 95.5 88.9 78.3 65.5 32.9
+
+Table 7. Multi-view pose regression on CO3Dv2 [45] and RealEstate10K [85] with 10 random frames . All methods re-sort to PnP to estimate camera pose except for (Pro) that uses Procrustes alignment. FPS include both inference and pose esti-mation, on a A100 GPU. 
+
+ness, Spann3R needs to be compared to the 224 resolution where DUSt3R is competing against the 512 one. The (Pro) variant is the one that leverages Procrustes alignment for pose estimation. It provides almost the same accuracy than PnP but is almost an order of magnitude faster, which is of critical importance for real-time applications, like Sec. 5.1. 
+
+5.3. 3D Reconstruction 
+
+We evaluate pointmaps on 7Scenes [53], Neural RGBD [4] and DTU [1] using the same protocol as Spann3R [65]. In more details, Following prior works [65, 66, 86], we report in Tab. 6 accuracy (Acc), completeness (Comp) and normal consistency (NC) such that the predicted dense pointmap is directly compared with the back-projected per point depth, excluding invalid and background points if applicable. For MUSt3R, we update the memory with all images, and then 
+
+render the final pointmaps. Quantitatively, MUSt3R almost always outperforms Spann3R with better FPS. It also achieves a performance similar to DUSt3R, while being 5 times lighter and an or-der of magnitude faster. We note that the GPU memory usage between Spann3R and MUSt3R is in the same range, the small improvement of MUSt3R could be attributed to the difference in implementations, esp. in the attention. MUSt3R-224 uses 4.1G with xformers and 5.2G with the naive implementation, close to the 5.0G of Spann3R. De-tailed studies on the impact of the memory size and the number of images passed at once are available in Supple-                                                             
+
+> Methods KITTI ScanNet ETH3D DTU T&T Avg rel ↓τ↑rel ↓τ↑rel ↓τ↑rel ↓τ↑rel ↓τ↑rel ↓τ↑time (s) ↓
+> DUSt3R-512 [69] 5.4 49.5 ( 3.1 ) ( 71.8 )3.0 76.0 3.9 68.6 (3.3) (75.1) 3.7 68.2 0.19 MUSt3R-512 4.5 55.0 (4.0) (59.8) 2.5 80.3 4.6 55.4 ( 2.6 ) ( 80.4 )3.7 66.2 0.29 DUSt3R-224 [69] 9.2 32.9 (4.2) (58.2) 4.7 61.9 2.8 77.3 (5.5) (56.5) 5.3 57.4 0.10 Spann3R [65] 7.9 36.2 ( 3.3 ) ( 67.1 )5.7 58.6 3.5 65.2 ( 4.7 ) (58.5) 5.0 57.1 0.32 MUSt3R-224 6.1 46.8 (4.5) (56.7) 3.6 68.0 4.6 63.1 ( 4.7 ) ( 64.5 )4.7 59.8 0.19 MUSt3R-224 v6 6.1 47.6 (4.5) (56.6) 3.6 67.3 4.7 62.8 (4.4) (65.2)
+
+Table 8. Multi-view depth evaluation with no poses nor intrin-sics. Results are for the quasi-optimal number of compared views 
+
+n ∈ [1 , 10] for each method. (Parentheses) denote training on data from the same domain. Best results (per resolution) in bold .
+
+mentary. 
+
+5.4. Multi-view depth evaluation 
+
+Finally, we compare MUSt3R to pointmap regression meth-ods on multi-view stereo depth estimation in Tab. 8. In our case, depthmaps are simply the z-coordinate of the local pointmaps Xi,i . As [52], we evaluate it on the KITTI [22], ScanNet [13], ETH3D [49], DTU [1] and Tanks and Tem-ples (T&T) [26] datasets, reporting Absolute Relative Er-ror (rel) and Inlier Ratio (τ ) with a threshold of 1.03 on each test set, and the averages across all test sets. Because none of the methods leverage ground-truth camera parame-ters and poses, the predictions have to be aligned to ground-truth via median normalization as advocated in [52]. On average MUSt3R-224 performs better than other baselines and the 512 version performs similarly to DUSt3R. 
+
+5.5. Limitations 
+
+Despite very strong results on multiple downstream tasks, MUSt3R shows signs of limitations for sequences where the views drift too far from the 1st view. 
+
+## 6. Conclusion 
+
+We proposed MUSt3R, a new multi-view network for 3D reconstruction of large image collections which operates in offline and online scenarios at high speed. Our evaluations shows the state-of-the-art performance of MUSt3R on mul-tiple 3D downstream tasks, such as depth and relative pose estimation, 3D reconstruction and uncalibrated VO. 1057 References 
+
+[1] Henrik Aanæs, Rasmus Ramsbøl Jensen, George Vogiatzis, Engin Tola, and Anders Bjorholm Dahl. Large-Scale Data for Multiple-View Stereopsis. International Journal of Com-puter Vision , 120(2):153–168, 2016. 8 [2] Howard Addison, Trulls Eduard, etru1927, Yi Kwang Moo, old ufo, Dane Sohier, and Jin Yuhe. Image matching challenge. https://kaggle.com/competitions/ image-matching-challenge-2022 , 2022. 7 [3] Eduardo Arnold, Jamie Wynn, Sara Vicente, Guillermo Garcia-Hernando, ´Aron Monszpart, Victor Adrian Prisacariu, Daniyar Turmukhambetov, and Eric Brach-mann. Map-free Visual Relocalization: Metric Pose Relative to a Single Image. In ECCV , 2022. 6 [4] Dejan Azinovic, Ricardo Martin-Brualla, Dan B. Goldman, Matthias Nießner, and Justus Thies. Neural RGB-D Surface Reconstruction. In CVPR , 2022. 8 [5] Jon Louis Bentley. Multidimensional Binary Search Trees Used for Associative Searching. Communications of the ACM , 18(9):509–517, 1975. 5 [6] Eric Brachmann, Jamie Wynn, Shuai Chen, Tommaso Cav-allari, ´ Aron Monszpart, Daniyar Turmukhambetov, and Vic-tor Adrian Prisacariu. Scene Coordinate Reconstruction: Posing of Image Collections via Incremental Learning of a Relocalizer. In ECCV , 2024. 2, 5 [7] Yohann Cabon, Naila Murray, and Martin Humenberger. Vir-tual KITTI 2. arXiv:2001.10773, 2020. 6 [8] Carlos Campos, Richard Elvira, Juan J. G´ omez Rodr´ ıguez, Jos´ e M. M. Montiel, and Juan D. Tard´ os. ORB-SLAM3: An Accurate Open-Source Library for Visual, VisualInertial, and Multimap SLAM. IEEE Transactions on Robotics , 38 (3):1894–1914, 2021. 6 [9] Chi-Ming Chung, Yang-Che Tseng, Ya-Ching Hsu, Xiang-Qian Shi, Yun-Hung Hua, Jia-Fong Yeh, Wen-Chin Chen, Yi-Ting Chen, and Winston H Hsu. Orbeez-SLAM: A Real-time Monocular Visual SLAM with ORB Features and NeRF-realized Mapping. arXiv:2209.13274, 2022. 3 [10] David Crandall, Andrew Owens, Noah Snavely, and Dan Huttenlocher. SfM with MRFs: Discrete-Continuous Op-timization for Large-Scale Structure from Motion. IEEE Transactions on Pattern Analysis and Machine Intelligence ,35(12):2841–2853, 2013. 2 [11] Hainan Cui, Xiang Gao, Shuhan Shen, and Zhanyi Hu. HSfM: Hybrid structure-from-motion. In CVPR , 2017. 2 [12] Jan Czarnowski, Tristan Laidlow, Ronald Clark, and An-drew J. Davison. DeepFactors: Real-Time Probabilistic Dense Monocular SLAM. IEEE Robotics and Automation Letters , 5(2):721–728, 2020. 6 [13] Angela Dai, Angel X. Chang, Manolis Savva, Maciej Hal-ber, Thomas Funkhouser, and Matthias Nießner. ScanNet: Richly-annotated 3D Reconstructions of Indoor Scenes. In 
+
+CVPR , 2017. 8 [14] Afshin Dehghan, Gilad Baruch, Zhuoyuan Chen, Yuri Fei-gin, Peter Fu, Thomas Gebauer, Daniel Kurz, Tal Dimry, Brandon Joffe, Arik Schwartz, and Elad Shulman. ARK-itScenes: A Diverse Real-World Dataset For 3D Indoor Scene Understanding Using Mobile RGB-D Data. In 
+
+NeurIPS Datasets and Benchmarks , 2021. 6 [15] Eric Dexheimer and Andrew J. Davison. COMO: Compact Mapping and Odometry. In CVPR , 2023. 3, 6, 7 [16] Eric Dexheimer and Andrew J. Davison. Learning a Depth Covariance Function. In CVPR , 2023. 6 [17] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale. In ICLR , 2021. 3 [18] Bardenius Duisterhof, Lojze Zust, Philippe Weinzaepfel, Vincent Leroy, Yohann Cabon, and Jerome Revaud. MASt3R-SfM: a Fully-Integrated Solution for Uncon-strained Structure-from-Motion. arXiv:2409.19152, 2024. 1, 2, 5 [19] Yuval Eldar, Michael Lindenbaum, Moshe Porat, and Yehoshua Y Zeevi. The farthest point strategy for progres-sive image sampling. In ICPR , 1994. 5 [20] Jakob Engel, Vladlen Koltun, and Daniel Cremers. Direct Sparse Odometry. IEEE Transactions on Pattern Analysis and Machine Intelligence , 40(3):611–625, 2017. 6 [21] Jiading Fang, Igor Vasiljevic, Vitor Guizilini, Rares Ambrus, Greg Shakhnarovich, Adrien Gaidon, and Matthew R. Wal-ter. Self-Supervised Camera Self-Calibration from Video. In 
+
+ICRA , 2022. 3 [22] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we ready for Autonomous Driving? The KITTI Vision Bench-mark Suite. In CVPR , 2012. 8 [23] Richard Hartley and Andrew Zisserman. Multiple View Ge-ometry in Computer Vision . Cambridge University Press, 2004. 2, 4, 7 [24] Lionel Heng, Gim Hee Lee, and Marc Pollefeys. Self-calibration and Visual SLAM with a Multi-camera System on a Micro Aerial Vehicle. Autonomous Robots , 39(3):259– 277, 2015. 3 [25] Nianjuan Jiang, Zhaopeng Cui, and Ping Tan. A Global Lin-ear Method for Camera Pose Registration. In ICCV , 2013. 2[26] Arno Knapitsch, Jaesik Park, Qian-Yi Zhou, and Vladlen Koltun. Tanks and temples: Benchmarking large-scale scene reconstruction. ACM Transactions on Graphics , 36(4):1–13, 2017. 8 [27] Olivier Koch, Matthew R. Walter, Albert S. Huang, and Seth Teller. Ground Robot Navigation using Uncalibrated Cam-eras. In IROS , 2010. 3 [28] Lukas Koestler, Nan Yang, Niclas Zeller, and Daniel Cre-mers. TANDEM: Tracking and Dense Mapping in Real-time using Deep Multi-view Stereo. In CoRL , 2022. 6 [29] Benjamin Lefaudeux, Francisco Massa, Diana Liskovich, Wenhan Xiong, Vittorio Caggiano, Sean Naren, Min Xu, Jieru Hu, Marta Tintore, Susan Zhang, Patrick Labatut, Daniel Haziza, Luca Wehrstedt, Jeremy Reizenstein, and Grigory Sizov. xFormers: A Modular and Hackable Trans-former Modelling Library. https://github.com/ facebookresearch/xformers , 2022. 6 1058 [30] Vincent Leroy, Yohann Cabon, and J´ erˆ ome Revaud. Ground-ing Image Matching in 3D with MASt3R. In ECCV , 2024. 1, 2, 3 [31] Heng Li, Xiaodong Gu, Weihao Yuan, Luwei Yang, Zilong Dong, and Ping Tan. Dense RGB SLAM With Neural Im-plicit Maps. In ICLR , 2023. 3 [32] Zhengqi Li and Noah Snavely. MegaDepth: Learning Single-View Depth Prediction From Internet Photos. In 
+
+CVPR , 2018. 6 [33] Kang Liao, Lang Nie, Shujuan Huang, Chunyu Lin, Jing Zhang, Yao Zhao, Moncef Gabbouj, and Dacheng Tao. Deep Learning for Camera Calibration and Beyond: A Survey. arXiv:2303.10559, 2023. 3 [34] Lu Ling, Yichen Sheng, Zhi Tu, Wentian Zhao, Cheng Xin, Kun Wan, Lantao Yu, Qianyu Guo, Zixun Yu, Yawen Lu, Xuanmao Li, Xingpeng Sun, Rohan Ashok, Aniruddha Mukherjee, Hao Kang, Xiangrui Kong, Gang Hua, Tianyi Zhang, Bedrich Benes, and Aniket Bera. DL3DV-10K: A Large-Scale Scene Dataset for Deep Learning-based 3D Vi-sion. In CVPR , 2024. 6 [35] Ruoshi Liu, Rundi Wu, Basile Van Hoorick, Pavel Tok-makov, Sergey Zakharov, and Carl Vondrick. Zero-1-to-3: Zero-shot One Image to 3D Object. In CVPR , 2023. 2 [36] Hidenobu Matsuki, Riku Murai, Paul H. J. Kelly, and An-drew J. Davison. Gaussian Splatting SLAM. In CVPR , 2024. 6[37] Nikolaus Mayer, Eddy Ilg, Philip H¨ ausser, Philipp Fischer, Daniel Cremers, Alexey Dosovitskiy, and Thomas Brox. A Large Dataset to Train Convolutional Networks for Dispar-ity, Optical Flow, and Scene Flow Estimation. In CVPR ,2016. 6 [38] Raul Mur-Artal and Juan D Tard´ os. ORB-SLAM2: An Open-Source SLAM System for Monocular, Stereo, and RGB-D Cameras. IEEE Transactions on Robotics , 33(5): 1255–1262, 2017. 3 [39] Dario Pavllo, Graham Spinks, Thomas Hofmann, Marie-Francine Moens, and Aur´ elien Lucchi. Convolutional Gen-eration of Textured 3D Meshes. In NeurIPS , 2020. 2 [40] Dario Pavllo, Jonas Kohler, Thomas Hofmann, and Aur´ elien Lucchi. Learning Generative Models of Textured 3D Meshes from Real-World Images. In ICCV , 2021. [41] Dario Pavllo, David Joseph Tan, Marie-Julie Rakotosaona, and Federico Tombari. Shape, Pose, and Appearance from a Single Image via Bootstrapped Radiance Field Inversion. In 
+
+CVPR , 2023. 2 [42] Reiner Pope, Sholto Douglas, Aakanksha Chowdhery, Jacob Devlin, James Bradbury, Anselm Levskaya, Jonathan Heek, Kefan Xiao, Shivani Agrawal, and Jeff Dean. Efficiently Scaling Transformer Inference. In MLSys , 2023. 5 [43] Arya Rachman, J¨ urgen Seiler, and Andr´ e Kaup. End-to-End Lidar-Camera Self-Calibration for Autonomous Vehicles. In 
+
+IEEE Intelligent Vehicles Symposium , 2023. 3 [44] Ren´ e Ranftl, Alexey Bochkovskiy, and Vladlen Koltun. Vi-sion Transformers for Dense Prediction. In ICCV , 2021. 3 [45] Jeremy Reizenstein, Roman Shapovalov, Philipp Henzler, Luca Sbordone, Patrick Labatut, and David Novotn´ y. Com-mon Objects in 3D: Large-Scale Learning and Evaluation of Real-life 3D Category Reconstruction. In ICCV , 2021. 6, 7, 8[46] Antoni Rosinol, John J. Leonard, and Luca Carlone. NeRF-SLAM: Real-Time Dense Monocular SLAM with Neural Radiance Fields . In IROS , 2023. 3 [47] Manolis Savva, Abhishek Kadian, Oleksandr Maksymets, Yili Zhao, Erik Wijmans, Bhavana Jain, Julian Straub, Jia Liu, Vladlen Koltun, Jitendra Malik, Devi Parikh, and Dhruv Batra. Habitat: A Platform for Embodied AI Research. In 
+
+ICCV , 2019. 6 [48] Johannes Lutz Sch¨ onberger and Jan-Michael Frahm. Structure-from-motion revisited. In CVPR , 2016. 2 [49] Thomas Sch¨ ops, Johannes L. Sch¨ onberger, Silvano Galliani, Torsten Sattler, Konrad Schindler, Marc Pollefeys, and An-dreas Geiger. A Multi-View Stereo Benchmark with High-Resolution Images and Multi-Camera Videos. In CVPR ,2017. 8 [50] Thomas Sch¨ ops, Johannes L. Sch¨ onberger, Silvano Galliani, Torsten Sattler, Konrad Schindler, Marc Pollefeys, and An-dreas Geiger. ETH3D Online Benchmark. https://www. eth3d.net/slam_benchmark , 2017. 6, 7 [51] Thomas Sch¨ ops, Torsten Sattler, and Marc Pollefeys. BAD SLAM: Bundle Adjusted Direct RGB-D SLAM. In CVPR ,2019. 6, 7 [52] Philipp Schr¨ oppel, Jan Bechtold, Artemij Amiranashvili, and Thomas Brox. A Benchmark and a Baseline for Robust Multi-view Depth Estimation. In 3DV , 2022. 8 [53] Jamie Shotton, Ben Glocker, Christopher Zach, Shahram Izadi, Antonio Criminisi, and Andrew W. Fitzgibbon. Scene Coordinate Regression Forests for Camera Relocalization in RGB-D Images. In CVPR , 2013. 8 [54] Cameron Smith, David Charatan, Ayush Tewari, and Vincent Sitzmann. FlowMap: High-Quality Camera Poses, Intrin-sics, and Depth via Gradient Descent. In 3DV , 2025. 2 [55] Julian Straub, Thomas Whelan, Lingni Ma, Yufan Chen, Erik Wijmans, Simon Green, Jakob J. Engel, Raul Mur-Artal, Carl Ren, Shobhit Verma, Anton Clarkson, Mingfei Yan, Brian Budge, Yajie Yan, Xiaqing Pan, June Yon, Yuyang Zou, Kimberly Leon, Nigel Carter, Jesus Briales, Tyler Gillingham, Elias Mueggler, Luis Pesqueira, Manolis Savva, Dhruv Batra, Hauke M. Strasdat, Renzo De Nardi, Michael Goesele, Steven Lovegrove, and Richard New-combe. The Replica Dataset: A Digital Replica of Indoor Spaces. arXiv:1906.05797, 2019. 6 [56] J¨ urgen Sturm, Nikolas Engelhard, Felix Endres, Wolfram Burgard, and Daniel Cremers. A benchmark for the eval-uation of RGB-D SLAM systems. In IROS , 2012. 1, 6, 7 [57] Jianlin Su, Yu Lu, Shengfeng Pan, Bo Wen, and Yunfeng Liu. RoFormer: Enhanced Transformer with Rotary Position Embeddin. arXiv:2104.09864, 2021. 4 [58] Zachary Teed and Jia Deng. DeepV2D: Video to Depth with Differentiable Structure from Motion. In ICLR , 2020. 2 [59] Zachary Teed and Jia Deng. DROID-SLAM: Deep Visual SLAM for Monocular, Stereo, and RGB-D Cameras. In 
+
+NeurIPS , 2021. 3, 6, 7 [60] Zachary Teed, Lahav Lipson, and Jia Deng. Deep Patch Vi-sual Odometry. In NeurIPS , 2023. 3, 6, 7 1059 [61] Giorgos Tolias, Yannis Avrithis, and Herv´ e J´ egou. Image Search with Selective Match Kernels: Aggregation Across Single and Multiple Images. International Journal of Com-puter Vision , 116:247–261, 2016. 5 [62] Fabio Tosi, Yiyi Liao, Carolin Schmitt, and Andreas Geiger. SMD-Nets: Stereo Mixture Density Networks. In CVPR ,2021. 6 [63] Fabio Tosi, Youmin Zhang, Ziren Gong, Erik Sandstr¨ om, Stefano Mattoccia, Martin R. Oswald, and Matteo Poggi. How NeRFs and 3D Gaussian Splatting are Reshaping SLAM: a Survey. arXiv:2402.1325, 2024. 3 [64] Benjamin Ummenhofer, Huizhong Zhou, Jonas Uhrig, Niko-laus Mayer, Eddy Ilg, Alexey Dosovitskiy, and Thomas Brox. DeMoN: Depth and Motion Network for Learning Monocular Stereo. In CVPR , 2017. 2 [65] Hengyi Wang and Lourdes Agapito. 3D Reconstruction with Spatial Memory. arXiv:2408.16061, 2024. 2, 4, 6, 7, 8 [66] Hengyi Wang, Jingwen Wang, and Lourdes Agapito. Co-SLAM: Joint Coordinate and Sparse Parametric Encodings for Neural Real-Time SLAM. In CVPR , 2023. 8 [67] Jianyuan Wang, Christian Rupprecht, and David Novotn´ y. PoseDiffusion: Solving Pose Estimation via Diffusion-aided Bundle Adjustment. In ICCV , 2023. 7 [68] Jianyuan Wang, Nikita Karaev, Christian Rupprecht, and David Novotny. Visual Geometry Grounded Deep Structure From Motion. In CVPR , 2024. 2 [69] Shuzhe Wang, Vincent Leroy, Yohann Cabon, Boris Chidlovskii, and J´ erˆ ome Revaud. DUSt3R: Geometric 3D Vision Made Easy. In CVPR , 2024. 1, 2, 3, 8 [70] Wenshan Wang, Delong Zhu, Xiangwei Wang, Yaoyu Hu, Yuheng Qiu, Chen Wang, Yafei Hu, Ashish Kapoor, and Se-bastian Scherer. TartanAir: A Dataset to Push the Limits of Visual SLAM. In IROS , 2020. 6 [71] Philippe Weinzaepfel, Vincent Leroy, Thomas Lucas, Ro-main Br´ egier, Yohann Cabon, Vaibhav Arora, Leonid Ants-feld, Boris Chidlovskii, Gabriela Csurka, and Revaud J´ erˆ ome. CroCo: Self-Supervised Pre-training for 3D Vision Tasks by Cross-View Completion. In NeurIPS , 2022. 3 [72] Philippe Weinzaepfel, Thomas Lucas, Vincent Leroy, Yohann Cabon, Vaibhav Arora, Romain Br´ egier, Gabriela Csurka, Leonid Antsfeld, Boris Chidlovskii, and J´ erˆ ome Re-vaud. CroCo v2: Improved Cross-view Completion Pre-training for Stereo Matching and Optical Flow. In ICCV ,2023. 6 [73] Hongchi Xia, Yang Fu, Sifei Liu, and Xiaolong Wang. RGBD Objects in the Wild: Scaling Real-World 3D Object Learning from RGB-D Videos. In CVPR , 2024. 6 [74] Guangkai Xu, Wei Yin, Hao Chen, Chunhua Shen, Kai Cheng, and Feng Zhao. FrozenRecon: Pose-free 3D Scene Reconstruction with Frozen Depth Models. In ICCV , 2023. 8[75] Yao Yao, Zixin Luo, Shiwei Li, Jingyang Zhang, Yufan Ren, Lei Zhou, Tian Fang, and Long Quan. BlendedMVS: A Large-Scale Dataset for Generalized Multi-View Stereo Net-works. In CVPR , 2020. 6 [76] Chandan Yeshwanth, Yueh-Cheng Liu, Matthias Nießner, and Angela Dai. ScanNet++: A High-Fidelity Dataset of 3D Indoor Scenes. In ICCV , 2023. 6 [77] Ganlin Zhang, Erik Sandstr¨ om, Youmin Zhang, Manthan Patel, Luc Van Gool, and Martin R. Oswald. GlORIE-SLAM: Globally Optimized RGB-only Implicit Encoding Point Cloud SLAM. arXiv:2403.19549, 2024. 3 [78] Ganlin Zhang, Erik Sandstr¨ om, Youmin Zhang, Manthan Patel, Luc Van Gool, and Martin R Oswald. GLORIE-SLAM: Globally Optimized RGB-only Implicit Encoding Point Cloud SLAM. arXiv:2403.19549, 2024. 6, 7 [79] Junyi Zhang, Charles Herrmann, Junhwa Hur, Varun Jam-pani, Trevor Darrell, Forrester Cole, Deqing Sun, and Ming-Hsuan Yang. MonST3R: A Simple Approach for Estimat-ing Geometry in the Presence of Motion. arXiv:2410.03825, 2024. 2 [80] Jason Y. Zhang, Deva Ramanan, and Shubham Tulsiani. Rel-Pose: Predicting Probabilistic Relative Rotation for Single Objects in the Wild. In ECCV , 2022. 7 [81] Jason Y. Zhang, Amy Lin, Moneish Kumar, Tzu-Hsuan Yang, Deva Ramanan, and Shubham Tulsiani. Cameras as Rays: Pose Estimation via Ray Diffusion. In ICLR , 2024. 7 [82] Zichao Zhang, Torsten Sattler, and Davide Scaramuzza. Ref-erence Pose Generation for Long-term Visual Localization via Learned Features and View Synthesis. International Journal of Computer Vision , 129:821–844, 2021. 1 [83] Huizhong Zhou, Benjamin Ummenhofer, and Thomas Brox. DeepTAM: Deep Tracking and Mapping with Convolutional Neural Networks. International Journal of Computer Vision ,128(3):756–769, 2020. 2 [84] Heng Zhou, Zhetao Guo, Shuhong Liu, Lechen Zhang, Qi-hao Wang, Yuxiang Ren, and Mingrui Li. MoD-SLAM: Monocular Dense Mapping for Unbounded 3D Scene Re-construction. arXiv:2402.03762, 2024. 3 [85] Tinghui Zhou, Richard Tucker, John Flynn, Graham Fyffe, and Noah Snavel. Stereo Magnification: Learning View Synthesis using Multiplane Images. ACM Transactions on Graphics , 37(4):1–12, 2018. 7, 8 [86] Zihan Zhu, Songyou Peng, Viktor Larsson, Weiwei Xu, Hu-jun Bao, Zhaopeng Cui, Martin R. Oswald, and Marc Polle-feys. NICE-SLAM: Neural Implicit Scalable Encoding for SLAM. In CVPR , 2022. 8 [87] Zihan Zhu, Songyou Peng, Viktor Larsson, Zhaopeng Cui, Martin R. Oswald, Andreas Geiger, and Marc Pollefeys. NICER-SLAM: Neural Implicit Scene Encoding for RGB SLAM. In 3DV , 2024. 3 [88] Bingbing Zhuang, Quoc-Huy Tran, Pan Ji, Gim Hee Lee, Loong Fah Cheong, and Manmohan Chandraker. Degener-acy in Self-Calibration Revisited and a Deep Learning Solu-tion for Uncalibrated SLAM. In IROS , 2019. 3 1060
